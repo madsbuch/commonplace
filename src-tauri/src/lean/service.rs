@@ -9,7 +9,7 @@ use super::model::{self, Block, Dep, Message};
 use super::workspace::{self, Workspace};
 use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use crate::db::Db;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,12 +86,9 @@ pub fn workspace(app: &AppHandle) -> Result<Workspace> {
 }
 
 /// The book's Lean blocks as stored: the name in the props, the source as the content.
-async fn lean_blocks(pool: &SqlitePool) -> Result<Vec<Block>> {
+async fn lean_blocks(pool: &Db) -> Result<Vec<Block>> {
     let rows: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT id, props, content FROM blocks WHERE type = 'lean' AND deleted_at IS NULL")
-            .fetch_all(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        pool.all("SELECT id, props, content FROM blocks WHERE type = 'lean' AND deleted_at IS NULL", &[])?;
     Ok(rows
         .into_iter()
         .map(|(id, props, content)| {
@@ -109,26 +106,13 @@ async fn lean_blocks(pool: &SqlitePool) -> Result<Vec<Block>> {
 }
 
 // Spec: LEAN-5
-async fn save(pool: &SqlitePool, v: &Verdict) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO lean_checks (block_id, source_hash, deps, status, messages, lean_version, device, checked_at)
+async fn save(pool: &Db, v: &Verdict) -> Result<()> {
+    pool.execute("INSERT INTO lean_checks (block_id, source_hash, deps, status, messages, lean_version, device, checked_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (block_id) DO UPDATE SET
            source_hash = excluded.source_hash, deps = excluded.deps, status = excluded.status,
            messages = excluded.messages, lean_version = excluded.lean_version, device = excluded.device,
-           checked_at = excluded.checked_at",
-    )
-    .bind(&v.block_id)
-    .bind(&v.source_hash)
-    .bind(serde_json::to_string(&v.deps).map_err(|e| e.to_string())?)
-    .bind(&v.status)
-    .bind(serde_json::to_string(&v.messages).map_err(|e| e.to_string())?)
-    .bind(&v.lean_version)
-    .bind(&v.device)
-    .bind(&v.checked_at)
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+           checked_at = excluded.checked_at", &[&v.block_id, &v.source_hash, &(serde_json::to_string(&v.deps).map_err(|e| e.to_string())?), &v.status, &(serde_json::to_string(&v.messages).map_err(|e| e.to_string())?), &v.lean_version, &v.device, &v.checked_at])?;
     Ok(())
 }
 
@@ -218,7 +202,7 @@ impl LeanService {
 
     /// Puts the block (as `name` and `source`, saved or not) in its file and in
     /// front of Lean. Returns its URI, the version Lean has, and what it imports.
-    async fn open(server: &mut Server, ws: &Workspace, pool: &SqlitePool, block_id: &str, name: &str, source: &str) -> Result<(String, i64, Vec<Dep>)> {
+    async fn open(server: &mut Server, ws: &Workspace, pool: &Db, block_id: &str, name: &str, source: &str) -> Result<(String, i64, Vec<Dep>)> {
         let mut blocks = lean_blocks(pool).await?;
         match blocks.iter_mut().find(|b| b.id == block_id) {
             Some(b) => {
@@ -362,20 +346,12 @@ impl LeanService {
         let me = crate::sync::session::identity(&pool).await?.device_id;
         let blocks = lean_blocks(&pool).await?;
         let index = model::by_name(&blocks);
-        let checks: Vec<(String, String, String)> = sqlx::query_as("SELECT block_id, source_hash, deps FROM lean_checks")
-            .fetch_all(&pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        let checks: Vec<(String, String, String)> = pool.all("SELECT block_id, source_hash, deps FROM lean_checks", &[])?;
         let held: HashMap<String, (String, Vec<Dep>)> = checks
             .into_iter()
             .map(|(id, hash, deps)| (id, (hash, serde_json::from_str(&deps).unwrap_or_default())))
             .collect();
-        let origins: HashMap<String, String> = sqlx::query_as(
-            "SELECT pk, origin FROM sync_rows WHERE tbl = 'blocks' AND pk IN (SELECT id FROM blocks WHERE type = 'lean')",
-        )
-        .fetch_all(&pool)
-        .await
-        .map_err(|e| e.to_string())?
+        let origins: HashMap<String, String> = pool.all("SELECT pk, origin FROM sync_rows WHERE tbl = 'blocks' AND pk IN (SELECT id FROM blocks WHERE type = 'lean')", &[])?
         .into_iter()
         .collect();
         for b in &blocks {

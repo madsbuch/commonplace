@@ -7,17 +7,16 @@
 use super::session::{self, PairingSlot};
 use super::tests::{device, exec, Device};
 use super::{engine, instance};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::SqlitePool;
+use crate::db::Db;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-async fn count(pool: &SqlitePool, sql: &str) -> i64 {
-    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+async fn count(pool: &Db, sql: &str) -> i64 {
+    pool.scalar(sql, &[]).unwrap()
 }
 
-async fn text_of(pool: &SqlitePool, id: &str) -> String {
-    sqlx::query_scalar("SELECT content FROM blocks WHERE id = ?").bind(id).fetch_one(pool).await.unwrap()
+async fn text_of(pool: &Db, id: &str) -> String {
+    pool.scalar("SELECT content FROM blocks WHERE id = ?", &[&id]).unwrap()
 }
 
 /// A listening host P, and a phone D paired with it whose database has been
@@ -35,7 +34,7 @@ async fn book() -> (Device, SocketAddr, Device, PathBuf) {
     (host, addr, phone, path)
 }
 
-async fn sync(pool: &SqlitePool, addr: SocketAddr) -> Result<session::Outcome, String> {
+async fn sync(pool: &Db, addr: SocketAddr) -> Result<session::Outcome, String> {
     for _ in 0..100 {
         if let Some(o) = session::sync_with(pool, &[addr]).await? {
             return Ok(o);
@@ -48,9 +47,9 @@ async fn sync(pool: &SqlitePool, addr: SocketAddr) -> Result<session::Outcome, S
 /// The app's data folder copied as a whole — database AND the marker file
 /// beside it — as Time Machine, Migration Assistant, a restored home folder
 /// or any file-level backup does. Returns the restored database's path.
-async fn folder_copy(pool: &SqlitePool, db: &Path, into: &crate::test_db::Scratch) -> PathBuf {
+async fn folder_copy(pool: &Db, db: &Path, into: &crate::test_db::Scratch) -> PathBuf {
     let target = into.0.join("book.db");
-    sqlx::query(&format!("VACUUM INTO '{}'", target.display())).execute(pool).await.unwrap();
+    pool.execute(&format!("VACUUM INTO '{}'", target.display()), &[]).unwrap();
     let mut side = db.as_os_str().to_owned();
     side.push(".instance");
     let mut side_to = target.as_os_str().to_owned();
@@ -59,8 +58,8 @@ async fn folder_copy(pool: &SqlitePool, db: &Path, into: &crate::test_db::Scratc
     target
 }
 
-async fn open(path: &Path) -> SqlitePool {
-    SqlitePoolOptions::new().connect_with(SqliteConnectOptions::new().filename(path)).await.unwrap()
+async fn open(path: &Path) -> crate::db::Db {
+    crate::db::Db::open_as_is(std::path::Path::new(&path)).unwrap()
 }
 
 // ---------------------------------------------------------------------------

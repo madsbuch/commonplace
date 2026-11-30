@@ -33,7 +33,10 @@
     },
     {
       "id": "AI-3",
-      "text": "Every model response that reports its cost is recorded in a usage ledger under the feature that made it."
+      "text": "Every model response that reports its cost is recorded in a usage ledger under the feature that made it.",
+      "related": [
+        "#keel.JSN-3"
+      ]
     },
     {
       "id": "AI-4",

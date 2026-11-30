@@ -134,7 +134,6 @@ export default tseslint.config(
         "error",
         {
           paths: [
-            { name: "@tauri-apps/plugin-sql", message: "The assistant can't touch the database (AST-2)." },
             { name: "@tauri-apps/api/core", message: "The assistant can't call into the app's commands (AST-2)." },
             { name: "drizzle-orm", message: "The assistant can't touch the database (AST-2)." },
           ],

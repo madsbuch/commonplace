@@ -3,15 +3,17 @@ import { DETAILS_FORMAT, detailsMessages, parseDetails } from "../src/lib/librar
 
 describe("reading a library item's details", () => {
   // Spec: LIB-4
-  test("a sloppy answer degrades field by field instead of failing", () => {
-    expect(parseDetails({ title: "T", authors: [{ name: "A", institutions: ["U"] }], year: "1936", kind: "paper" })).toEqual({
+  // Spec: keel.JSN-3
+  test("the answer is read strictly: what's left out is optional, a wrong type fails", () => {
+    expect(parseDetails({ title: "T", authors: [{ name: "A", institutions: ["U"] }], year: 1936, kind: "paper", extra: 1 })).toEqual({
       title: "T",
       authors: [{ name: "A", institutions: ["U"] }],
       year: 1936,
       kind: "paper",
     });
-    const bad = parseDetails({ title: 5, authors: "nobody", year: 99999, kind: "book" });
-    expect(bad).toEqual({ title: "", authors: [], year: null, kind: "book" });
+    expect(parseDetails({ authors: [{ name: "A" }], year: 99999 })).toEqual({ title: "", authors: [{ name: "A", institutions: [] }], year: null, kind: "paper" });
+    expect(() => parseDetails({ title: "T", year: "1936" })).toThrow();
+    expect(() => parseDetails({ title: 5, authors: "nobody" })).toThrow();
   });
 
   // Spec: LIB-12

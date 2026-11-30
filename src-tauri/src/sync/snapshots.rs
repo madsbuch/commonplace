@@ -5,7 +5,7 @@
 //! day for the last two weeks, then one a week for about three months. Each
 //! is a complete, consistent database (`VACUUM INTO`), named by its day.
 
-use sqlx::SqlitePool;
+use crate::db::Db;
 use std::path::{Path, PathBuf};
 
 // Spec: tandem.SYN-18
@@ -66,7 +66,7 @@ fn date_of(name: &str) -> Option<String> {
 
 /// Takes today's snapshot into `dir` if there isn't one yet, then removes
 /// the ones no longer kept. Returns the path written, if any.
-pub async fn run(pool: &SqlitePool, dir: &Path, today: &str) -> Result<Option<PathBuf>, String> {
+pub async fn run(pool: &Db, dir: &Path, today: &str) -> Result<Option<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let target = dir.join(format!("{PREFIX}{today}{SUFFIX}"));
     let mut written = None;
@@ -74,7 +74,7 @@ pub async fn run(pool: &SqlitePool, dir: &Path, today: &str) -> Result<Option<Pa
         let partial = dir.join(format!("{PREFIX}{today}.partial"));
         let _ = std::fs::remove_file(&partial);
         let path = partial.to_string_lossy().replace('\'', "''");
-        sqlx::query(&format!("VACUUM INTO '{path}'")).execute(pool).await.map_err(|e| e.to_string())?;
+        pool.execute(&format!("VACUUM INTO '{path}'"), &[])?;
         // Marked as a copy, so putting it back in place is noticed (instance.rs).
         super::instance::mark_copy(&partial).await?;
         std::fs::rename(&partial, &target).map_err(|e| e.to_string())?;
@@ -146,9 +146,7 @@ mod tests {
     async fn takes_one_a_day_and_prunes() {
         let scratch = crate::test_db::Scratch::new();
         let pool = crate::test_db::migrated_db(&scratch).await;
-        sqlx::query("INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m', 'paragraph', 'a0', 'Draft', 'now', 'now')")
-            .execute(&pool)
-            .await
+        pool.execute("INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m', 'paragraph', 'a0', 'Draft', 'now', 'now')", &[])
             .unwrap();
         let dir = scratch.0.join("snapshots");
         std::fs::create_dir_all(&dir).unwrap();
@@ -161,11 +159,9 @@ mod tests {
         assert!(dir.join("notes.txt").exists());
 
         // The snapshot is a whole database.
-        let snap = sqlx::sqlite::SqlitePoolOptions::new()
-            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&written))
-            .await
+        let snap = crate::db::Db::open_as_is(&written)
             .unwrap();
-        let t: String = sqlx::query_scalar("SELECT content FROM blocks").fetch_one(&snap).await.unwrap();
+        let t: String = snap.scalar("SELECT content FROM blocks", &[]).unwrap();
         assert_eq!(t, "Draft");
     }
 }

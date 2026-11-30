@@ -31,7 +31,7 @@ async fn host() -> Host {
 }
 
 /// Syncs, waiting out a host that's still finishing the previous sync.
-async fn sync_now(pool: &SqlitePool, addr: SocketAddr) -> Result<Outcome> {
+async fn sync_now(pool: &Db, addr: SocketAddr) -> Result<Outcome> {
     for _ in 0..100 {
         if let Some(o) = sync_with(pool, &[addr]).await? {
             return Ok(o);
@@ -45,11 +45,11 @@ async fn offer_from(h: &Host) -> PairingOffer {
     offer(&h.device.pool, &h.slot, vec![h.addr.to_string()]).await.unwrap()
 }
 
-async fn count(pool: &SqlitePool, sql: &str) -> i64 {
-    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+async fn count(pool: &Db, sql: &str) -> i64 {
+    pool.scalar(sql, &[]).unwrap()
 }
 
-async fn with_some_data(pool: &SqlitePool) {
+async fn with_some_data(pool: &Db) {
     for i in 0..25 {
         exec(pool, &format!("INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m{i:02}', 'paragraph', 'a0', 'block {i}', 'now', 'now')")).await;
     }
@@ -60,7 +60,7 @@ async fn with_some_data(pool: &SqlitePool) {
 }
 
 /// The host's and joiner's data, compared table by table (versions included).
-async fn assert_same(a: &SqlitePool, b: &SqlitePool) {
+async fn assert_same(a: &Db, b: &Db) {
     let (x, y) = (dump(a).await, dump(b).await);
     for (table, rows) in &x {
         assert_eq!(rows, &y[table], "{table} differs");
@@ -192,7 +192,7 @@ async fn different_versions_of_the_app_do_not_sync() {
     for (pool, name) in [(&h.device.pool, "Computer"), (&joiner.pool, "Phone")] {
         exec(pool, &format!("INSERT OR REPLACE INTO device_settings (key, value) VALUES ('sync_device_name', '{name}')")).await;
     }
-    exec(&joiner.pool, "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES (999, 'future', 1, x'', 0)").await;
+    exec(&joiner.pool, "INSERT INTO schema_migrations (version, description) VALUES (999, 'future')").await;
     let err = sync_now(&joiner.pool, h.addr).await.unwrap_err();
     // The computer is the older one here; it refuses, and the phone shows the
     // computer's words as they are, so they name the device to update.
@@ -218,7 +218,7 @@ async fn edits_on_both_sides_meet_in_one_sync() {
     assert!(outcome.complete, "{:?}", outcome.differences);
     assert_same(&h.device.pool, &joiner.pool).await;
     // Both edits are kept as revisions.
-    let all: Vec<String> = sqlx::query_scalar("SELECT content FROM revisions WHERE block_id = 'b'").fetch_all(&h.device.pool).await.unwrap();
+    let all: Vec<String> = h.device.pool.scalars("SELECT content FROM revisions WHERE block_id = 'b'", &[]).unwrap();
     assert!(all.iter().any(|m| m == "from the computer") && all.iter().any(|m| m == "from the phone"), "{all:?}");
 }
 
@@ -229,10 +229,7 @@ async fn the_last_sync_is_remembered_per_peer() {
     join(&joiner.pool, &offer_from(&h).await, &[], false).await.unwrap();
     let host_id = identity(&h.device.pool).await.unwrap().device_id;
     let (complete, at, addr): (i64, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT complete, last_complete_at, last_addr FROM sync_peers WHERE device_id = ?")
-            .bind(&host_id)
-            .fetch_one(&joiner.pool)
-            .await
+        joiner.pool.one("SELECT complete, last_complete_at, last_addr FROM sync_peers WHERE device_id = ?", &[&host_id])
             .unwrap();
     assert_eq!(complete, 1);
     assert!(at.unwrap().ends_with('Z'));
@@ -289,7 +286,7 @@ async fn a_restored_copy_is_caught_at_the_start_of_a_sync_and_then_catches_up() 
     // A copy of the phone's database, taken now…
     let dir = crate::test_db::Scratch::new();
     let copy = dir.0.join("restored.db");
-    sqlx::query(&format!("VACUUM INTO '{}'", copy.display())).execute(&joiner.pool).await.unwrap();
+    joiner.pool.execute(&format!("VACUUM INTO '{}'", copy.display()), &[]).unwrap();
     // …then the phone writes more, and syncs it.
     for i in 0..4 {
         exec(&joiner.pool, &format!("INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('lost-{i}', 'paragraph', 'a0', 'x', 'now', 'now')")).await;
@@ -297,9 +294,7 @@ async fn a_restored_copy_is_caught_at_the_start_of_a_sync_and_then_catches_up() 
     sync_now(&joiner.pool, h.addr).await.unwrap();
     // The phone is restored from the copy — and nothing checked the file
     // beside it (the worst case). It gets a new block.
-    let restored = sqlx::sqlite::SqlitePoolOptions::new()
-        .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&copy))
-        .await
+    let restored = crate::db::Db::open_as_is(&copy)
         .unwrap();
     let old_id = identity(&restored).await.unwrap().device_id;
     exec(&restored, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('after-restore', 'paragraph', 'a0', 'Second', 'now', 'now')").await;
@@ -378,7 +373,7 @@ async fn a_failed_join_leaves_the_device_exactly_as_it_was() {
     let joiner = device().await;
     let before: (Option<Vec<u8>>, String) = {
         identity(&joiner.pool).await.unwrap();
-        sqlx::query_as("SELECT public_key, device_id FROM sync_state").fetch_one(&joiner.pool).await.unwrap()
+        joiner.pool.one("SELECT public_key, device_id FROM sync_state", &[]).unwrap()
     };
     let o = PairingOffer {
         book_id: "v".into(),
@@ -391,7 +386,7 @@ async fn a_failed_join_leaves_the_device_exactly_as_it_was() {
     };
     assert!(join(&joiner.pool, &o, &[], false).await.is_err());
     let after: (Option<Vec<u8>>, String) =
-        sqlx::query_as("SELECT public_key, device_id FROM sync_state").fetch_one(&joiner.pool).await.unwrap();
+        joiner.pool.one("SELECT public_key, device_id FROM sync_state", &[]).unwrap();
     assert_eq!(before, after, "key and id untouched");
 }
 
@@ -428,13 +423,11 @@ async fn a_device_with_data_can_join_by_replacing_it_after_a_copy_is_saved() {
     assert_eq!(count(&joiner.pool, "SELECT count(*) FROM blocks WHERE id = 'mine'").await, 0);
 
     // The copy holds exactly what was there, and is marked as a copy.
-    let copy = sqlx::sqlite::SqlitePoolOptions::new()
-        .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&backup))
-        .await
+    let copy = crate::db::Db::open_as_is(&backup)
         .unwrap();
     assert_eq!(count(&copy, "SELECT count(*) FROM blocks WHERE id = 'mine'").await, 1);
     assert_eq!(count(&copy, "SELECT count(*) FROM revisions WHERE id = 'old'").await, 1);
-    let marker: String = sqlx::query_scalar("SELECT instance FROM sync_state").fetch_one(&copy).await.unwrap();
+    let marker: String = copy.scalar("SELECT instance FROM sync_state", &[]).unwrap();
     assert!(marker.starts_with("copy:"));
 }
 

@@ -14,11 +14,11 @@ use super::engine::{self, ApplyStats, Batch, Digest};
 use crate::test_db::{migrated_db, Scratch};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use sqlx::SqlitePool;
+use crate::db::Db;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub(crate) struct Device {
-    pub(crate) pool: SqlitePool,
+    pub(crate) pool: Db,
     pub(crate) id: String,
     pub(crate) _dir: Scratch,
 }
@@ -30,8 +30,8 @@ pub(crate) async fn device() -> Device {
     Device { pool, id, _dir: dir }
 }
 
-pub(crate) async fn exec(pool: &SqlitePool, sql: &str) {
-    sqlx::query(sql).execute(pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+pub(crate) async fn exec(pool: &Db, sql: &str) {
+    pool.execute(sql, &[]).unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
 /// A table of the test's own, put under sync with exactly the triggers the
@@ -39,12 +39,10 @@ pub(crate) async fn exec(pool: &SqlitePool, sql: &str) {
 /// renamed. Its columns are `key` (the primary key) and `value`, declared as
 /// `value_decl` says: a UNIQUE value, or a reference that cascades. The app's
 /// own tables have neither, but sync must still handle both.
-pub(crate) async fn synced_test_table(pool: &SqlitePool, name: &str, value_decl: &str) {
+pub(crate) async fn synced_test_table(pool: &Db, name: &str, value_decl: &str) {
     exec(pool, &format!("CREATE TABLE `{name}` (`key` text PRIMARY KEY NOT NULL, `value` {value_decl})")).await;
     let triggers: Vec<String> =
-        sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'settings' ORDER BY name")
-            .fetch_all(pool)
-            .await
+        pool.scalars("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'settings' ORDER BY name", &[])
             .unwrap();
     assert_eq!(triggers.len(), 3);
     for sql in triggers {
@@ -92,45 +90,37 @@ async fn pull_some(into: &Device, from: &Device, batches: usize, rows: i64) {
 }
 
 /// Every synced table's rows, with their versions, as comparable text.
-pub(crate) async fn dump(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
-    let mut conn = pool.acquire().await.unwrap();
-    let tables = engine::synced_tables(&mut conn).await.unwrap();
+pub(crate) async fn dump(pool: &Db) -> BTreeMap<String, Vec<String>> {
+    let conn = &mut *pool.get().unwrap();
+    let tables = engine::synced_tables(conn).unwrap();
     let mut out = BTreeMap::new();
     for t in tables.values() {
-        let rows = sqlx::query(&format!("SELECT * FROM \"{}\" ORDER BY \"{}\"", t.name, t.pk))
-            .fetch_all(&mut *conn)
-            .await
-            .unwrap();
+        let rows = crate::db::rows(conn, &format!("SELECT * FROM \"{}\" ORDER BY \"{}\"", t.name, t.pk), &[]).unwrap();
         let mut lines: Vec<String> = Vec::new();
         for r in &rows {
-            use sqlx::{Column, Row, ValueRef};
-            let mut cells = Vec::new();
-            for (i, c) in r.columns().iter().enumerate() {
-                let raw = r.try_get_raw(i).unwrap();
-                let v = if raw.is_null() {
-                    "NULL".to_string()
-                } else {
-                    match r.try_get_unchecked::<String, _>(i) {
-                        Ok(s) => s,
-                        Err(_) => format!("{:?}", r.try_get_unchecked::<Vec<u8>, _>(i).unwrap()),
-                    }
-                };
-                cells.push(format!("{}={}", c.name(), v));
-            }
+            let cells: Vec<String> = r
+                .iter()
+                .map(|(c, v)| {
+                    let v = match v {
+                        engine::Value::Null => "NULL".to_string(),
+                        engine::Value::Int(i) => i.to_string(),
+                        engine::Value::Real(f) => f.to_string(),
+                        engine::Value::Text(s) => s.clone(),
+                        engine::Value::Blob(b) => String::from_utf8(b.clone()).unwrap_or_else(|_| format!("{b:?}")),
+                    };
+                    format!("{c}={v}")
+                })
+                .collect();
             lines.push(cells.join("|"));
         }
         out.insert(t.name.clone(), lines);
     }
     let versions: Vec<(String, String, String, String, i64)> =
-        sqlx::query_as("SELECT tbl, pk, hlc, origin, deleted FROM sync_rows ORDER BY tbl, pk")
-            .fetch_all(&mut *conn)
-            .await
+        crate::db::all(conn, "SELECT tbl, pk, hlc, origin, deleted FROM sync_rows ORDER BY tbl, pk", &[])
             .unwrap();
     out.insert("~versions".into(), versions.iter().map(|v| format!("{v:?}")).collect());
     let vv: Vec<(String, String, String, i64)> =
-        sqlx::query_as("SELECT tbl, pk, device, counter FROM sync_vv ORDER BY tbl, pk, device")
-            .fetch_all(&mut *conn)
-            .await
+        crate::db::all(conn, "SELECT tbl, pk, device, counter FROM sync_vv ORDER BY tbl, pk, device", &[])
             .unwrap();
     out.insert("~vv".into(), vv.iter().map(|v| format!("{v:?}")).collect());
     out
@@ -142,8 +132,8 @@ fn uuid(rng: &mut StdRng) -> String {
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
-async fn ids(pool: &SqlitePool, sql: &str) -> Vec<String> {
-    sqlx::query_scalar(sql).fetch_all(pool).await.unwrap()
+async fn ids(pool: &Db, sql: &str) -> Vec<String> {
+    pool.scalars(sql, &[]).unwrap()
 }
 
 fn pick<'a>(rng: &mut StdRng, v: &'a [String]) -> Option<&'a String> {
@@ -167,13 +157,13 @@ fn turns_of(messages: &str) -> Vec<String> {
     v.as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect()
 }
 
-async fn chat_turns(pool: &SqlitePool) -> BTreeSet<String> {
-    let all: Vec<String> = sqlx::query_scalar("SELECT messages FROM chats").fetch_all(pool).await.unwrap();
+async fn chat_turns(pool: &Db) -> BTreeSet<String> {
+    let all: Vec<String> = pool.scalars("SELECT messages FROM chats", &[]).unwrap();
     all.iter().flat_map(|m| turns_of(m)).collect()
 }
 
 /// Saves a block as the app does: the block's row, and a revision of it.
-async fn save(rng: &mut StdRng, p: &SqlitePool, block: &str, set: &str, saved: &mut BTreeSet<String>) {
+async fn save(rng: &mut StdRng, p: &Db, block: &str, set: &str, saved: &mut BTreeSet<String>) {
     exec(p, &format!("UPDATE blocks SET {set} WHERE id = '{block}'")).await;
     let rev = uuid(rng);
     exec(p, &insert_revision(&rev, block, "saved")).await;
@@ -237,11 +227,7 @@ async fn random_edit(rng: &mut StdRng, d: &Device, saved: &mut BTreeSet<String>,
         }
         9 => {
             let key = ["assistant_model", "openrouter_api_key", "theme"][rng.gen_range(0..3)];
-            sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-                .bind(key)
-                .bind(format!("v{n}"))
-                .execute(p)
-                .await
+            p.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &[&key, &(format!("v{n}"))])
                 .unwrap();
         }
         10 => {
@@ -265,19 +251,19 @@ async fn random_edit(rng: &mut StdRng, d: &Device, saved: &mut BTreeSet<String>,
         13 | 14 => {
             // A chat continued: the same chat on several devices conflicts.
             if let Some(id) = pick(rng, &ids(p, "SELECT id FROM chats").await) {
-                let messages: String = sqlx::query_scalar("SELECT messages FROM chats WHERE id = ?").bind(id).fetch_one(p).await.unwrap();
+                let messages: String = p.scalar("SELECT messages FROM chats WHERE id = ?", &[&id]).unwrap();
                 let mut t = turns_of(&messages);
                 let turn = format!("{}:{n}:turn", d.id);
                 turns.written.insert(turn.clone());
                 t.push(turn);
                 let json = serde_json::to_string(&t).unwrap();
-                sqlx::query("UPDATE chats SET messages = ?, updated_at = 'now' WHERE id = ?").bind(json).bind(id).execute(p).await.unwrap();
+                p.execute("UPDATE chats SET messages = ?, updated_at = 'now' WHERE id = ?", &[&json, &id]).unwrap();
             }
         }
         15 => {
             // A chat deleted: the turns it held go knowingly.
             if let Some(id) = pick(rng, &ids(p, "SELECT id FROM chats").await) {
-                let messages: String = sqlx::query_scalar("SELECT messages FROM chats WHERE id = ?").bind(id).fetch_one(p).await.unwrap();
+                let messages: String = p.scalar("SELECT messages FROM chats WHERE id = ?", &[&id]).unwrap();
                 turns.deleted_knowingly.extend(turns_of(&messages));
                 exec(p, &format!("DELETE FROM chats WHERE id = '{id}'")).await;
             }
@@ -327,9 +313,9 @@ async fn assert_identical(devices: &[Device]) {
         assert_eq!(engine::digest_differences(&first_digest, &digest), Vec::<String>::new());
     }
     for d in devices {
-        let fk: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check").fetch_all(&d.pool).await.unwrap();
+        let fk: Vec<(String,)> = d.pool.all("SELECT \"table\" FROM pragma_foreign_key_check", &[]).unwrap();
         assert!(fk.is_empty(), "dangling references: {fk:?}");
-        let applying: i64 = sqlx::query_scalar("SELECT applying FROM sync_state").fetch_one(&d.pool).await.unwrap();
+        let applying: i64 = d.pool.scalar("SELECT applying FROM sync_state", &[]).unwrap();
         assert_eq!(applying, 0);
     }
 }
@@ -406,12 +392,12 @@ async fn random_histories_converge_between_three_devices() {
 // Specific cases, spelled out
 // ---------------------------------------------------------------------------
 
-async fn content(pool: &SqlitePool, id: &str) -> String {
-    sqlx::query_scalar("SELECT content FROM blocks WHERE id = ?").bind(id).fetch_one(pool).await.unwrap()
+async fn content(pool: &Db, id: &str) -> String {
+    pool.scalar("SELECT content FROM blocks WHERE id = ?", &[&id]).unwrap()
 }
 
-async fn chat_rows(pool: &SqlitePool) -> Vec<(String, String, String)> {
-    sqlx::query_as("SELECT id, title, messages FROM chats ORDER BY title").fetch_all(pool).await.unwrap()
+async fn chat_rows(pool: &Db) -> Vec<(String, String, String)> {
+    pool.all("SELECT id, title, messages FROM chats ORDER BY title", &[]).unwrap()
 }
 
 const INSERT_PLAN: &str = "INSERT INTO chats (id, title, messages, created_at, updated_at) VALUES ('c', 'Plan', '[\"q1\"]', 'now', 'now')";
@@ -544,14 +530,14 @@ async fn deletes_reach_the_other_device_and_stay_deleted() {
     sync_pair(&a, &b).await;
     exec(&b.pool, "DELETE FROM blocks WHERE id = 'm'").await;
     sync_pair(&a, &b).await;
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM blocks").fetch_one(&a.pool).await.unwrap();
+    let n: i64 = a.pool.scalar("SELECT count(*) FROM blocks", &[]).unwrap();
     assert_eq!(n, 0);
     // A stale copy of the old version arriving later can't bring it back.
     let c = device().await;
     let devices = [a, b, c];
     settle(&devices).await;
     assert_identical(&devices).await;
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM blocks").fetch_one(&devices[2].pool).await.unwrap();
+    let n: i64 = (&devices[2].pool).scalar("SELECT count(*) FROM blocks", &[]).unwrap();
     assert_eq!(n, 0);
 }
 
@@ -605,12 +591,12 @@ async fn an_interrupted_pull_resumes_where_it_stopped() {
         exec(&a.pool, &format!("INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m{i:02}', 'paragraph', 'a0', 'text', 'now', 'now')")).await;
     }
     pull_some(&b, &a, 2, 5).await;
-    let half: i64 = sqlx::query_scalar("SELECT count(*) FROM blocks").fetch_one(&b.pool).await.unwrap();
+    let half: i64 = b.pool.scalar("SELECT count(*) FROM blocks", &[]).unwrap();
     assert!(half > 0 && half < 40);
     let s = engine::pull_all(&b.pool, &a.pool, 5, 1 << 20).await.unwrap();
     // Exactly the rest: nothing pulled before the drop came again.
     assert_eq!(s.applied as i64, 40 - half);
-    let all: i64 = sqlx::query_scalar("SELECT count(*) FROM blocks").fetch_one(&b.pool).await.unwrap();
+    let all: i64 = b.pool.scalar("SELECT count(*) FROM blocks", &[]).unwrap();
     assert_eq!(all, 40);
 }
 
@@ -640,7 +626,7 @@ async fn a_bad_batch_changes_nothing_at_all() {
     assert!(engine::apply(&b.pool, &a.id, &batch).await.is_err());
     assert_eq!(dump(&b.pool).await, before);
     assert_eq!(engine::pulled_from(&b.pool, &a.id).await.unwrap(), 0);
-    let applying: i64 = sqlx::query_scalar("SELECT applying FROM sync_state").fetch_one(&b.pool).await.unwrap();
+    let applying: i64 = b.pool.scalar("SELECT applying FROM sync_state", &[]).unwrap();
     assert_eq!(applying, 0);
 }
 
@@ -663,7 +649,7 @@ async fn local_writes_made_during_a_sync_are_still_recorded() {
     let devices = [a, b];
     settle(&devices).await;
     assert_identical(&devices).await;
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM blocks").fetch_one(&devices[0].pool).await.unwrap();
+    let n: i64 = (&devices[0].pool).scalar("SELECT count(*) FROM blocks", &[]).unwrap();
     assert_eq!(n, 2);
 }
 
@@ -680,7 +666,7 @@ async fn joining_needs_an_empty_device_and_then_receives_everything() {
     // A device with data of its own is refused, and keeps it.
     exec(&b.pool, "INSERT INTO revisions (id, block_id, type, position, props, content, created_at) VALUES ('f', 'b', 'paragraph', 'a0', '{}', 'x', 'now')").await;
     assert!(engine::reset_for_join(&b.pool, "v", "new-b", None, false).await.is_err());
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM revisions").fetch_one(&b.pool).await.unwrap();
+    let n: i64 = b.pool.scalar("SELECT count(*) FROM revisions", &[]).unwrap();
     assert_eq!(n, 1);
 
     // An empty one (settings don't count) joins.
@@ -695,7 +681,7 @@ async fn joining_needs_an_empty_device_and_then_receives_everything() {
     let devices = [a, c];
     settle(&devices).await;
     assert_identical(&devices).await;
-    let key: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'openrouter_api_key'").fetch_one(&devices[1].pool).await.unwrap();
+    let key: String = (&devices[1].pool).scalar("SELECT value FROM settings WHERE key = 'openrouter_api_key'", &[]).unwrap();
     assert_eq!(key, "sk-123");
 }
 
@@ -727,7 +713,7 @@ async fn a_peer_with_a_clock_years_ahead_cannot_drag_ours_along() {
         c.hlc = "9999999999999.000000".into();
     }
     engine::apply(&b.pool, &a.id, &batch).await.unwrap();
-    let ms: i64 = sqlx::query_scalar("SELECT hlc_ms FROM sync_state").fetch_one(&b.pool).await.unwrap();
+    let ms: i64 = b.pool.scalar("SELECT hlc_ms FROM sync_state", &[]).unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     assert!(ms <= now + 24 * 3600 * 1000 + 1000, "clock dragged to {ms}");
 }
@@ -738,7 +724,7 @@ async fn the_clock_rolls_into_the_next_millisecond_rather_than_overflow() {
     let ahead = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 + 3_600_000;
     exec(&a.pool, &format!("UPDATE sync_state SET hlc_ms = {ahead}, hlc_counter = 999999")).await;
     exec(&a.pool, "INSERT INTO revisions (id, block_id, type, position, props, content, created_at) VALUES ('f', 'b', 'paragraph', 'a0', '{}', 'x', 'now')").await;
-    let hlc: String = sqlx::query_scalar("SELECT hlc FROM sync_rows WHERE pk = 'f'").fetch_one(&a.pool).await.unwrap();
+    let hlc: String = a.pool.scalar("SELECT hlc FROM sync_rows WHERE pk = 'f'", &[]).unwrap();
     assert_eq!(hlc, format!("{:013}.000000", ahead + 1));
 }
 
@@ -757,12 +743,12 @@ async fn malformed_clock_values_are_refused() {
 async fn an_update_that_changes_nothing_is_not_a_new_version() {
     let a = device().await;
     exec(&a.pool, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m', 'paragraph', 'a0', 'Draft', 'now', 'now')").await;
-    let before: (String, i64) = sqlx::query_as("SELECT hlc, seq FROM sync_rows WHERE pk = 'm'").fetch_one(&a.pool).await.unwrap();
+    let before: (String, i64) = a.pool.one("SELECT hlc, seq FROM sync_rows WHERE pk = 'm'", &[]).unwrap();
     exec(&a.pool, "UPDATE blocks SET content = 'Draft', props = '{}' WHERE id = 'm'").await;
-    let after: (String, i64) = sqlx::query_as("SELECT hlc, seq FROM sync_rows WHERE pk = 'm'").fetch_one(&a.pool).await.unwrap();
+    let after: (String, i64) = a.pool.one("SELECT hlc, seq FROM sync_rows WHERE pk = 'm'", &[]).unwrap();
     assert_eq!(before, after);
     exec(&a.pool, "UPDATE blocks SET content = 'Rewritten' WHERE id = 'm'").await;
-    let changed: (String, i64) = sqlx::query_as("SELECT hlc, seq FROM sync_rows WHERE pk = 'm'").fetch_one(&a.pool).await.unwrap();
+    let changed: (String, i64) = a.pool.one("SELECT hlc, seq FROM sync_rows WHERE pk = 'm'", &[]).unwrap();
     assert!(changed.1 > before.1);
 }
 
@@ -781,6 +767,6 @@ async fn a_revocation_cannot_be_deleted_by_a_peer() {
         *v += 1_000_000_000_000_000;
     }
     engine::apply(&b.pool, &a.id, &batch).await.unwrap();
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM book_revocations").fetch_one(&b.pool).await.unwrap();
+    let n: i64 = b.pool.scalar("SELECT count(*) FROM book_revocations", &[]).unwrap();
     assert_eq!(n, 1);
 }

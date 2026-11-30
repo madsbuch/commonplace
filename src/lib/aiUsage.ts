@@ -4,8 +4,8 @@
  * read by the Costs screen. The rows sync like the rest of the book, so
  * every device sees what every device spent.
  */
-import { aiUsage } from "../db/schema";
-import { db, nowIso, select } from "./db";
+import { execute, nowIso, select } from "./db";
+import { newId } from "./ids";
 import type { AiFeature, UsageRow } from "./aiCost";
 import { parseUsageRows } from "./schemas";
 
@@ -20,14 +20,10 @@ export interface UsageEntry {
 // Spec: AI-3
 /** Records one response's reported cost. */
 export async function recordAiUsage(entry: UsageEntry): Promise<void> {
-  await db.insert(aiUsage).values({
-    feature: entry.feature,
-    model: entry.model,
-    promptTokens: entry.promptTokens,
-    completionTokens: entry.completionTokens,
-    cost: entry.costUsd,
-    createdAt: nowIso(),
-  });
+  await execute(
+    "INSERT INTO ai_usage (id, feature, model, prompt_tokens, completion_tokens, cost, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [newId("ai_usage"), entry.feature, entry.model, entry.promptTokens, entry.completionTokens, entry.costUsd, nowIso()],
+  );
 }
 
 // Spec: AI-4

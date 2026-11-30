@@ -42,8 +42,9 @@ before editing the spec).
   and `SYN-20` (revisions, chats) are the book's own.
 - The engineering rules are the shared part Keel (`.spec/keel`, ids
   `keel.ENG-`, `keel.TYP-`, `keel.JSN-`, value `keel.deps-minimum-age`),
-  imported the same way: the stack, the build, the package age, type safety
-  and the JSON boundary (the two sections below). The product's own `ENG-1`,
+  imported the same way: the stack (SQLite through diesel, "The database"
+  below), the build, the package age, type safety and the JSON boundary (the
+  sections below). The product's own `ENG-1`,
   `ENG-2` and `ENG-6` are deprecated in its favour; the rest of `ENG-` is the
   product's own.
 - `tests/shared-values.test.ts` holds constants to the shared parts' values
@@ -67,9 +68,42 @@ settings blobs) is parsed through a zod schema in `src/lib/schemas.ts`.
 - Never cast parsed JSON with `as`: add a schema and a typed parse helper.
 - The same goes for what Tauri commands and plugins hand back: no
   `invoke<T>()` and no `as` on an awaited result (ESLint enforces both).
-- Prefer `z.infer` over parallel interfaces. Schemas for model/API output are
-  forgiving (coerce and default); schemas for our own persisted data are
-  strict, so corruption surfaces.
+- Prefer `z.infer` over parallel interfaces.
+- Every schema is strict (`keel.JSN-3`): a field of the wrong type fails the
+  parse, and fields the schema doesn't name are dropped (zod's plain
+  `z.object`). No `z.coerce`, no `.catch`, no `.passthrough()` or
+  `z.strictObject` for untrusted JSON. Where parsing should be forgiving (a
+  model's or an API's answer), the fields it may leave out are optional
+  (`.optional()`, `.nullish()`, or `.default()` for what stands in when
+  missing); a list can drop the entries that don't fit.
+
+## The database
+
+(`keel.ENG-1`)
+
+SQLite runs in Rust, through diesel (`src-tauri/src/db.rs`): an r2d2 pool
+of connections to `book.db` in the app's config folder, each with foreign
+keys on and a 5 s busy timeout.
+
+- The frontend sends SQL and its parameters (`src/lib/db.ts`: `select`,
+  `execute`, the settings) through `db_select` and `db_execute`, and opens
+  the database first with `db_open`, which runs the pending migrations. It
+  never queries through drizzle. Parameters are `?`, or `$1`, `$2`…, which
+  `db.rs` rewrites to SQLite's `?1`, `?2`… so they bind by their number.
+  Rows come back as objects keyed by column, in the order selected; numbers
+  are bound as REAL, as the SQL plugin used before bound them.
+- Rust code queries with `db::scalar`, `one`, `optional`, `all`, `rows`,
+  `execute` (on a connection, or on the `Db` for one statement from the
+  pool), `db::transaction`/`db::immediate` for transactions, and
+  `Db::run`/`run_dedicated` to run on a blocking thread (sync's engine does;
+  `run_dedicated` for foreign keys off while it applies). Rows read without
+  knowing their columns come back as column → `db::Value`.
+- Migrations are SQL files in `src-tauri/migrations/` (drizzle-kit
+  generates them from `src/db/schema.ts`; that's all drizzle does here),
+  listed in `migrations()` in `src-tauri/src/lib.rs`, each run in a
+  transaction and recorded in `schema_migrations`. A database the SQL plugin
+  migrated before carries its record over from `_sqlx_migrations`. The
+  newest version is the schema two devices must agree on to sync.
 
 ## No casts, no `!`, no `any`, no unsafe
 
@@ -297,8 +331,8 @@ read and show verdicts.
   `library_files` (one per item, kept apart so listing never reads
   megabytes). Both sync; removing an item deletes both rows.
 - The bytes go through Rust (`src-tauri/src/library.rs`) as base64 strings
-  both ways (`library_save_file`, `library_read_file`): the SQL plugin can
-  only pass JSON, and raw IPC bodies (`invoke(cmd, bytes)`,
+  both ways (`library_save_file`, `library_read_file`): IPC can only pass
+  JSON, and raw IPC bodies (`invoke(cmd, bytes)`,
   `tauri::ipc::Response`) work on the desktop but don't reach Rust on
   Android. The browser encodes (`FileReader.readAsDataURL`); `bytesOf`
   decodes in slices. Writes made in Rust don't announce themselves, so the
@@ -738,7 +772,7 @@ News threads by `hn_thread`, with nothing but their item ids.)
 - It never adds or changes anything in the book or the library. ESLint
   enforces it: assistant modules (`assistant*`, `entities`, the chat
   components) can't import `db`, `db/schema`, `book*`, `blocks*`,
-  `revisions*`, `library*`, `people*`, drizzle, the SQL plugin or `invoke`.
+  `revisions*`, `library*`, `people*`, drizzle or `invoke`.
 - Ids in its answers (`blk_`, `lib_`, `person_`, `institution_`) render as
   chips with live titles (`src/components/Markdown.tsx`, `EntityChip.tsx`).
 - Its ways of helping follow the spec's `assistant.actions` (`spec` field;
@@ -762,8 +796,9 @@ News threads by `hn_thread`, with nothing but their item ids.)
 - `bun test`: the test suite, including the spec check and sync tracking
 - `cargo test` (in `src-tauri`): the Rust tests, sync's included
 - `bun run test:browser`: drives the editor in Chromium against real SQLite
-  (`tests/browser/`: the Tauri SQL plugin is stood in for by
-  `fake-tauri.ts`, injected by `fake-tauri-init.js`)
+  (`tests/browser/`: the database commands, `db_open`, `db_select` and
+  `db_execute`, are stood in for by `fake-tauri.ts`, injected by
+  `fake-tauri-init.js`)
 - `bun run tauri icon app-icon.png`: regenerate icons from `app-icon.png`
 
 Dependencies install only once published for two weeks (`bunfig.toml`,

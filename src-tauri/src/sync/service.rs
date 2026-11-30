@@ -9,7 +9,7 @@ use super::discovery;
 use super::engine;
 use super::session::{self, Outcome, PairingOffer, PairingSlot, Received};
 use serde::Serialize;
-use sqlx::SqlitePool;
+use crate::db::Db;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,7 +40,7 @@ pub struct Activity {
 
 #[derive(Default)]
 pub struct SyncService {
-    pool: OnceCell<SqlitePool>,
+    pool: OnceCell<Db>,
     slot: PairingSlot,
     port: AtomicU16,
     started: AtomicBool,
@@ -103,7 +103,7 @@ impl SyncService {
         let _ = app.emit("sync-status", snapshot);
     }
 
-    pub fn pool(&self) -> Result<&SqlitePool, String> {
+    pub fn pool(&self) -> Result<&Db, String> {
         self.pool.get().ok_or_else(|| "sync hasn't started".into())
     }
 
@@ -130,7 +130,7 @@ impl SyncService {
     }
 
     /// Starts listening and the sync loop, once. `pool` is the app's own.
-    pub async fn start(self: &Arc<Self>, app: AppHandle, pool: SqlitePool) -> Result<(), String> {
+    pub async fn start(self: &Arc<Self>, app: AppHandle, pool: Db) -> Result<(), String> {
         if self.started.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
@@ -233,7 +233,7 @@ impl SyncService {
     }
 
     /// Finds the book's devices on the network and syncs with each.
-    async fn round(&self, app: &AppHandle, pool: &SqlitePool) {
+    async fn round(&self, app: &AppHandle, pool: &Db) {
         self.set_activity(app, |a| a.syncing = true);
         let result = sync_round(pool, &self.nearby_of_book(pool).await).await;
         for o in result.outcomes.iter() {
@@ -313,7 +313,7 @@ impl SyncService {
         if peer.device_id == me.device_id {
             return Ok(());
         }
-        let name: Option<String> = sqlx::query_scalar("SELECT name FROM book_devices WHERE id = ?").bind(&peer.device_id).fetch_optional(pool).await.ok().flatten();
+        let name: Option<String> = pool.opt_scalar("SELECT name FROM book_devices WHERE id = ?", &[&peer.device_id]).ok().flatten();
         let ours = me.book_id.as_deref().map(session::book_tag).is_some_and(|t| t == peer.book);
         if let Ok(mut n) = self.nearby.lock() {
             if n.len() > 64 {
@@ -331,7 +331,7 @@ impl SyncService {
     }
 
     /// The book's devices found nearby lately, with their addresses.
-    async fn nearby_of_book(&self, pool: &SqlitePool) -> Vec<(String, Vec<SocketAddr>)> {
+    async fn nearby_of_book(&self, pool: &Db) -> Vec<(String, Vec<SocketAddr>)> {
         let tag = session::identity(pool).await.ok().and_then(|m| m.book_id).map(|b| session::book_tag(&b));
         let Some(tag) = tag else { return Vec::new() };
         self.nearby
@@ -449,13 +449,13 @@ pub struct JoinResult {
 /// Saves a complete copy of the database in `dir` before a join replaces
 /// what's here — marked as a copy (instance.rs), so putting it back later is
 /// noticed. Returns its path.
-pub async fn backup_before_join(pool: &SqlitePool, dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+pub async fn backup_before_join(pool: &Db, dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let stamp: String = now_iso().chars().filter(|c| c.is_ascii_digit()).take(14).collect();
     let path = dir.join(format!("book-before-join-{stamp}.db"));
     let _ = std::fs::remove_file(&path);
     let target = path.to_string_lossy().replace('\'', "''");
-    sqlx::query(&format!("VACUUM INTO '{target}'")).execute(pool).await.map_err(|e| e.to_string())?;
+    pool.execute(&format!("VACUUM INTO '{target}'"), &[])?;
     super::instance::mark_copy(&path).await?;
     Ok(path)
 }
@@ -469,17 +469,12 @@ pub struct Round {
 /// One round: probe for the book's devices, then sync with each one found —
 /// and with any known one that didn't answer, at the address it was last
 /// reached at (a network that drops broadcasts still reaches it).
-pub async fn sync_round(pool: &SqlitePool, nearby: &[(String, Vec<SocketAddr>)]) -> Round {
+pub async fn sync_round(pool: &Db, nearby: &[(String, Vec<SocketAddr>)]) -> Round {
     let mut round = Round { outcomes: vec![], errors: vec![] };
     let Ok(me) = session::identity(pool).await else { return round };
     let Some(book) = me.book_id.clone() else { return round };
-    let peers: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT d.id, p.last_addr FROM book_devices d LEFT JOIN sync_peers p ON p.device_id = d.id
-         WHERE d.id <> ? AND d.public_key NOT IN (SELECT public_key FROM book_revocations)",
-    )
-    .bind(&me.device_id)
-    .fetch_all(pool)
-    .await
+    let peers: Vec<(String, Option<String>)> = pool.all("SELECT d.id, p.last_addr FROM book_devices d LEFT JOIN sync_peers p ON p.device_id = d.id
+         WHERE d.id <> ? AND d.public_key NOT IN (SELECT public_key FROM book_revocations)", &[&me.device_id])
     .unwrap_or_default();
     if peers.is_empty() {
         return round;
@@ -582,15 +577,14 @@ pub struct Held {
     pub rows: i64,
 }
 
-pub async fn status(pool: &SqlitePool, svc: &SyncService) -> Result<Status, String> {
+pub async fn status(pool: &Db, svc: &SyncService) -> Result<Status, String> {
     let me = session::identity(pool).await?;
     let held: Vec<Held> = engine::held_data(pool)
         .await?
         .into_iter()
         .map(|(table, rows)| Held { table, rows })
         .collect();
-    let rows: Vec<(String, String, String, Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
-        "SELECT d.id, d.name, d.platform, p.last_sync_at, p.last_complete_at, p.complete
+    let rows: Vec<(String, String, String, Option<String>, Option<String>, Option<i64>)> = pool.all("SELECT d.id, d.name, d.platform, p.last_sync_at, p.last_complete_at, p.complete
          FROM book_devices d LEFT JOIN sync_peers p ON p.device_id = d.id
          WHERE d.public_key NOT IN (SELECT public_key FROM book_revocations)
            -- One entry per key: a device that took a new id (instance.rs) is
@@ -598,12 +592,7 @@ pub async fn status(pool: &SqlitePool, svc: &SyncService) -> Result<Status, Stri
            AND (d.id = ?1 OR NOT EXISTS (
              SELECT 1 FROM book_devices n WHERE n.public_key = d.public_key AND n.id <> d.id
                AND (n.added_at > d.added_at OR n.id = ?1)))
-         ORDER BY d.added_at",
-    )
-    .bind(&me.device_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+         ORDER BY d.added_at", &[&me.device_id])?;
     let devices = rows
         .into_iter()
         .map(|(id, name, platform, last_sync_at, last_complete_at, complete)| DeviceStatus {
@@ -629,26 +618,15 @@ pub async fn status(pool: &SqlitePool, svc: &SyncService) -> Result<Status, Stri
     })
 }
 
-pub async fn set_name(pool: &SqlitePool, name: &str) -> Result<(), String> {
+pub async fn set_name(pool: &Db, name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() || name.len() > 60 {
         return Err("a name of 1–60 characters".into());
     }
-    sqlx::query(
-        "INSERT INTO device_settings (key, value) VALUES ('sync_device_name', ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-    )
-    .bind(name)
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    pool.execute("INSERT INTO device_settings (key, value) VALUES ('sync_device_name', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value", &[&name])?;
     let me = session::identity(pool).await?;
-    sqlx::query("UPDATE book_devices SET name = ? WHERE id = ?")
-        .bind(name)
-        .bind(&me.device_id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    pool.execute("UPDATE book_devices SET name = ? WHERE id = ?", &[&name, &me.device_id])?;
     Ok(())
 }
 
@@ -656,27 +634,16 @@ pub async fn set_name(pool: &SqlitePool, name: &str) -> Result<(), String> {
 /// which only ever grows, so it's refused from then on everywhere the list
 /// reaches — whatever later edits say about its entry. Its data stays where
 /// it is.
-pub async fn remove_device(pool: &SqlitePool, id: &str) -> Result<(), String> {
+pub async fn remove_device(pool: &Db, id: &str) -> Result<(), String> {
     let me = session::identity(pool).await?;
     if id == me.device_id {
         return Err("a device can't remove itself".into());
     }
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO book_revocations (public_key, device_id, revoked_at)
+    crate::db::transaction(&mut *pool.get()?, |tx| {
+        crate::db::execute(tx, "INSERT INTO book_revocations (public_key, device_id, revoked_at)
          SELECT public_key, id, ? FROM book_devices WHERE id = ?
-         ON CONFLICT (public_key) DO NOTHING",
-    )
-    .bind(super::now_iso())
-    .bind(id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM book_devices WHERE id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(())
+         ON CONFLICT (public_key) DO NOTHING", &[&super::now_iso(), &id])?;
+        crate::db::execute(tx, "DELETE FROM book_devices WHERE id = ?", &[&id])?;
+        Ok(())
+    })
 }

@@ -9,7 +9,8 @@
       "id": "STO-1",
       "text": "Each instance of the app stores all of its data in a single SQLite database.",
       "related": [
-        "#tandem.SYN-1"
+        "#tandem.SYN-1",
+        "#keel.ENG-1"
       ]
     }
   ]

@@ -18,14 +18,16 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "~2.7"
 serde = { version = "1", features = ["derive"] }
-# preserve_order keeps SELECT column order in plugin-sql row objects,
-# which Drizzle's sqlite-proxy relies on for positional row mapping.
+# preserve_order keeps a row's columns in the order selected in what
+# `db_select` hands the frontend (src/db.rs).
 serde_json = { version = "1", features = ["preserve_order"] }
-tauri-plugin-sql = { version = "~2.6", features = ["sqlite"] }
 tauri-plugin-http = "~2.8"
+# Spec: keel.ENG-1 — SQLite in Rust, through diesel (src/db.rs).
+diesel = { version = "~2.3", default-features = false, features = ["sqlite", "r2d2"] }
+# SQLite itself, built in, the same on every platform.
+libsqlite3-sys = { version = "0.30", features = ["bundled"] }
 # Sync (src/sync/), as in Tally.
 sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["sqlite"] }
 snow = "0.9"
 rand = "0.8"
 rmp-serde = "1"
@@ -61,7 +63,6 @@ tauri-plugin-barcode-scanner = "~2.5.3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-futures-core = "0.3"
 
 [lints.rust]
 # No unsafe Rust; see CLAUDE.md. "deny" rather than "forbid" here, for one

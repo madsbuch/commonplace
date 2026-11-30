@@ -26,8 +26,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Column, Connection, Row, SqlitePool, TypeInfo, ValueRef};
+use crate::db::{self, Conn, Db};
 use std::collections::{BTreeMap, HashMap};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -37,14 +36,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 /// One column value, as SQLite stores it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Value {
-    Null,
-    Int(i64),
-    Real(f64),
-    Text(String),
-    Blob(#[serde(with = "serde_bytes")] Vec<u8>),
-}
+pub use db::Value;
 
 /// A row's version as one device holds it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,21 +102,12 @@ pub struct TableInfo {
 // Spec: tandem.SYN-10
 /// The synced tables, read from the database itself: a table is synced when
 /// it carries the sync insert trigger (see scripts/sync-triggers.ts).
-pub async fn synced_tables(conn: &mut SqliteConnection) -> Result<BTreeMap<String, TableInfo>> {
-    let names: Vec<String> = sqlx::query_scalar(
-        "SELECT tbl_name FROM sqlite_master WHERE type = 'trigger' AND name = 'sync_' || tbl_name || '_ai' ORDER BY tbl_name",
-    )
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(err)?;
+pub fn synced_tables(conn: &mut Conn) -> Result<BTreeMap<String, TableInfo>> {
+    let names: Vec<String> = db::scalars(conn, "SELECT tbl_name FROM sqlite_master WHERE type = 'trigger' AND name = 'sync_' || tbl_name || '_ai' ORDER BY tbl_name", &[])?;
     let mut out = BTreeMap::new();
     for name in names {
         let cols: Vec<(String, i64, String)> =
-            sqlx::query_as("SELECT name, pk, upper(type) FROM pragma_table_info(?) ORDER BY cid")
-                .bind(&name)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(err)?;
+            db::all(conn, "SELECT name, pk, upper(type) FROM pragma_table_info(?) ORDER BY cid", &[&name])?;
         let pk = cols
             .iter()
             .find(|(_, p, _)| *p == 1)
@@ -132,33 +115,19 @@ pub async fn synced_tables(conn: &mut SqliteConnection) -> Result<BTreeMap<Strin
             .ok_or_else(|| format!("{name}: no primary key"))?;
         let blob_columns = cols.iter().filter(|(_, _, t)| t == "BLOB").map(|(c, _, _)| c.clone()).collect();
         let indexes: Vec<(String, String)> =
-            sqlx::query_as("SELECT name, origin FROM pragma_index_list(?) WHERE \"unique\" = 1")
-                .bind(&name)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(err)?;
+            db::all(conn, "SELECT name, origin FROM pragma_index_list(?) WHERE \"unique\" = 1", &[&name])?;
         let mut uniques = Vec::new();
         for (idx, origin) in indexes {
             if origin == "pk" {
                 continue;
             }
-            let cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
-                .bind(&idx)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(err)?;
+            let cols: Vec<String> = db::scalars(conn, "SELECT name FROM pragma_index_info(?) ORDER BY seqno", &[&idx])?;
             if cols.iter().any(|c| c == &pk) && cols.len() == 1 {
                 continue;
             }
             uniques.push(cols);
         }
-        let fks: Vec<(String, String, String, String)> = sqlx::query_as(
-            "SELECT \"from\", \"table\", \"to\", on_delete FROM pragma_foreign_key_list(?)",
-        )
-        .bind(&name)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(err)?;
+        let fks: Vec<(String, String, String, String)> = db::all(conn, "SELECT \"from\", \"table\", \"to\", on_delete FROM pragma_foreign_key_list(?)", &[&name])?;
         let cascades = fks
             .into_iter()
             .filter(|(_, _, _, d)| d.eq_ignore_ascii_case("cascade"))
@@ -177,11 +146,8 @@ fn quote(ident: &str) -> String {
 }
 
 /// The newest migration applied: two devices only sync on the same schema.
-pub async fn schema_version(pool: &SqlitePool) -> Result<i64> {
-    sqlx::query_scalar("SELECT coalesce(max(version), 0) FROM _sqlx_migrations WHERE success")
-        .fetch_one(pool)
-        .await
-        .map_err(err)
+pub async fn schema_version(pool: &Db) -> Result<i64> {
+    db::schema_version(&mut *pool.get()?)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -191,12 +157,9 @@ pub struct LocalState {
     pub seq: i64,
 }
 
-pub async fn local_state(pool: &SqlitePool) -> Result<LocalState> {
+pub async fn local_state(pool: &Db) -> Result<LocalState> {
     let (device_id, book_id, seq): (String, Option<String>, i64) =
-        sqlx::query_as("SELECT device_id, book_id, seq FROM sync_state WHERE id = 1")
-            .fetch_one(pool)
-            .await
-            .map_err(err)?;
+        pool.one("SELECT device_id, book_id, seq FROM sync_state WHERE id = 1", &[])?;
     Ok(LocalState { device_id, book_id, seq })
 }
 
@@ -204,38 +167,13 @@ pub async fn local_state(pool: &SqlitePool) -> Result<LocalState> {
 // Reading rows
 // ---------------------------------------------------------------------------
 
-fn row_values(row: &SqliteRow) -> Result<Vec<(String, Value)>> {
-    let mut out = Vec::with_capacity(row.columns().len());
-    for (i, col) in row.columns().iter().enumerate() {
-        let raw = row.try_get_raw(i).map_err(err)?;
-        let v = if raw.is_null() {
-            Value::Null
-        } else {
-            match raw.type_info().name() {
-                "INTEGER" => Value::Int(row.try_get_unchecked::<i64, _>(i).map_err(err)?),
-                "REAL" => Value::Real(row.try_get_unchecked::<f64, _>(i).map_err(err)?),
-                "BLOB" => Value::Blob(row.try_get_unchecked::<Vec<u8>, _>(i).map_err(err)?),
-                _ => Value::Text(row.try_get_unchecked::<String, _>(i).map_err(err)?),
-            }
-        };
-        out.push((col.name().to_string(), v));
-    }
-    Ok(out)
-}
-
-async fn read_row(conn: &mut SqliteConnection, t: &TableInfo, pk: &str) -> Result<Option<Vec<(String, Value)>>> {
+fn read_row(conn: &mut Conn, t: &TableInfo, pk: &str) -> Result<Option<Vec<(String, Value)>>> {
     let sql = format!("SELECT * FROM {} WHERE {} = ?", quote(&t.name), quote(&t.pk));
-    let row = sqlx::query(&sql).bind(pk).fetch_optional(&mut *conn).await.map_err(err)?;
-    row.as_ref().map(row_values).transpose()
+    Ok(db::rows(conn, &sql, &[&pk])?.into_iter().next())
 }
 
-async fn vv_of(conn: &mut SqliteConnection, tbl: &str, pk: &str) -> Result<BTreeMap<String, i64>> {
-    let rows: Vec<(String, i64)> = sqlx::query_as("SELECT device, counter FROM sync_vv WHERE tbl = ? AND pk = ?")
-        .bind(tbl)
-        .bind(pk)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(err)?;
+fn vv_of(conn: &mut Conn, tbl: &str, pk: &str) -> Result<BTreeMap<String, i64>> {
+    let rows: Vec<(String, i64)> = db::all(conn, "SELECT device, counter FROM sync_vv WHERE tbl = ? AND pk = ?", &[&tbl, &pk])?;
     Ok(rows.into_iter().collect())
 }
 
@@ -262,31 +200,21 @@ fn data_size(data: &Option<Vec<(String, Value)>>) -> usize {
 /// The changes recorded after `since`, for `peer`: at most `max_rows`, and
 /// stopping once about `max_bytes` of row data is in (always at least one).
 /// Versions that came from `peer` itself, unchanged since, aren't sent back.
-pub async fn export(pool: &SqlitePool, since: i64, peer: &str, max_rows: i64, max_bytes: usize) -> Result<Batch> {
-    let mut conn = pool.acquire().await.map_err(err)?;
+pub async fn export(pool: &Db, since: i64, peer: &str, max_rows: i64, max_bytes: usize) -> Result<Batch> {
+    let peer = peer.to_string();
     // One read transaction, so the rows and their versions agree.
-    sqlx::query("BEGIN").execute(&mut *conn).await.map_err(err)?;
-    let result = export_in(&mut conn, since, peer, max_rows, max_bytes).await;
-    let _ = sqlx::query("COMMIT").execute(&mut *conn).await;
-    result
+    pool.run(move |c| db::transaction(c, |c| export_in(c, since, &peer, max_rows, max_bytes))).await
 }
 
-async fn export_in(
-    conn: &mut SqliteConnection,
+fn export_in(
+    conn: &mut Conn,
     since: i64,
     peer: &str,
     max_rows: i64,
     max_bytes: usize,
 ) -> Result<Batch> {
-    let tables = synced_tables(conn).await?;
-    let rows: Vec<(String, String, String, String, i64, i64, Option<String>)> = sqlx::query_as(
-        "SELECT tbl, pk, hlc, origin, deleted, seq, from_peer FROM sync_rows WHERE seq > ? ORDER BY seq LIMIT ?",
-    )
-    .bind(since)
-    .bind(max_rows + 1)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(err)?;
+    let tables = synced_tables(conn)?;
+    let rows: Vec<(String, String, String, String, i64, i64, Option<String>)> = db::all(conn, "SELECT tbl, pk, hlc, origin, deleted, seq, from_peer FROM sync_rows WHERE seq > ? ORDER BY seq LIMIT ?", &[&since, &(max_rows + 1)])?;
     let more = rows.len() as i64 > max_rows;
     let mut changes = Vec::new();
     let mut upto = since;
@@ -308,14 +236,14 @@ async fn export_in(
         let data = if deleted != 0 {
             None
         } else {
-            match read_row(conn, t, &pk).await? {
+            match read_row(conn, t, &pk)? {
                 Some(d) => Some(d),
                 // Recorded as live but gone: not ours to invent a deletion for.
                 None => continue,
             }
         };
         bytes += data_size(&data);
-        let vv = vv_of(conn, &tbl, &pk).await?;
+        let vv = vv_of(conn, &tbl, &pk)?;
         changes.push(Change { tbl, pk, hlc, origin, deleted: deleted != 0, vv, data });
     }
     Ok(Batch { changes, upto, done: !more && !stopped_early })
@@ -372,48 +300,33 @@ struct LocalVersion {
     vv: BTreeMap<String, i64>,
 }
 
-async fn local_version(conn: &mut SqliteConnection, tbl: &str, pk: &str) -> Result<Option<LocalVersion>> {
+fn local_version(conn: &mut Conn, tbl: &str, pk: &str) -> Result<Option<LocalVersion>> {
     let row: Option<(String, String, i64)> =
-        sqlx::query_as("SELECT hlc, origin, deleted FROM sync_rows WHERE tbl = ? AND pk = ?")
-            .bind(tbl)
-            .bind(pk)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(err)?;
+        db::optional(conn, "SELECT hlc, origin, deleted FROM sync_rows WHERE tbl = ? AND pk = ?", &[&tbl, &pk])?;
     match row {
         None => Ok(None),
         Some((hlc, origin, deleted)) => {
-            let vv = vv_of(conn, tbl, pk).await?;
+            let vv = vv_of(conn, tbl, pk)?;
             Ok(Some(LocalVersion { hlc, origin, deleted: deleted != 0, vv }))
         }
     }
 }
 
 /// Takes the next local seq.
-async fn next_seq(conn: &mut SqliteConnection) -> Result<i64> {
-    sqlx::query_scalar("UPDATE sync_state SET seq = seq + 1 WHERE id = 1 RETURNING seq")
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(err)
+fn next_seq(conn: &mut Conn) -> Result<i64> {
+    db::scalar(conn, "UPDATE sync_state SET seq = seq + 1 WHERE id = 1 RETURNING seq", &[])
 }
 
 /// Moves this device's clock past a time it has seen, so its next change is
 /// ordered after it (the hybrid logical clock's receive rule).
-async fn observe_hlc(conn: &mut SqliteConnection, hlc: &str) -> Result<()> {
+fn observe_hlc(conn: &mut Conn, hlc: &str) -> Result<()> {
     let (ms, counter) = parse_hlc(hlc)?;
     let limit = wall_ms() + MAX_CLOCK_LEAD_MS;
     let (ms, counter) = if ms > limit { (limit, 0) } else { (ms, counter) };
-    sqlx::query(
-        "UPDATE sync_state SET
+    db::execute(conn, "UPDATE sync_state SET
            hlc_counter = CASE WHEN ?1 > hlc_ms THEN ?2 WHEN ?1 = hlc_ms THEN max(hlc_counter, ?2) ELSE hlc_counter END,
            hlc_ms = max(hlc_ms, ?1)
-         WHERE id = 1",
-    )
-    .bind(ms)
-    .bind(counter)
-    .execute(&mut *conn)
-    .await
-    .map_err(err)?;
+         WHERE id = 1", &[&ms, &counter])?;
     Ok(())
 }
 
@@ -439,32 +352,24 @@ fn wall_ms() -> i64 {
 const MAX_CLOCK_LEAD_MS: i64 = 24 * 3600 * 1000;
 
 /// A fresh local clock value, as the triggers make them.
-async fn tick(conn: &mut SqliteConnection) -> Result<String> {
-    sqlx::query_scalar(
-        "UPDATE sync_state SET
+fn tick(conn: &mut Conn) -> Result<String> {
+    db::scalar(conn, "UPDATE sync_state SET
            hlc_counter = CASE WHEN CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER) > hlc_ms THEN 0
                               WHEN hlc_counter >= 999999 THEN 0 ELSE hlc_counter + 1 END,
            hlc_ms = CASE WHEN CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER) > hlc_ms
                            THEN CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER)
                          WHEN hlc_counter >= 999999 THEN hlc_ms + 1 ELSE hlc_ms END
          WHERE id = 1
-         RETURNING printf('%013d.%06d', hlc_ms, hlc_counter)",
-    )
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(err)
+         RETURNING printf('%013d.%06d', hlc_ms, hlc_counter)", &[])
 }
 
-async fn device_id(conn: &mut SqliteConnection) -> Result<String> {
-    sqlx::query_scalar("SELECT device_id FROM sync_state WHERE id = 1")
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(err)
+fn device_id(conn: &mut Conn) -> Result<String> {
+    db::scalar(conn, "SELECT device_id FROM sync_state WHERE id = 1", &[])
 }
 
 /// Records `version` as this device's current one for a row.
-async fn record(
-    conn: &mut SqliteConnection,
+fn record(
+    conn: &mut Conn,
     tbl: &str,
     pk: &str,
     hlc: &str,
@@ -473,78 +378,37 @@ async fn record(
     vv: &BTreeMap<String, i64>,
     from_peer: Option<&str>,
 ) -> Result<()> {
-    let seq = next_seq(conn).await?;
-    sqlx::query(
-        "INSERT INTO sync_rows (tbl, pk, hlc, origin, deleted, seq, from_peer) VALUES (?, ?, ?, ?, ?, ?, ?)
+    let seq = next_seq(conn)?;
+    db::execute(conn, "INSERT INTO sync_rows (tbl, pk, hlc, origin, deleted, seq, from_peer) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (tbl, pk) DO UPDATE SET hlc = excluded.hlc, origin = excluded.origin,
-           deleted = excluded.deleted, seq = excluded.seq, from_peer = excluded.from_peer",
-    )
-    .bind(tbl)
-    .bind(pk)
-    .bind(hlc)
-    .bind(origin)
-    .bind(deleted as i64)
-    .bind(seq)
-    .bind(from_peer)
-    .execute(&mut *conn)
-    .await
-    .map_err(err)?;
-    sqlx::query("DELETE FROM sync_vv WHERE tbl = ? AND pk = ?")
-        .bind(tbl)
-        .bind(pk)
-        .execute(&mut *conn)
-        .await
-        .map_err(err)?;
+           deleted = excluded.deleted, seq = excluded.seq, from_peer = excluded.from_peer", &[&tbl, &pk, &hlc, &origin, &(deleted as i64), &seq, &from_peer])?;
+    db::execute(conn, "DELETE FROM sync_vv WHERE tbl = ? AND pk = ?", &[&tbl, &pk])?;
     for (device, counter) in vv {
-        sqlx::query("INSERT INTO sync_vv (tbl, pk, device, counter) VALUES (?, ?, ?, ?)")
-            .bind(tbl)
-            .bind(pk)
-            .bind(device)
-            .bind(counter)
-            .execute(&mut *conn)
-            .await
-            .map_err(err)?;
+        db::execute(conn, "INSERT INTO sync_vv (tbl, pk, device, counter) VALUES (?, ?, ?, ?)", &[&tbl, &pk, &device, &counter])?;
     }
     Ok(())
 }
 
 /// Deletes a row on this device's own authority (a unique-column merge), with
 /// a version that supersedes `seen` — so the deletion travels to the peers.
-async fn delete_locally(
-    conn: &mut SqliteConnection,
+fn delete_locally(
+    conn: &mut Conn,
     t: &TableInfo,
     pk: &str,
     seen: &BTreeMap<String, i64>,
 ) -> Result<()> {
-    let me = device_id(conn).await?;
-    let hlc = tick(conn).await?;
+    let me = device_id(conn)?;
+    let hlc = tick(conn)?;
     let (ms, counter) = parse_hlc(&hlc)?;
     let mut vv = seen.clone();
     // As the triggers do: this device's entry is the clock of its latest change.
     let e = vv.entry(me.clone()).or_insert(0);
     *e = (*e + 1).max(ms * 1_000_000 + counter);
-    sqlx::query(&format!("DELETE FROM {} WHERE {} = ?", quote(&t.name), quote(&t.pk)))
-        .bind(pk)
-        .execute(&mut *conn)
-        .await
-        .map_err(err)?;
-    record(conn, &t.name, pk, &hlc, &me, true, &vv, None).await
+    db::execute(conn, &format!("DELETE FROM {} WHERE {} = ?", quote(&t.name), quote(&t.pk)), &[&pk])?;
+    record(conn, &t.name, pk, &hlc, &me, true, &vv, None)
 }
 
-fn bind_value<'q>(
-    q: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
-    v: &'q Value,
-) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
-    match v {
-        Value::Null => q.bind(None::<String>),
-        Value::Int(i) => q.bind(*i),
-        Value::Real(f) => q.bind(*f),
-        Value::Text(s) => q.bind(s.as_str()),
-        Value::Blob(b) => q.bind(b.as_slice()),
-    }
-}
-
-async fn write_row(conn: &mut SqliteConnection, t: &TableInfo, data: &[(String, Value)]) -> Result<()> {
+fn write_row(conn: &mut Conn, t: &TableInfo, data: &[(String, Value)]) -> Result<()> {
     let cols: Vec<String> = data.iter().map(|(c, _)| quote(c)).collect();
     let updates: Vec<String> = data
         .iter()
@@ -559,11 +423,8 @@ async fn write_row(conn: &mut SqliteConnection, t: &TableInfo, data: &[(String, 
         quote(&t.pk),
         if updates.is_empty() { "NOTHING".to_string() } else { format!("UPDATE SET {}", updates.join(", ")) },
     );
-    let mut q = sqlx::query(&sql);
-    for (_, v) in data {
-        q = bind_value(q, v);
-    }
-    q.execute(&mut *conn).await.map_err(err)?;
+    let values: Vec<&dyn db::ToValue> = data.iter().map(|(_, v)| v as &dyn db::ToValue).collect();
+    db::execute(conn, &sql, &values)?;
     Ok(())
 }
 
@@ -573,7 +434,7 @@ fn value_of<'a>(data: &'a [(String, Value)], col: &str) -> Option<&'a Value> {
 
 /// Another row holding the same values as `data` in one of the table's
 /// unique indexes, if there is one.
-async fn unique_clash(conn: &mut SqliteConnection, t: &TableInfo, pk: &str, data: &[(String, Value)]) -> Result<Option<String>> {
+fn unique_clash(conn: &mut Conn, t: &TableInfo, pk: &str, data: &[(String, Value)]) -> Result<Option<String>> {
     for cols in &t.uniques {
         let values: Vec<&Value> = cols.iter().filter_map(|c| value_of(data, c)).collect();
         // A NULL never clashes in a unique index.
@@ -588,17 +449,9 @@ async fn unique_clash(conn: &mut SqliteConnection, t: &TableInfo, pk: &str, data
             cond.join(" AND "),
             quote(&t.pk)
         );
-        let mut q = sqlx::query_scalar::<_, String>(&sql);
-        for v in &values {
-            q = match v {
-                Value::Null => q.bind(None::<String>),
-                Value::Int(i) => q.bind(*i),
-                Value::Real(f) => q.bind(*f),
-                Value::Text(s) => q.bind(s.as_str()),
-                Value::Blob(b) => q.bind(b.as_slice()),
-            };
-        }
-        if let Some(other) = q.bind(pk).fetch_optional(&mut *conn).await.map_err(err)? {
+        let mut params: Vec<&dyn db::ToValue> = values.iter().map(|v| *v as &dyn db::ToValue).collect();
+        params.push(&pk);
+        if let Some(other) = db::opt_scalar::<String>(conn, &sql, &params)? {
             return Ok(Some(other));
         }
     }
@@ -608,26 +461,26 @@ async fn unique_clash(conn: &mut SqliteConnection, t: &TableInfo, pk: &str, data
 // Spec: tandem.SYN-13
 /// Writes `data` as row `pk`, settling a clash on a unique column by keeping
 /// the lower id. False when the incoming row lost and wasn't written.
-async fn write_settling_clashes(
-    conn: &mut SqliteConnection,
+fn write_settling_clashes(
+    conn: &mut Conn,
     t: &TableInfo,
     pk: &str,
     data: &[(String, Value)],
     incoming_vv: &BTreeMap<String, i64>,
     stats: &mut ApplyStats,
 ) -> Result<bool> {
-    while let Some(other) = unique_clash(conn, t, pk, data).await? {
+    while let Some(other) = unique_clash(conn, t, pk, data)? {
         stats.unique_merges += 1;
         if other.as_str() < pk {
             // The existing row keeps its place; the incoming one is deleted
             // everywhere, by a version that has seen it.
-            delete_locally(conn, t, pk, incoming_vv).await?;
+            delete_locally(conn, t, pk, incoming_vv)?;
             return Ok(false);
         }
-        let seen = vv_of(conn, &t.name, &other).await?;
-        delete_locally(conn, t, &other, &seen).await?;
+        let seen = vv_of(conn, &t.name, &other)?;
+        delete_locally(conn, t, &other, &seen)?;
     }
-    write_row(conn, t, data).await?;
+    write_row(conn, t, data)?;
     Ok(true)
 }
 
@@ -649,8 +502,8 @@ fn fork_id(pk: &str, hlc: &str, origin: &str) -> String {
 /// Keeps the losing side of a chat continued on two devices as a chat of its
 /// own. Its id, title and version follow from the losing version alone, so
 /// both devices create exactly the same one.
-async fn fork_chat(
-    conn: &mut SqliteConnection,
+fn fork_chat(
+    conn: &mut Conn,
     t: &TableInfo,
     pk: &str,
     loser_hlc: &str,
@@ -670,15 +523,15 @@ async fn fork_chat(
             _ => (c.clone(), v.clone()),
         })
         .collect();
-    if local_version(conn, &t.name, &id).await?.is_some() {
+    if local_version(conn, &t.name, &id)?.is_some() {
         return Ok(());
     }
-    write_row(conn, t, &data).await?;
-    record(conn, &t.name, &id, loser_hlc, loser_origin, false, loser_vv, None).await
+    write_row(conn, t, &data)?;
+    record(conn, &t.name, &id, loser_hlc, loser_origin, false, loser_vv, None)
 }
 
-async fn apply_one(
-    conn: &mut SqliteConnection,
+fn apply_one(
+    conn: &mut Conn,
     tables: &BTreeMap<String, TableInfo>,
     from_peer: &str,
     c: &Change,
@@ -706,9 +559,9 @@ async fn apply_one(
     } else if !c.deleted {
         return Err(format!("{} {}: a live version without data", t.name, c.pk));
     }
-    observe_hlc(conn, &c.hlc).await?;
+    observe_hlc(conn, &c.hlc)?;
 
-    let local = local_version(conn, &c.tbl, &c.pk).await?;
+    let local = local_version(conn, &c.tbl, &c.pk)?;
     let order = local.as_ref().map_or(Order::Newer, |l| compare_vv(&c.vv, &l.vv));
     match order {
         Order::Equal | Order::Older => {
@@ -716,15 +569,11 @@ async fn apply_one(
         }
         Order::Newer => {
             if c.deleted {
-                sqlx::query(&format!("DELETE FROM {} WHERE {} = ?", quote(&t.name), quote(&t.pk)))
-                    .bind(&c.pk)
-                    .execute(&mut *conn)
-                    .await
-                    .map_err(err)?;
-            } else if !write_settling_clashes(conn, t, &c.pk, c.data.as_deref().unwrap_or(&[]), &c.vv, &mut stats).await? {
+                db::execute(conn, &format!("DELETE FROM {} WHERE {} = ?", quote(&t.name), quote(&t.pk)), &[&c.pk])?;
+            } else if !write_settling_clashes(conn, t, &c.pk, c.data.as_deref().unwrap_or(&[]), &c.vv, &mut stats)? {
                 return Ok(stats);
             }
-            record(conn, &c.tbl, &c.pk, &c.hlc, &c.origin, c.deleted, &c.vv, Some(from_peer)).await?;
+            record(conn, &c.tbl, &c.pk, &c.hlc, &c.origin, c.deleted, &c.vv, Some(from_peer))?;
             stats.applied += 1;
         }
         Order::Concurrent => {
@@ -735,7 +584,7 @@ async fn apply_one(
 
             // Spec: SYN-20
             if t.name == "chats" {
-                let local_data = if l.deleted { None } else { read_row(conn, t, &c.pk).await? };
+                let local_data = if l.deleted { None } else { read_row(conn, t, &c.pk)? };
                 let (loser_hlc, loser_origin, loser_vv, loser_data) = if incoming_wins {
                     (&l.hlc, &l.origin, &l.vv, local_data.clone())
                 } else {
@@ -744,7 +593,7 @@ async fn apply_one(
                 let winner_data = if incoming_wins { c.data.clone() } else { local_data };
                 if let Some(loser) = loser_data {
                     if winner_data.as_ref() != Some(&loser) {
-                        fork_chat(conn, t, &c.pk, loser_hlc, loser_origin, loser_vv, &loser).await?;
+                        fork_chat(conn, t, &c.pk, loser_hlc, loser_origin, loser_vv, &loser)?;
                         stats.forks += 1;
                     }
                 }
@@ -752,12 +601,8 @@ async fn apply_one(
 
             let (hlc, origin, deleted) = if incoming_wins {
                 if c.deleted {
-                    sqlx::query(&format!("DELETE FROM {} WHERE {} = ?", quote(&t.name), quote(&t.pk)))
-                        .bind(&c.pk)
-                        .execute(&mut *conn)
-                        .await
-                        .map_err(err)?;
-                } else if !write_settling_clashes(conn, t, &c.pk, c.data.as_deref().unwrap_or(&[]), &merged, &mut stats).await? {
+                    db::execute(conn, &format!("DELETE FROM {} WHERE {} = ?", quote(&t.name), quote(&t.pk)), &[&c.pk])?;
+                } else if !write_settling_clashes(conn, t, &c.pk, c.data.as_deref().unwrap_or(&[]), &merged, &mut stats)? {
                     return Ok(stats);
                 }
                 (c.hlc.as_str(), c.origin.as_str(), c.deleted)
@@ -766,7 +611,7 @@ async fn apply_one(
             };
             // The merged vector is a state neither side had: send it on, to
             // the peer it came from as well.
-            record(conn, &c.tbl, &c.pk, hlc, origin, deleted, &merged, None).await?;
+            record(conn, &c.tbl, &c.pk, hlc, origin, deleted, &merged, None)?;
         }
     }
     Ok(stats)
@@ -774,71 +619,43 @@ async fn apply_one(
 
 /// Takes in a batch pulled from `peer` in one transaction, and records that
 /// everything up to `batch.upto` has been pulled — both or neither.
-pub async fn apply(pool: &SqlitePool, peer: &str, batch: &Batch) -> Result<ApplyStats> {
+pub async fn apply(pool: &Db, peer: &str, batch: &Batch) -> Result<ApplyStats> {
     // A connection of its own: foreign keys are off while it applies (a child
     // may arrive before its parent's newest version), and that must not leak
     // into the pool.
-    let mut conn = pool.acquire().await.map_err(err)?.detach();
-    sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut conn).await.map_err(err)?;
-    let result = apply_in(&mut conn, peer, batch).await;
-    let _ = conn.close().await;
-    result
+    let (peer, batch) = (peer.to_string(), batch.clone());
+    pool.run_dedicated(move |c| {
+        db::batch(c, "PRAGMA foreign_keys = OFF")?;
+        apply_in(c, &peer, &batch)
+    })
+    .await
 }
 
-async fn apply_in(conn: &mut SqliteConnection, peer: &str, batch: &Batch) -> Result<ApplyStats> {
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await.map_err(err)?;
-    let result = async {
-        sqlx::query("UPDATE sync_state SET applying = 1 WHERE id = 1")
-            .execute(&mut *conn)
-            .await
-            .map_err(err)?;
-        let tables = synced_tables(conn).await?;
+fn apply_in(conn: &mut Conn, peer: &str, batch: &Batch) -> Result<ApplyStats> {
+    db::immediate(conn, |conn| {
+        db::execute(conn, "UPDATE sync_state SET applying = 1 WHERE id = 1", &[])?;
+        let tables = synced_tables(conn)?;
         let mut stats = ApplyStats::default();
         for c in &batch.changes {
-            stats.add(apply_one(conn, &tables, peer, c).await.map_err(|e| format!("{} {}: {e}", c.tbl, c.pk))?);
+            stats.add(apply_one(conn, &tables, peer, c).map_err(|e| format!("{} {}: {e}", c.tbl, c.pk))?);
         }
-        sqlx::query(
-            "INSERT INTO sync_peers (device_id, last_pulled_seq) VALUES (?, ?)
-             ON CONFLICT (device_id) DO UPDATE SET last_pulled_seq = max(last_pulled_seq, excluded.last_pulled_seq)",
-        )
-        .bind(peer)
-        .bind(batch.upto)
-        .execute(&mut *conn)
-        .await
-        .map_err(err)?;
-        sqlx::query("UPDATE sync_state SET applying = 0 WHERE id = 1")
-            .execute(&mut *conn)
-            .await
-            .map_err(err)?;
-        Ok::<_, String>(stats)
-    }
-    .await;
-    match result {
-        Ok(stats) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await.map_err(err)?;
-            Ok(stats)
-        }
-        Err(e) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            Err(e)
-        }
-    }
+        db::execute(conn, "INSERT INTO sync_peers (device_id, last_pulled_seq) VALUES (?, ?)
+             ON CONFLICT (device_id) DO UPDATE SET last_pulled_seq = max(last_pulled_seq, excluded.last_pulled_seq)", &[&peer, &batch.upto])?;
+        db::execute(conn, "UPDATE sync_state SET applying = 0 WHERE id = 1", &[])?;
+        Ok(stats)
+    })
 }
 
 /// How far this device has pulled from `peer`.
-pub async fn pulled_from(pool: &SqlitePool, peer: &str) -> Result<i64> {
-    Ok(sqlx::query_scalar("SELECT last_pulled_seq FROM sync_peers WHERE device_id = ?")
-        .bind(peer)
-        .fetch_optional(pool)
-        .await
-        .map_err(err)?
+pub async fn pulled_from(pool: &Db, peer: &str) -> Result<i64> {
+    Ok(pool.opt_scalar("SELECT last_pulled_seq FROM sync_peers WHERE device_id = ?", &[&peer])?
         .unwrap_or(0))
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 /// Pulls everything `from` has that `into` hasn't, batch by batch. Used by
 /// the tests directly and by the transport over the wire.
-pub async fn pull_all(into: &SqlitePool, from: &SqlitePool, batch_rows: i64, batch_bytes: usize) -> Result<ApplyStats> {
+pub async fn pull_all(into: &Db, from: &Db, batch_rows: i64, batch_bytes: usize) -> Result<ApplyStats> {
     let into_id = local_state(into).await?.device_id;
     let from_id = local_state(from).await?.device_id;
     let mut stats = ApplyStats::default();
@@ -864,9 +681,12 @@ pub async fn pull_all(into: &SqlitePool, from: &SqlitePool, batch_rows: i64, bat
 /// that simply hasn't arrived yet — a pull cut off between a child and its
 /// parent's newest version — is not a deletion, and treating it as one
 /// would delete the child on every device.
-pub async fn remove_orphans(pool: &SqlitePool) -> Result<u64> {
-    let mut conn = pool.acquire().await.map_err(err)?;
-    let tables = synced_tables(&mut conn).await?;
+pub async fn remove_orphans(pool: &Db) -> Result<u64> {
+    pool.run(remove_orphans_in).await
+}
+
+fn remove_orphans_in(conn: &mut Conn) -> Result<u64> {
+    let tables = synced_tables(conn)?;
     let mut removed = 0;
     for t in tables.values() {
         for (col, parent, parent_col) in &t.cascades {
@@ -879,7 +699,7 @@ pub async fn remove_orphans(pool: &SqlitePool) -> Result<u64> {
                 p = quote(parent),
                 pc = quote(parent_col),
             );
-            removed += sqlx::query(&sql).bind(parent).execute(&mut *conn).await.map_err(err)?.rows_affected();
+            removed += db::execute(conn, &sql, &[&parent])? as u64;
         }
     }
     Ok(removed)
@@ -900,35 +720,19 @@ pub struct TableDigest {
 
 pub type Digest = BTreeMap<String, TableDigest>;
 
-pub async fn digest(pool: &SqlitePool) -> Result<Digest> {
-    let mut conn = pool.acquire().await.map_err(err)?;
-    sqlx::query("BEGIN").execute(&mut *conn).await.map_err(err)?;
-    let result = digest_in(&mut conn).await;
-    let _ = sqlx::query("COMMIT").execute(&mut *conn).await;
-    result
+pub async fn digest(pool: &Db) -> Result<Digest> {
+    pool.run(|c| db::transaction(c, digest_in)).await
 }
 
-async fn digest_in(conn: &mut SqliteConnection) -> Result<Digest> {
-    let tables = synced_tables(conn).await?;
+fn digest_in(conn: &mut Conn) -> Result<Digest> {
+    let tables = synced_tables(conn)?;
     let mut out = BTreeMap::new();
     for t in tables.values() {
-        let versions: HashMap<String, (String, String)> = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT pk, hlc, origin FROM sync_rows WHERE tbl = ? AND deleted = 0",
-        )
-        .bind(&t.name)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(err)?
+        let versions: HashMap<String, (String, String)> = db::all::<(String, String, String)>(conn, "SELECT pk, hlc, origin FROM sync_rows WHERE tbl = ? AND deleted = 0", &[&t.name])?
         .into_iter()
         .map(|(pk, h, o)| (pk, (h, o)))
         .collect();
-        let tombstones: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT pk, hlc, origin FROM sync_rows WHERE tbl = ? AND deleted = 1 ORDER BY pk",
-        )
-        .bind(&t.name)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(err)?;
+        let tombstones: Vec<(String, String, String)> = db::all(conn, "SELECT pk, hlc, origin FROM sync_rows WHERE tbl = ? AND deleted = 1 ORDER BY pk", &[&t.name])?;
         let mut cols: Vec<&String> = t.columns.iter().collect();
         cols.sort();
         // A blob is represented by its length: hashing every blob on every
@@ -942,11 +746,8 @@ async fn digest_in(conn: &mut SqliteConnection) -> Result<Digest> {
         let mut h = Sha256::new();
         let mut count = 0i64;
         // One row at a time: memory stays flat however big the table.
-        let mut stream = sqlx::query(&sql).fetch(&mut *conn);
-        use futures_util::TryStreamExt;
-        while let Some(row) = stream.try_next().await.map_err(err)? {
+        db::each(conn, &sql, &[], |values| {
             count += 1;
-            let values = row_values(&row)?;
             let pk = match value_of(&values, &t.pk) {
                 Some(Value::Text(s)) => s.clone(),
                 other => format!("{other:?}"),
@@ -957,8 +758,8 @@ async fn digest_in(conn: &mut SqliteConnection) -> Result<Digest> {
                 h.update(origin.as_bytes());
             }
             h.update(rmp_serde::to_vec(&values).map_err(err)?);
-        }
-        drop(stream);
+            Ok(())
+        })?;
         for (pk, hlc, origin) in &tombstones {
             h.update(b"\x00deleted");
             h.update(pk.as_bytes());
@@ -998,31 +799,27 @@ const JOIN_EXEMPT: &[&str] = &["settings", "book_devices"];
 
 /// Whether this device has nothing of its own to lose by joining a book —
 /// the condition for joining at all. Returns the tables holding data if not.
-pub async fn data_tables(pool: &SqlitePool) -> Result<Vec<String>> {
+pub async fn data_tables(pool: &Db) -> Result<Vec<String>> {
     Ok(held_data(pool).await?.into_iter().map(|(t, _)| t).collect())
 }
 
 /// The tables holding the author's data here, and how many rows each.
-pub async fn held_data(pool: &SqlitePool) -> Result<Vec<(String, i64)>> {
-    let mut conn = pool.acquire().await.map_err(err)?;
-    held_data_in(&mut conn).await
+pub async fn held_data(pool: &Db) -> Result<Vec<(String, i64)>> {
+    pool.run(held_data_in).await
 }
 
-async fn data_tables_in(conn: &mut SqliteConnection) -> Result<Vec<String>> {
-    Ok(held_data_in(conn).await?.into_iter().map(|(t, _)| t).collect())
+fn data_tables_in(conn: &mut Conn) -> Result<Vec<String>> {
+    Ok(held_data_in(conn)?.into_iter().map(|(t, _)| t).collect())
 }
 
-async fn held_data_in(conn: &mut SqliteConnection) -> Result<Vec<(String, i64)>> {
-    let tables = synced_tables(conn).await?;
+fn held_data_in(conn: &mut Conn) -> Result<Vec<(String, i64)>> {
+    let tables = synced_tables(conn)?;
     let mut with_data = Vec::new();
     for t in tables.keys() {
         if JOIN_EXEMPT.contains(&t.as_str()) {
             continue;
         }
-        let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {}", quote(t)))
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(err)?;
+        let n: i64 = db::scalar(conn, &format!("SELECT count(*) FROM {}", quote(t)), &[])?;
         if n > 0 {
             with_data.push((t.clone(), n));
         }
@@ -1036,52 +833,39 @@ async fn held_data_in(conn: &mut SqliteConnection) -> Result<Vec<(String, i64)>>
 /// transaction that empties it, so nothing written meanwhile can be lost —
 /// unless `replace`, for which the caller has saved a copy first.
 pub async fn reset_for_join(
-    pool: &SqlitePool,
+    pool: &Db,
     book_id: &str,
     new_id: &str,
     keys: Option<(&[u8], &[u8])>,
     replace: bool,
 ) -> Result<()> {
-    let mut conn = pool.acquire().await.map_err(err)?.detach();
-    sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut conn).await.map_err(err)?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await.map_err(err)?;
-    let result = async {
-        let held = data_tables_in(&mut conn).await?;
+    let (book_id, new_id) = (book_id.to_string(), new_id.to_string());
+    let keys = keys.map(|(s, p)| (s.to_vec(), p.to_vec()));
+    pool.run_dedicated(move |conn| {
+        db::batch(conn, "PRAGMA foreign_keys = OFF")?;
+        db::immediate(conn, |conn| reset_in(conn, &book_id, &new_id, keys, replace))
+    })
+    .await
+}
+
+fn reset_in(conn: &mut Conn, book_id: &str, new_id: &str, keys: Option<(Vec<u8>, Vec<u8>)>, replace: bool) -> Result<()> {
+    {
+        let held = data_tables_in(conn)?;
         if !held.is_empty() && !replace {
             return Err(format!("this device already holds data ({}); joining needs an empty one", held.join(", ")));
         }
-        sqlx::query("UPDATE sync_state SET applying = 1 WHERE id = 1").execute(&mut conn).await.map_err(err)?;
-        let tables = synced_tables(&mut conn).await?;
+        db::execute(conn, "UPDATE sync_state SET applying = 1 WHERE id = 1", &[])?;
+        let tables = synced_tables(conn)?;
         for t in tables.keys() {
-            sqlx::query(&format!("DELETE FROM {}", quote(t))).execute(&mut conn).await.map_err(err)?;
+            db::execute(conn, &format!("DELETE FROM {}", quote(t)), &[])?;
         }
         for t in ["sync_rows", "sync_vv", "sync_peers"] {
-            sqlx::query(&format!("DELETE FROM {t}")).execute(&mut conn).await.map_err(err)?;
+            db::execute(conn, &format!("DELETE FROM {t}"), &[])?;
         }
-        sqlx::query("UPDATE sync_state SET device_id = ?, book_id = ?, seq = 0, applying = 0 WHERE id = 1")
-            .bind(new_id)
-            .bind(book_id)
-            .execute(&mut conn)
-            .await
-            .map_err(err)?;
+        db::execute(conn, "UPDATE sync_state SET device_id = ?, book_id = ?, seq = 0, applying = 0 WHERE id = 1", &[&new_id, &book_id])?;
         if let Some((secret, public)) = keys {
-            sqlx::query("UPDATE sync_state SET secret_key = ?, public_key = ? WHERE id = 1")
-                .bind(secret)
-                .bind(public)
-                .execute(&mut conn)
-                .await
-                .map_err(err)?;
+            db::execute(conn, "UPDATE sync_state SET secret_key = ?, public_key = ? WHERE id = 1", &[&secret, &public])?;
         }
-        Ok::<_, String>(())
+        Ok(())
     }
-    .await;
-    let out = match result {
-        Ok(()) => sqlx::query("COMMIT").execute(&mut conn).await.map(|_| ()).map_err(err),
-        Err(e) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut conn).await;
-            Err(e)
-        }
-    };
-    let _ = conn.close().await;
-    out
 }

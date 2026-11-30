@@ -4,22 +4,21 @@
 
 use super::engine;
 use super::tests::{device, dump, exec, insert_block, synced_test_table};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::SqlitePool;
+use crate::db::Db;
 
-async fn count(pool: &SqlitePool, sql: &str) -> i64 {
-    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+async fn count(pool: &Db, sql: &str) -> i64 {
+    pool.scalar(sql, &[]).unwrap()
 }
 
 /// Both directions, then orphan cleanup on both sides — what one session does.
-async fn session(a: &SqlitePool, b: &SqlitePool) {
+async fn session(a: &Db, b: &Db) {
     engine::pull_all(a, b, 500, 4 << 20).await.unwrap();
     engine::pull_all(b, a, 500, 4 << 20).await.unwrap();
     engine::remove_orphans(a).await.unwrap();
     engine::remove_orphans(b).await.unwrap();
 }
 
-async fn settle(devices: &[&SqlitePool]) {
+async fn settle(devices: &[&Db]) {
     for _ in 0..6 {
         for (i, a) in devices.iter().enumerate() {
             for (j, b) in devices.iter().enumerate() {
@@ -32,7 +31,7 @@ async fn settle(devices: &[&SqlitePool]) {
 }
 
 /// One pull of a single one-row batch: a connection that dropped after it.
-async fn pull_one_row(into: &SqlitePool, from: &SqlitePool) {
+async fn pull_one_row(into: &Db, from: &Db) {
     let into_id = engine::local_state(into).await.unwrap().device_id;
     let from_id = engine::local_state(from).await.unwrap().device_id;
     let since = engine::pulled_from(into, &from_id).await.unwrap();
@@ -139,13 +138,13 @@ async fn a_chat_split_on_two_devices_while_a_device_renames_itself_converges() {
     let (da, dc) = (engine::digest(&a.pool).await.unwrap(), engine::digest(&c.pool).await.unwrap());
     assert_eq!(engine::digest_differences(&da, &dc), Vec::<String>::new(), "devices never converge");
     assert_eq!(dump(&a.pool).await.get("chats"), dump(&c.pool).await.get("chats"));
-    let titles: Vec<String> = sqlx::query_scalar("SELECT title FROM chats ORDER BY title").fetch_all(&a.pool).await.unwrap();
+    let titles: Vec<String> = a.pool.scalars("SELECT title FROM chats ORDER BY title", &[]).unwrap();
     assert_eq!(titles, vec!["Plan".to_string(), "Plan (continued in parallel)".to_string()]);
 }
 
-async fn copy_of(d: &SqlitePool, dir: &crate::test_db::Scratch) -> std::path::PathBuf {
+async fn copy_of(d: &Db, dir: &crate::test_db::Scratch) -> std::path::PathBuf {
     let path = dir.0.join("copy.db");
-    sqlx::query(&format!("VACUUM INTO '{}'", path.display())).execute(d).await.unwrap();
+    d.execute(&format!("VACUUM INTO '{}'", path.display()), &[]).unwrap();
     path
 }
 
@@ -168,9 +167,7 @@ async fn a_device_restored_from_an_older_copy_takes_a_new_id_and_catches_up() {
 
     // The phone is reset and restored from the backup: same device id, same
     // key, older seq. The author writes three blocks on it.
-    let restored = SqlitePoolOptions::new()
-        .connect_with(SqliteConnectOptions::new().filename(&backup))
-        .await
+    let restored = crate::db::Db::open_as_is(&backup)
         .unwrap();
     let b2 = restored;
     assert_eq!(engine::local_state(&b2).await.unwrap().device_id, b.id);
@@ -222,11 +219,7 @@ async fn a_removed_device_stays_removed_even_if_its_entry_comes_back() {
     // the book doesn't count the device any more.
     for d in [&a, &b] {
         assert_eq!(count(&d.pool, "SELECT count(*) FROM book_revocations WHERE public_key = 'cc'").await, 1);
-        let listed: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM book_devices WHERE public_key NOT IN (SELECT public_key FROM book_revocations)",
-        )
-        .fetch_all(&d.pool)
-        .await
+        let listed: Vec<String> = d.pool.scalars("SELECT id FROM book_devices WHERE public_key NOT IN (SELECT public_key FROM book_revocations)", &[])
         .unwrap();
         assert!(!listed.contains(&x.id), "{listed:?}");
     }
@@ -273,6 +266,6 @@ async fn a_save_that_changes_nothing_on_one_device_cannot_wipe_an_edit_made_on_t
     // At home, the Mac saves the page again without changing that block.
     exec(&mac.pool, "UPDATE blocks SET content = 'draft', parent_id = 'p' WHERE id = 'b'").await;
     session(&phone.pool, &mac.pool).await;
-    let text: String = sqlx::query_scalar("SELECT content FROM blocks WHERE id = 'b'").fetch_one(&phone.pool).await.unwrap();
+    let text: String = phone.pool.scalar("SELECT content FROM blocks WHERE id = 'b'", &[]).unwrap();
     assert_eq!(text, "rewritten", "the rewrite was overwritten by a save that changed nothing");
 }

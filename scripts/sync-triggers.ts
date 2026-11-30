@@ -23,6 +23,8 @@ import { z } from "zod";
 
 /** Tables that never sync: device-local state and the sync machinery itself. */
 export const LOCAL_TABLES = [
+  // Which migrations ran: Rust's record, and the one the SQL plugin kept before.
+  "schema_migrations",
   "_sqlx_migrations",
   "sqlite_sequence",
   "device_settings",

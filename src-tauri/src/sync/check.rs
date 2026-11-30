@@ -12,7 +12,7 @@
 
 use super::{discovery, session};
 use serde::Serialize;
-use sqlx::SqlitePool;
+use crate::db::Db;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -280,7 +280,7 @@ pub fn verdict(on_network: bool, tried: usize, findings: &[Finding]) -> (String,
 /// of the book's devices answer the search, and whether each device there's
 /// an address for (the book's, and the code last joined) can be reached.
 pub async fn run(
-    pool: &SqlitePool,
+    pool: &Db,
     port: u16,
     discovery_problem: Option<String>,
     nearby: Vec<super::service::Nearby>,
@@ -350,13 +350,8 @@ pub async fn run(
     }
     if let Some(book) = me.as_ref().and_then(|m| m.book_id.clone()) {
         let my_id = me.as_ref().map(|m| m.device_id.clone()).unwrap_or_default();
-        let peers: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT d.id, d.name, p.last_addr FROM book_devices d LEFT JOIN sync_peers p ON p.device_id = d.id
-             WHERE d.id <> ? AND d.public_key NOT IN (SELECT public_key FROM book_revocations)",
-        )
-        .bind(&my_id)
-        .fetch_all(pool)
-        .await
+        let peers: Vec<(String, String, Option<String>)> = pool.all("SELECT d.id, d.name, p.last_addr FROM book_devices d LEFT JOIN sync_peers p ON p.device_id = d.id
+             WHERE d.id <> ? AND d.public_key NOT IN (SELECT public_key FROM book_revocations)", &[&my_id])
         .unwrap_or_default();
         let last: Vec<String> = peers.iter().filter_map(|(_, _, a)| a.clone()).collect();
         let found = discovery::probe(&session::book_tag(&book), &my_id, &discovery::targets(&last, discovery::PORT), SEARCH).await;

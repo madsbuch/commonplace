@@ -44,9 +44,16 @@ describe("Hacker News addresses", () => {
     expect(sharedAddress("Just https://example.com/thing")).toBe("https://example.com/thing");
   });
 
-  test("what Rust hands back is read forgivingly: items that aren't items are left out", () => {
-    const r = parseHnThread({ story: 1, asked: 1, items: [{ id: 1, type: "story", kids: [2] }, "nonsense", { id: "2", text: "hi" }], missing: [], failed: [3] });
-    expect(r.items.map((i) => i.id)).toEqual([1, 2]);
+  // Spec: keel.JSN-3
+  test("what Rust hands back is read strictly: items that don't fit are left out", () => {
+    const r = parseHnThread({
+      story: 1,
+      asked: 1,
+      items: [{ id: 1, type: "story", kids: [2] }, "nonsense", { id: "2", text: "hi" }, { id: 3, text: "hi" }],
+      missing: [],
+      failed: [3],
+    });
+    expect(r.items.map((i) => i.id)).toEqual([1, 3]);
     expect(r.items[1]?.kids).toEqual([]);
     expect(r.failed).toEqual([3]);
   });

@@ -4,7 +4,7 @@
 //! bodies work on the desktop but don't reach Rust on Android.
 
 use base64::Engine as _;
-use sqlx::SqlitePool;
+use crate::db::Db;
 
 /// Bytes from the base64 the frontend sends (standard alphabet, padded).
 pub fn decode(data: &str) -> Result<Vec<u8>, String> {
@@ -34,31 +34,21 @@ pub fn looks_like_pdf(bytes: &[u8]) -> bool {
 
 // Spec: LIB-7
 /// Stores (or replaces) the PDF of item `item_id`.
-pub async fn save(pool: &SqlitePool, item_id: &str, media_type: &str, bytes: &[u8]) -> Result<(), String> {
+pub async fn save(pool: &Db, item_id: &str, media_type: &str, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(format!("the file is larger than {} MB", MAX_FILE_BYTES / (1024 * 1024)));
     }
     if !looks_like_pdf(bytes) {
         return Err("the file isn't a PDF".into());
     }
-    sqlx::query("INSERT OR REPLACE INTO library_files (item_id, media_type, data) VALUES (?, ?, ?)")
-        .bind(item_id)
-        .bind(media_type)
-        .bind(bytes)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    pool.execute("INSERT OR REPLACE INTO library_files (item_id, media_type, data) VALUES (?, ?, ?)", &[&item_id, &media_type, &bytes])?;
     Ok(())
 }
 
 // Spec: LIB-6
 /// The stored PDF of item `item_id`; an error when this device doesn't have it.
-pub async fn read(pool: &SqlitePool, item_id: &str) -> Result<Vec<u8>, String> {
-    let data: Option<Vec<u8>> = sqlx::query_scalar("SELECT data FROM library_files WHERE item_id = ?")
-        .bind(item_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+pub async fn read(pool: &Db, item_id: &str) -> Result<Vec<u8>, String> {
+    let data: Option<Vec<u8>> = pool.opt_scalar("SELECT data FROM library_files WHERE item_id = ?", &[&item_id])?;
     data.ok_or_else(|| format!("item {item_id} has no PDF on this device"))
 }
 
@@ -82,9 +72,7 @@ mod tests {
         let pdf = fake_pdf(3_000_000);
         save(&pool, "lib_1", "application/pdf", &pdf).await.unwrap();
         assert_eq!(read(&pool, "lib_1").await.unwrap(), pdf);
-        let tracked: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_rows WHERE tbl = 'library_files' AND pk = 'lib_1'")
-            .fetch_one(&pool)
-            .await
+        let tracked: i64 = pool.scalar("SELECT count(*) FROM sync_rows WHERE tbl = 'library_files' AND pk = 'lib_1'", &[])
             .unwrap();
         assert_eq!(tracked, 1);
     }

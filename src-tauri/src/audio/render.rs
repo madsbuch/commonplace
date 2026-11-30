@@ -20,7 +20,7 @@ use crate::diagnostics::{self, Level};
 use futures_util::StreamExt;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use crate::db::Db;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -103,23 +103,16 @@ fn work_id(id: &str) -> String {
     format!("audio:{id}")
 }
 
-async fn set_status(pool: &SqlitePool, id: &str, status: &str, error: Option<&str>) -> Result<()> {
-    sqlx::query("UPDATE recordings SET status = ?, error = ?, updated_at = ? WHERE id = ?")
-        .bind(status)
-        .bind(error)
-        .bind(crate::sync::now_iso())
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+async fn set_status(pool: &Db, id: &str, status: &str, error: Option<&str>) -> Result<()> {
+    pool.execute("UPDATE recordings SET status = ?, error = ?, updated_at = ? WHERE id = ?", &[&status, &error, &crate::sync::now_iso(), &id])?;
     Ok(())
 }
 
-async fn setting(pool: &SqlitePool, key: &str) -> Option<String> {
-    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?").bind(key).fetch_optional(pool).await.ok().flatten().filter(|v| !v.trim().is_empty())
+async fn setting(pool: &Db, key: &str) -> Option<String> {
+    pool.opt_scalar::<String>("SELECT value FROM settings WHERE key = ?", &[&key]).ok().flatten().filter(|v| !v.trim().is_empty())
 }
 
-async fn api_key(pool: &SqlitePool) -> Result<String> {
+async fn api_key(pool: &Db) -> Result<String> {
     setting(pool, "openrouter_api_key").await.ok_or_else(|| "There's no OpenRouter key (Settings → AI and models).".to_string())
 }
 
@@ -132,12 +125,8 @@ struct Row {
     script: Option<Script>,
 }
 
-async fn row(pool: &SqlitePool, id: &str) -> Result<Option<Row>> {
-    let r: Option<(String, String, String, String, Option<String>)> = sqlx::query_as("SELECT title, voice, speech_model, status, script FROM recordings WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+async fn row(pool: &Db, id: &str) -> Result<Option<Row>> {
+    let r: Option<(String, String, String, String, Option<String>)> = pool.optional("SELECT title, voice, speech_model, status, script FROM recordings WHERE id = ?", &[&id])?;
     let Some((title, voice, model, status, script)) = r else { return Ok(None) };
     let script = match script {
         Some(s) => Some(serde_json::from_str::<Script>(&s).map_err(|e| format!("its script can't be read: {e}"))?),
@@ -147,14 +136,14 @@ async fn row(pool: &SqlitePool, id: &str) -> Result<Option<Row>> {
 }
 
 /// The pieces made of a recording, and their lengths.
-async fn made(pool: &SqlitePool, id: &str) -> Result<HashMap<PieceKey, f64>> {
-    let rows: Vec<(String, f64)> = sqlx::query_as("SELECT id, seconds FROM recording_pieces WHERE recording_id = ?").bind(id).fetch_all(pool).await.map_err(|e| e.to_string())?;
+async fn made(pool: &Db, id: &str) -> Result<HashMap<PieceKey, f64>> {
+    let rows: Vec<(String, f64)> = pool.all("SELECT id, seconds FROM recording_pieces WHERE recording_id = ?", &[&id])?;
     Ok(rows.into_iter().filter_map(|(piece, s)| PieceKey::parse(&piece, id).map(|k| (k, s))).collect())
 }
 
 /// Whether a recording was made before, at once, as one file (only those have a length of their own).
-async fn kept_as_file(pool: &SqlitePool, id: &str) -> bool {
-    sqlx::query_scalar::<_, i64>("SELECT 1 FROM recordings WHERE id = ? AND duration_seconds IS NOT NULL").bind(id).fetch_optional(pool).await.ok().flatten().is_some()
+async fn kept_as_file(pool: &Db, id: &str) -> bool {
+    pool.opt_scalar::<i64>("SELECT 1 FROM recordings WHERE id = ? AND duration_seconds IS NOT NULL", &[&id]).ok().flatten().is_some()
 }
 
 /// Where a recording's pieces are written as files, for Android's player.
@@ -179,12 +168,8 @@ fn write_once(path: &PathBuf, bytes: &[u8]) -> Result<()> {
  * (Media3 plays files, not bytes): written to the app's data folder once,
  * and again if it changed.
  */
-pub async fn file_path(app: &AppHandle, pool: &SqlitePool, id: &str) -> Result<String> {
-    let bytes: Vec<u8> = sqlx::query_scalar("SELECT data FROM recording_files WHERE recording_id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn file_path(app: &AppHandle, pool: &Db, id: &str) -> Result<String> {
+    let bytes: Vec<u8> = pool.opt_scalar("SELECT data FROM recording_files WHERE recording_id = ?", &[&id])?
         .ok_or("this recording hasn't reached this device yet")?;
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("recordings");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -195,7 +180,7 @@ pub async fn file_path(app: &AppHandle, pool: &SqlitePool, id: &str) -> Result<S
 }
 
 /// Pieces as files, for Android's player.
-async fn piece_files(app: &AppHandle, pool: &SqlitePool, id: &str, keys: &[PieceKey]) -> Result<Vec<QueueItem>> {
+async fn piece_files(app: &AppHandle, pool: &Db, id: &str, keys: &[PieceKey]) -> Result<Vec<QueueItem>> {
     let dir = pieces_dir(app, id)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
@@ -203,7 +188,7 @@ async fn piece_files(app: &AppHandle, pool: &SqlitePool, id: &str, keys: &[Piece
         let piece = k.id(id);
         let path = dir.join(format!("{piece}.webm"));
         if !path.exists() {
-            let bytes: Vec<u8> = sqlx::query_scalar("SELECT data FROM recording_pieces WHERE id = ?").bind(&piece).fetch_one(pool).await.map_err(|e| e.to_string())?;
+            let bytes: Vec<u8> = pool.scalar("SELECT data FROM recording_pieces WHERE id = ?", &[&piece])?;
             write_once(&path, &bytes)?;
         }
         out.push(QueueItem { id: piece, path: path.to_string_lossy().into_owned() });
@@ -212,7 +197,7 @@ async fn piece_files(app: &AppHandle, pool: &SqlitePool, id: &str, keys: &[Piece
 }
 
 /// A passage spoken (tried again while the network fails), as PCM at `SAMPLE_RATE`; logged in the ledger.
-async fn spoken(app: &AppHandle, pool: &SqlitePool, client: &reqwest::Client, key: &str, model: &str, voice: &str, text: &str) -> Result<Vec<i16>> {
+async fn spoken(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &str, model: &str, voice: &str, text: &str) -> Result<Vec<i16>> {
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -220,14 +205,7 @@ async fn spoken(app: &AppHandle, pool: &SqlitePool, client: &reqwest::Client, ke
             Ok(speech) => {
                 // Spec: AUD-5
                 // OpenRouter doesn't price speech: the ledger counts its characters.
-                sqlx::query("INSERT INTO ai_usage (id, feature, model, prompt_tokens, completion_tokens, cost, created_at) VALUES (?, 'speech', ?, ?, 0, 0, ?)")
-                    .bind(ledger_id())
-                    .bind(model)
-                    .bind(text.chars().count() as i64)
-                    .bind(crate::sync::now_iso())
-                    .execute(pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                pool.execute("INSERT INTO ai_usage (id, feature, model, prompt_tokens, completion_tokens, cost, created_at) VALUES (?, 'speech', ?, ?, 0, 0, ?)", &[&ledger_id(), &model, &(text.chars().count() as i64), &crate::sync::now_iso()])?;
                 return Ok(resample(&speech.pcm, speech.rate));
             }
             Err(e) => {
@@ -259,41 +237,29 @@ fn parked_id(id: &str, speech: &str) -> String {
     format!("{id}.parked.{}", &speech[..speech.len().min(32)])
 }
 
-async fn keep_piece(pool: &SqlitePool, id: &str, key: &PieceKey, seconds: f64, webm: Vec<u8>, speech: &str) -> Result<()> {
+async fn keep_piece(pool: &Db, id: &str, key: &PieceKey, seconds: f64, webm: Vec<u8>, speech: &str) -> Result<()> {
     // Placed now: a piece kept aside for it isn't needed any more.
-    sqlx::query("DELETE FROM recording_pieces WHERE id = ?").bind(parked_id(id, speech)).execute(pool).await.map_err(|e| e.to_string())?;
-    sqlx::query("INSERT OR REPLACE INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at, speech_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(key.id(id))
-        .bind(id)
-        .bind(key.chapter as i64)
-        .bind(key.chunk as i64)
-        .bind(key.passage as i64)
-        .bind(seconds)
-        .bind(webm)
-        .bind(crate::sync::now_iso())
-        .bind(speech)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    pool.execute("DELETE FROM recording_pieces WHERE id = ?", &[&parked_id(id, speech)])?;
+    pool.execute("INSERT OR REPLACE INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at, speech_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", &[&key.id(id), &id, &(key.chapter as i64), &(key.chunk as i64), &(key.passage as i64), &seconds, &webm, &crate::sync::now_iso(), &speech])?;
     Ok(())
 }
 
 // Spec: AUD-14
 /// The same passage, spoken in the same voice for any recording (this one included): its audio and length.
-async fn spoken_before(pool: &SqlitePool, speech: &str) -> Result<Option<(Vec<u8>, f64)>> {
-    sqlx::query_as("SELECT data, seconds FROM recording_pieces WHERE speech_key = ? LIMIT 1").bind(speech).fetch_optional(pool).await.map_err(|e| e.to_string())
+async fn spoken_before(pool: &Db, speech: &str) -> Result<Option<(Vec<u8>, f64)>> {
+    pool.optional("SELECT data, seconds FROM recording_pieces WHERE speech_key = ? LIMIT 1", &[&speech])
 }
 
 // Spec: AUD-7, AUD-14
 /// Speaks a passage and keeps it as a piece: Opus in WebM, its pause included. One spoken before is used again.
-async fn make_piece(app: &AppHandle, pool: &SqlitePool, client: &reqwest::Client, key: &str, (model, voice, id, title): (&str, &str, &str, &str), job: PieceJob) -> Result<()> {
+async fn make_piece(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &str, (model, voice, id, title): (&str, &str, &str, &str), job: PieceJob) -> Result<()> {
     let speech = speech_key(model, voice, &job.text);
     if let Some((webm, seconds)) = spoken_before(pool, &speech).await? {
         return keep_piece(pool, id, &job.key, seconds, webm, &speech).await;
     }
     // A passage a recording made before had spoken already isn't paid for again.
     let clip = clip_key(model, voice, &job.text);
-    let kept: Option<Vec<u8>> = sqlx::query_scalar("SELECT pcm FROM speech_clips WHERE key = ?").bind(&clip).fetch_optional(pool).await.map_err(|e| e.to_string())?;
+    let kept: Option<Vec<u8>> = pool.opt_scalar("SELECT pcm FROM speech_clips WHERE key = ?", &[&clip])?;
     let pcm: Vec<i16> = match kept {
         Some(bytes) => bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect(),
         None => spoken(app, pool, client, key, model, voice, &job.text).await?,
@@ -310,26 +276,21 @@ async fn make_piece(app: &AppHandle, pool: &SqlitePool, client: &reqwest::Client
     .await
     .map_err(|e| e.to_string())??;
     keep_piece(pool, id, &job.key, seconds, webm, &speech).await?;
-    let _ = sqlx::query("DELETE FROM speech_clips WHERE key = ?").bind(&clip).execute(pool).await;
+    let _ = pool.execute("DELETE FROM speech_clips WHERE key = ?", &[&clip]);
     Ok(())
 }
 
 // Spec: AUD-14
 /// Pieces made before they were known by what they are get their key, so they're used again too.
-async fn name_pieces(pool: &SqlitePool) -> Result<()> {
+async fn name_pieces(pool: &Db) -> Result<()> {
     let recordings: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT recording_id FROM recording_pieces WHERE speech_key IS NULL").fetch_all(pool).await.map_err(|e| e.to_string())?;
+        pool.scalars("SELECT DISTINCT recording_id FROM recording_pieces WHERE speech_key IS NULL", &[])?;
     for id in recordings {
         let Some(rec) = row(pool, &id).await.ok().flatten() else { continue };
         let Some(script) = rec.script else { continue };
         for slot in plan::slots(&script) {
             if let Slot::Piece { key, text } = slot {
-                sqlx::query("UPDATE recording_pieces SET speech_key = ? WHERE id = ? AND speech_key IS NULL")
-                    .bind(speech_key(&rec.model, &rec.voice, &text))
-                    .bind(key.id(&id))
-                    .execute(pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                pool.execute("UPDATE recording_pieces SET speech_key = ? WHERE id = ? AND speech_key IS NULL", &[&speech_key(&rec.model, &rec.voice, &text), &key.id(&id)])?;
             }
         }
     }
@@ -342,7 +303,7 @@ async fn name_pieces(pool: &SqlitePool) -> Result<()> {
  * chunks (by source) and spoken passages (by what they are), then deletes
  * them, their pieces and where they were left. The reading's title.
  */
-async fn take_in(pool: &SqlitePool, reading: &str, old: &[String]) -> Result<String> {
+async fn take_in(pool: &Db, reading: &str, old: &[String]) -> Result<String> {
     name_pieces(pool).await?;
     let mut olds: Vec<Script> = Vec::new();
     for id in old.iter().filter(|o| *o != reading) {
@@ -365,13 +326,7 @@ async fn take_in(pool: &SqlitePool, reading: &str, old: &[String]) -> Result<Str
         }
     }
     if took {
-        sqlx::query("UPDATE recordings SET script = ?, updated_at = ? WHERE id = ?")
-            .bind(serde_json::to_string(&script).map_err(|e| e.to_string())?)
-            .bind(crate::sync::now_iso())
-            .bind(reading)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        pool.execute("UPDATE recordings SET script = ?, updated_at = ? WHERE id = ?", &[&(serde_json::to_string(&script).map_err(|e| e.to_string())?), &crate::sync::now_iso(), &reading])?;
     }
     let made = made(pool, reading).await?;
     for slot in plan::slots(&script) {
@@ -386,7 +341,7 @@ async fn take_in(pool: &SqlitePool, reading: &str, old: &[String]) -> Result<Str
     }
     for id in old.iter().filter(|o| *o != reading) {
         for sql in ["DELETE FROM recording_pieces WHERE recording_id = ?", "DELETE FROM listening WHERE recording_id = ?", "DELETE FROM recordings WHERE id = ?"] {
-            sqlx::query(sql).bind(id).execute(pool).await.map_err(|e| e.to_string())?;
+            pool.execute(sql, &[&id])?;
         }
     }
     Ok(rec.title)
@@ -394,22 +349,16 @@ async fn take_in(pool: &SqlitePool, reading: &str, old: &[String]) -> Result<Str
 
 // Spec: AUD-17
 /** `id`'s script becomes `script`; its pieces follow their passages, and where it was left follows its piece. */
-async fn lay_over(pool: &SqlitePool, id: &str, script: &Script) -> Result<()> {
+async fn lay_over(pool: &Db, id: &str, script: &Script) -> Result<()> {
     name_pieces(pool).await?;
     let rec = row(pool, id).await?.ok_or("the reading isn't there")?;
     let kept: Vec<(String, Option<String>, f64, Vec<u8>)> =
-        sqlx::query_as("SELECT id, speech_key, seconds, data FROM recording_pieces WHERE recording_id = ?").bind(id).fetch_all(pool).await.map_err(|e| e.to_string())?;
-    let listening: Option<(Option<String>,)> = sqlx::query_as("SELECT piece FROM listening WHERE recording_id = ?").bind(id).fetch_optional(pool).await.map_err(|e| e.to_string())?;
+        pool.all("SELECT id, speech_key, seconds, data FROM recording_pieces WHERE recording_id = ?", &[&id])?;
+    let listening: Option<(Option<String>,)> = pool.optional("SELECT piece FROM listening WHERE recording_id = ?", &[&id])?;
     let was_at = listening.and_then(|(p,)| p).and_then(|p| kept.iter().find(|k| k.0 == p).and_then(|k| k.1.clone()));
     let by_key: HashMap<String, (f64, Vec<u8>)> = kept.into_iter().filter_map(|(_, k, s, d)| k.map(|k| (k, (s, d)))).collect();
-    sqlx::query("UPDATE recordings SET script = ?, updated_at = ? WHERE id = ?")
-        .bind(serde_json::to_string(script).map_err(|e| e.to_string())?)
-        .bind(crate::sync::now_iso())
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM recording_pieces WHERE recording_id = ?").bind(id).execute(pool).await.map_err(|e| e.to_string())?;
+    pool.execute("UPDATE recordings SET script = ?, updated_at = ? WHERE id = ?", &[&(serde_json::to_string(script).map_err(|e| e.to_string())?), &crate::sync::now_iso(), &id])?;
+    pool.execute("DELETE FROM recording_pieces WHERE recording_id = ?", &[&id])?;
     let mut now_at: Option<String> = None;
     let mut placed = std::collections::HashSet::new();
     for slot in plan::slots(script) {
@@ -425,20 +374,11 @@ async fn lay_over(pool: &SqlitePool, id: &str, script: &Script) -> Result<()> {
     }
     // What isn't placed waits, kept aside, for its chunk to be written again: the same passage then needn't be spoken again.
     for (speech, (seconds, webm)) in by_key.iter().filter(|(k, _)| !placed.contains(*k)) {
-        sqlx::query("INSERT OR REPLACE INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at, speech_key) VALUES (?, ?, -1, -1, -1, ?, ?, ?, ?)")
-            .bind(parked_id(id, speech))
-            .bind(id)
-            .bind(seconds)
-            .bind(webm.clone())
-            .bind(crate::sync::now_iso())
-            .bind(speech)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        pool.execute("INSERT OR REPLACE INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at, speech_key) VALUES (?, ?, -1, -1, -1, ?, ?, ?, ?)", &[&parked_id(id, speech), &id, &seconds, &webm.clone(), &crate::sync::now_iso(), &speech])?;
     }
     match now_at {
-        Some(piece) => sqlx::query("UPDATE listening SET piece = ? WHERE recording_id = ?").bind(piece).bind(id).execute(pool).await,
-        None => sqlx::query("DELETE FROM listening WHERE recording_id = ?").bind(id).execute(pool).await,
+        Some(piece) => pool.execute("UPDATE listening SET piece = ? WHERE recording_id = ?", &[&piece, &id]),
+        None => pool.execute("DELETE FROM listening WHERE recording_id = ?", &[&id]),
     }
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -484,7 +424,7 @@ impl AudioService {
                     diagnostics::report_with(&app, Level::Error, "audio", &format!("Failed: Making a recording: {e}"), Some(&format!("recording {id}")));
                     if let Ok(pool) = crate::db_pool(&app).await {
                         let all = me.target(&id).is_some_and(|t| t.all);
-                        let status: Option<String> = sqlx::query_scalar("SELECT status FROM recordings WHERE id = ?").bind(&id).fetch_optional(&pool).await.ok().flatten();
+                        let status: Option<String> = pool.opt_scalar("SELECT status FROM recordings WHERE id = ?", &[&id]).ok().flatten();
                         // Made at once, it failed; made as it's listened to, it says why and plays what's made.
                         let next = if all { "failed" } else { status.as_deref().unwrap_or("listening") };
                         let _ = set_status(&pool, &id, next, Some(e)).await;
@@ -521,13 +461,7 @@ impl AudioService {
     pub async fn make_all(self: &Arc<Self>, app: &AppHandle, id: &str) -> Result<()> {
         let pool = crate::db_pool(app).await?;
         let me = crate::sync::session::identity(&pool).await?.device_id;
-        sqlx::query("UPDATE recordings SET status = 'making', error = NULL, device = ?, updated_at = ? WHERE id = ?")
-            .bind(me)
-            .bind(crate::sync::now_iso())
-            .bind(id)
-            .execute(&pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        pool.execute("UPDATE recordings SET status = 'making', error = NULL, device = ?, updated_at = ? WHERE id = ?", &[&me, &crate::sync::now_iso(), &id])?;
         self.aim(id, None, Some(true), None);
         self.spawn(app, id);
         let _ = app.emit("audio-changed", json!({ "id": id }));
@@ -563,11 +497,7 @@ impl AudioService {
             diagnostics::report(&app, Level::Warning, "audio", &format!("Naming the pieces made before failed: {e}"));
         }
         let me = crate::sync::session::identity(&pool).await?.device_id;
-        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM recordings WHERE status IN ('making', 'speaking') AND device = ?")
-            .bind(me)
-            .fetch_all(&pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        let ids: Vec<String> = pool.scalars("SELECT id FROM recordings WHERE status IN ('making', 'speaking') AND device = ?", &[&me])?;
         for id in ids {
             self.make_all(&app, &id).await?;
         }
@@ -606,7 +536,7 @@ impl AudioService {
             let progress = plan::progress(&slots, &made);
             if (progress - shown).abs() > 0.001 {
                 shown = progress;
-                sqlx::query("UPDATE recordings SET progress = ? WHERE id = ?").bind(progress).bind(id).execute(&pool).await.map_err(|e| e.to_string())?;
+                pool.execute("UPDATE recordings SET progress = ? WHERE id = ?", &[&progress, &id])?;
                 let _ = app.emit("audio-progress", json!({ "id": id, "progress": progress }));
             }
             let lead = (!target.all).then_some(plan::LEAD_SECONDS);
@@ -657,7 +587,7 @@ impl AudioService {
                         return Err(e);
                     }
                     if rec.status == "listening" || rec.status == "making" {
-                        sqlx::query("UPDATE recordings SET error = NULL WHERE id = ? AND error IS NOT NULL").bind(id).execute(&pool).await.map_err(|e| e.to_string())?;
+                        pool.execute("UPDATE recordings SET error = NULL WHERE id = ? AND error IS NOT NULL", &[&id])?;
                     }
                     self.extend_native(app, &pool, id).await;
                 }
@@ -667,12 +597,7 @@ impl AudioService {
                         if rec.status == "ready" {
                             return Ok(None);
                         }
-                        sqlx::query("UPDATE recordings SET status = 'ready', progress = 1, error = NULL, updated_at = ? WHERE id = ?")
-                            .bind(crate::sync::now_iso())
-                            .bind(id)
-                            .execute(&pool)
-                            .await
-                            .map_err(|e| e.to_string())?;
+                        pool.execute("UPDATE recordings SET status = 'ready', progress = 1, error = NULL, updated_at = ? WHERE id = ?", &[&crate::sync::now_iso(), &id])?;
                         return Ok(Some(rec.title));
                     }
                     if working {
@@ -697,7 +622,7 @@ impl AudioService {
 
     // Spec: AUD-3, AUD-5
     /// Writes a chunk of `id`'s script (tried again while the network fails), logged in the ledger, and keeps it.
-    async fn write_chunk(&self, app: &AppHandle, pool: &SqlitePool, client: &reqwest::Client, id: &str, chapter: usize, chunk: usize) -> Result<()> {
+    async fn write_chunk(&self, app: &AppHandle, pool: &Db, client: &reqwest::Client, id: &str, chapter: usize, chunk: usize) -> Result<()> {
         let key = api_key(pool).await?;
         let model = setting(pool, "audio_script_model").await.unwrap_or_else(|| writer::DEFAULT_SCRIPT_MODEL.to_string());
         let source = row(pool, id)
@@ -708,7 +633,7 @@ impl AudioService {
         // Spec: AUD-14
         // The same text written for another recording (a section, then the whole paper) is used again.
         let others: Vec<String> =
-            sqlx::query_scalar("SELECT script FROM recordings WHERE id != ? AND script IS NOT NULL").bind(id).fetch_all(pool).await.map_err(|e| e.to_string())?;
+            pool.scalars("SELECT script FROM recordings WHERE id != ? AND script IS NOT NULL", &[&id])?;
         let others: Vec<Script> = others.iter().filter_map(|s| serde_json::from_str(s).ok()).collect();
         if let Some((passages, by)) = plan::written_elsewhere(&others, &source) {
             return self.keep_passages(app, pool, id, chapter, chunk, passages, by).await;
@@ -735,23 +660,14 @@ impl AudioService {
             }
         };
         // Spec: AI-3
-        sqlx::query("INSERT INTO ai_usage (id, feature, model, prompt_tokens, completion_tokens, cost, created_at) VALUES (?, 'audio_script', ?, ?, ?, ?, ?)")
-            .bind(ledger_id())
-            .bind(&model)
-            .bind(written.prompt_tokens)
-            .bind(written.completion_tokens)
-            .bind(written.cost)
-            .bind(crate::sync::now_iso())
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        pool.execute("INSERT INTO ai_usage (id, feature, model, prompt_tokens, completion_tokens, cost, created_at) VALUES (?, 'audio_script', ?, ?, ?, ?, ?)", &[&ledger_id(), &model, &written.prompt_tokens, &written.completion_tokens, &written.cost, &crate::sync::now_iso()])?;
         self.keep_passages(app, pool, id, chapter, chunk, plan::passages(&written.paragraphs), Some(model)).await
     }
 
     // Spec: AUD-16
     /// Keeps a chunk's passages in `id`'s script, with the model that wrote them.
     #[allow(clippy::too_many_arguments)]
-    async fn keep_passages(&self, app: &AppHandle, pool: &SqlitePool, id: &str, chapter: usize, chunk: usize, passages: Vec<String>, model: Option<String>) -> Result<()> {
+    async fn keep_passages(&self, app: &AppHandle, pool: &Db, id: &str, chapter: usize, chunk: usize, passages: Vec<String>, model: Option<String>) -> Result<()> {
         // Read again and written back at once: nothing else of the script is lost.
         let _held = self.scripts.lock().await;
         let mut script = row(pool, id).await?.and_then(|r| r.script).ok_or("the recording went")?;
@@ -759,13 +675,7 @@ impl AudioService {
             k.passages = Some(passages);
             k.model = model;
         }
-        sqlx::query("UPDATE recordings SET script = ?, updated_at = ? WHERE id = ?")
-            .bind(serde_json::to_string(&script).map_err(|e| e.to_string())?)
-            .bind(crate::sync::now_iso())
-            .bind(id)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        pool.execute("UPDATE recordings SET script = ?, updated_at = ? WHERE id = ?", &[&(serde_json::to_string(&script).map_err(|e| e.to_string())?), &crate::sync::now_iso(), &id])?;
         let _ = app.emit("audio-changed", json!({ "id": id }));
         Ok(())
     }
@@ -817,10 +727,10 @@ impl AudioService {
      */
     pub async fn play_native(self: &Arc<Self>, app: &AppHandle, id: &str, piece: Option<&str>, position: f64, play: bool, speed: f64) -> Result<()> {
         let pool = crate::db_pool(app).await?;
-        let title: String = sqlx::query_scalar("SELECT title FROM recordings WHERE id = ?").bind(id).fetch_optional(&pool).await.map_err(|e| e.to_string())?.ok_or("no such recording")?;
+        let title: String = pool.opt_scalar("SELECT title FROM recordings WHERE id = ?", &[&id])?.ok_or("no such recording")?;
         let queue = match piece {
             None => {
-                let chapters: Option<String> = sqlx::query_scalar("SELECT chapters FROM recordings WHERE id = ?").bind(id).fetch_one(&pool).await.map_err(|e| e.to_string())?;
+                let chapters: Option<String> = pool.scalar("SELECT chapters FROM recordings WHERE id = ?", &[&id])?;
                 let starts = chapters
                     .and_then(|c| serde_json::from_str::<Vec<serde_json::Value>>(&c).ok())
                     .map(|cs| cs.iter().filter_map(|c| c.get("start").and_then(serde_json::Value::as_f64)).collect())
@@ -856,7 +766,7 @@ impl AudioService {
     }
 
     /// Adds `id`'s pieces made since to Android's player, if it has `id`.
-    async fn extend_native(&self, app: &AppHandle, pool: &SqlitePool, id: &str) {
+    async fn extend_native(&self, app: &AppHandle, pool: &Db, id: &str) {
         let last = match self.native.lock() {
             Ok(n) => match n.as_ref() {
                 Some(Native { recording, last: Some(last) }) if recording == id => *last,
@@ -917,16 +827,8 @@ impl AudioService {
                 let due = saved.as_ref().is_none_or(|(id, pos, at)| *id != state.id || ((pos - state.position).abs() > 0.5 && (at.elapsed() >= SAVE_EVERY || !state.playing)));
                 if due {
                     if let Ok(pool) = crate::db_pool(&app).await {
-                        let _ = sqlx::query(
-                            "INSERT INTO listening (recording_id, position, piece, updated_at) VALUES (?, ?, ?, ?)
-                             ON CONFLICT (recording_id) DO UPDATE SET position = excluded.position, piece = excluded.piece, updated_at = excluded.updated_at",
-                        )
-                        .bind(&recording)
-                        .bind(state.position)
-                        .bind(piece.as_deref())
-                        .bind(crate::sync::now_iso())
-                        .execute(&pool)
-                        .await;
+                        let _ = pool.execute("INSERT INTO listening (recording_id, position, piece, updated_at) VALUES (?, ?, ?, ?)
+                             ON CONFLICT (recording_id) DO UPDATE SET position = excluded.position, piece = excluded.piece, updated_at = excluded.updated_at", &[&recording, &state.position, &piece.as_deref(), &crate::sync::now_iso()]);
                         saved = Some((state.id.clone(), state.position, Instant::now()));
                     }
                 }
@@ -967,14 +869,9 @@ mod tests {
         let pool = crate::test_db::migrated_db(&scratch).await;
         // A section, recorded first; its pieces made before they were known by what they are.
         let section = r#"{"chapters":[{"title":"2 Background","chunks":[{"source":"2 Background\n\nOnce.","passages":["2 Background","Once."]}]}]}"#;
-        sqlx::query("INSERT INTO recordings (id, kind, title, items, voice, speech_model, status, progress, script, device, created_at, updated_at) VALUES ('r1', 'verbatim', 'Background', '[]', 'Charon', 'm', 'listening', 0, ?, 'd', 'x', 'x')")
-            .bind(section)
-            .execute(&pool)
-            .await
+        pool.execute("INSERT INTO recordings (id, kind, title, items, voice, speech_model, status, progress, script, device, created_at, updated_at) VALUES ('r1', 'verbatim', 'Background', '[]', 'Charon', 'm', 'listening', 0, ?, 'd', 'x', 'x')", &[&section])
             .unwrap();
-        sqlx::query("INSERT INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at) VALUES ('r1.0.0.1', 'r1', 0, 0, 1, 2.5, x'010203', 'x')")
-            .execute(&pool)
-            .await
+        pool.execute("INSERT INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at) VALUES ('r1.0.0.1', 'r1', 0, 0, 1, 2.5, x'010203', 'x')", &[])
             .unwrap();
         name_pieces(&pool).await.unwrap();
         let once = speech_key("m", "Charon", "Once.");
@@ -984,7 +881,7 @@ mod tests {
         // The whole paper takes it as its own.
         let at = PieceKey { chapter: 1, chunk: 0, passage: 1 };
         keep_piece(&pool, "r2", &at, 2.5, vec![1, 2, 3], &once).await.unwrap();
-        let copied: (String, f64) = sqlx::query_as("SELECT speech_key, seconds FROM recording_pieces WHERE id = 'r2.1.0.1'").fetch_one(&pool).await.unwrap();
+        let copied: (String, f64) = pool.one("SELECT speech_key, seconds FROM recording_pieces WHERE id = 'r2.1.0.1'", &[]).unwrap();
         assert_eq!(copied, (once, 2.5));
     }
 
@@ -996,18 +893,14 @@ mod tests {
         let add = |id: &'static str, script: &'static str| {
             let pool = pool.clone();
             async move {
-                sqlx::query("INSERT INTO recordings (id, kind, title, items, voice, speech_model, status, progress, script, device, created_at, updated_at) VALUES (?, 'verbatim', 'T', '[\"lib_1\"]', 'Charon', 'm', 'listening', 0, ?, 'd', 'x', 'x')")
-                    .bind(id)
-                    .bind(script)
-                    .execute(&pool)
-                    .await
+                pool.execute("INSERT INTO recordings (id, kind, title, items, voice, speech_model, status, progress, script, device, created_at, updated_at) VALUES (?, 'verbatim', 'T', '[\"lib_1\"]', 'Charon', 'm', 'listening', 0, ?, 'd', 'x', 'x')", &[&id, &script])
                     .unwrap();
             }
         };
         add("old", r#"{"chapters":[{"title":"2 Background","chunks":[{"source":"2 Background\n\nOnce.","passages":["2 Background","Once."],"model":"m1"}]}]}"#).await;
         add("reading", r#"{"chapters":[{"title":"1 Intro","key":"html:S1","chunks":[{"source":"1 Intro\n\nHi.","passages":null}]},{"title":"2 Background","key":"html:S2","chunks":[{"source":"2 Background\n\nOnce.","passages":null}]}]}"#).await;
-        sqlx::query("INSERT INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at) VALUES ('old.0.0.1', 'old', 0, 0, 1, 2.5, x'0102', 'x')").execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO listening (recording_id, position, piece, updated_at) VALUES ('old', 1, 'old.0.0.1', 'x')").execute(&pool).await.unwrap();
+        pool.execute("INSERT INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at) VALUES ('old.0.0.1', 'old', 0, 0, 1, 2.5, x'0102', 'x')", &[]).unwrap();
+        pool.execute("INSERT INTO listening (recording_id, position, piece, updated_at) VALUES ('old', 1, 'old.0.0.1', 'x')", &[]).unwrap();
 
         take_in(&pool, "reading", &["old".to_string()]).await.unwrap();
 
@@ -1016,10 +909,10 @@ mod tests {
         assert_eq!(chunk.passages.as_deref(), Some(&["2 Background".to_string(), "Once.".to_string()][..]));
         assert_eq!(chunk.model.as_deref(), Some("m1"));
         assert!(script.chapters[0].chunks.as_ref().unwrap()[0].passages.is_none());
-        let pieces: Vec<String> = sqlx::query_scalar("SELECT id FROM recording_pieces ORDER BY id").fetch_all(&pool).await.unwrap();
+        let pieces: Vec<String> = pool.scalars("SELECT id FROM recording_pieces ORDER BY id", &[]).unwrap();
         assert_eq!(pieces, vec!["reading.1.0.1"]);
-        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM recordings WHERE id = 'old'").fetch_one(&pool).await.unwrap();
-        let listened: i64 = sqlx::query_scalar("SELECT count(*) FROM listening").fetch_one(&pool).await.unwrap();
+        let left: i64 = pool.scalar("SELECT count(*) FROM recordings WHERE id = 'old'", &[]).unwrap();
+        let listened: i64 = pool.scalar("SELECT count(*) FROM listening", &[]).unwrap();
         assert_eq!((left, listened), (0, 0));
     }
 
@@ -1030,25 +923,20 @@ mod tests {
         let pool = crate::test_db::migrated_db(&scratch).await;
         // Prepared before as one long chapter; its first two passages made, the listener in the second.
         let before = r#"{"chapters":[{"title":"Post","key":"front","chunks":[{"source":"all of it","passages":["Opening.","The loop.","More."]}]}]}"#;
-        sqlx::query("INSERT INTO recordings (id, kind, title, items, voice, speech_model, status, progress, script, device, created_at, updated_at) VALUES ('r', 'verbatim', 'Post', '[]', 'Charon', 'm', 'listening', 0, ?, 'd', 'x', 'x')")
-            .bind(before)
-            .execute(&pool)
-            .await
+        pool.execute("INSERT INTO recordings (id, kind, title, items, voice, speech_model, status, progress, script, device, created_at, updated_at) VALUES ('r', 'verbatim', 'Post', '[]', 'Charon', 'm', 'listening', 0, ?, 'd', 'x', 'x')", &[&before])
             .unwrap();
         for (n, data) in [(0, "01"), (1, "02")] {
-            sqlx::query(&format!("INSERT INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at) VALUES ('r.0.0.{n}', 'r', 0, 0, {n}, 2, x'{data}', 'x')"))
-                .execute(&pool)
-                .await
+            pool.execute(&format!("INSERT INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at) VALUES ('r.0.0.{n}', 'r', 0, 0, {n}, 2, x'{data}', 'x')"), &[])
                 .unwrap();
         }
-        sqlx::query("INSERT INTO listening (recording_id, position, piece, updated_at) VALUES ('r', 1.5, 'r.0.0.1', 'x')").execute(&pool).await.unwrap();
+        pool.execute("INSERT INTO listening (recording_id, position, piece, updated_at) VALUES ('r', 1.5, 'r.0.0.1', 'x')", &[]).unwrap();
         // Prepared again: the opening, then "The loop" as a chapter of its own.
         let after: Script = serde_json::from_str(r#"{"chapters":[{"title":"Post","key":"front","chunks":[{"source":"opening","passages":["Opening."]}]},{"title":"The loop","key":"html:sec-2","chunks":[{"source":"loop","passages":["The loop.","Changed."]}]}]}"#).unwrap();
         lay_over(&pool, "r", &after).await.unwrap();
-        let pieces: Vec<(String, Vec<u8>)> = sqlx::query_as("SELECT id, data FROM recording_pieces WHERE id NOT LIKE '%.parked.%' ORDER BY id").fetch_all(&pool).await.unwrap();
+        let pieces: Vec<(String, Vec<u8>)> = pool.all("SELECT id, data FROM recording_pieces WHERE id NOT LIKE '%.parked.%' ORDER BY id", &[]).unwrap();
         assert_eq!(pieces, vec![("r.0.0.0".to_string(), vec![1]), ("r.1.0.0".to_string(), vec![2])]);
         assert_eq!(made(&pool, "r").await.unwrap().len(), 2);
-        let at: (Option<String>, f64) = sqlx::query_as("SELECT piece, position FROM listening WHERE recording_id = 'r'").fetch_one(&pool).await.unwrap();
+        let at: (Option<String>, f64) = pool.one("SELECT piece, position FROM listening WHERE recording_id = 'r'", &[]).unwrap();
         assert_eq!(at, (Some("r.1.0.0".to_string()), 1.5));
 
         // Its opening to be written again: what was made of it waits, kept aside, and is used once it's written.
@@ -1058,7 +946,7 @@ mod tests {
         assert_eq!(spoken_before(&pool, &opening).await.unwrap(), Some((vec![1], 2.0)));
         assert_eq!(made(&pool, "r").await.unwrap().len(), 1);
         keep_piece(&pool, "r", &PieceKey { chapter: 0, chunk: 0, passage: 0 }, 2.0, vec![1], &opening).await.unwrap();
-        let parked: i64 = sqlx::query_scalar("SELECT count(*) FROM recording_pieces WHERE id LIKE '%.parked.%'").fetch_one(&pool).await.unwrap();
+        let parked: i64 = pool.scalar("SELECT count(*) FROM recording_pieces WHERE id LIKE '%.parked.%'", &[]).unwrap();
         assert_eq!(parked, 0);
     }
 

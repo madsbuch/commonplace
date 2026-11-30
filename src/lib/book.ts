@@ -5,8 +5,9 @@
 // lib/bookModel.ts; this file does the queries.
 //
 // Every write to a block also writes its revision (BOOK-5). The database has
-// no transactions across calls here (tauri-plugin-sql hands statements to a
-// pool), so a revision is written right after its block.
+// no transactions across calls here (each statement is a call of its own to
+// Rust, on any connection of a pool), so a revision is written right after
+// its block.
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";

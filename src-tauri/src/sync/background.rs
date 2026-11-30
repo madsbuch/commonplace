@@ -4,27 +4,24 @@
 //! from — and syncs with whichever devices of the book answer.
 
 // Spec: tandem.SYN-17
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use crate::db::Db;
 use std::time::Duration;
 
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
 /// One round against the database at `db_path`, given at most `budget`.
 /// Returns a line for the log.
 pub async fn run_once(db_path: &str, budget: Duration) -> String {
-    let opts = SqliteConnectOptions::new()
-        .filename(db_path)
-        .create_if_missing(false)
-        .foreign_keys(true)
-        .busy_timeout(Duration::from_secs(15));
-    let pool = match SqlitePoolOptions::new().max_connections(2).connect_with(opts).await {
+    let path = std::path::Path::new(db_path);
+    if !path.exists() {
+        return "couldn't open the database: there's none yet".to_string();
+    }
+    let pool = match Db::open_waiting(path, Duration::from_secs(15)) {
         Ok(p) => p,
         Err(e) => return format!("couldn't open the database: {e}"),
     };
     // Only a database the app has already migrated: the schema must be the
     // one both sides of a sync agree on, and the app is what migrates it.
-    let migrated: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sync_state')")
-        .fetch_one(&pool)
-        .await
+    let migrated: bool = pool.scalar("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sync_state')", &[])
         .unwrap_or(false);
     let summary = if !migrated {
         "the app hasn't opened its database since updating".to_string()
@@ -47,7 +44,7 @@ pub async fn run_once(db_path: &str, budget: Duration) -> String {
             }
         }
     };
-    pool.close().await;
+    pool.close();
     summary
 }
 
@@ -95,14 +92,14 @@ mod tests {
         let phone = crate::test_db::migrated_db(&phone_dir).await;
         session::join(&phone, &offer, &[], false).await.unwrap();
         exec(&phone, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('bg', 'paragraph', 'a0', 'Snack', 'now', 'now')").await;
-        phone.close().await;
+        phone.close();
 
         // Discovery may not answer on this machine (no broadcast); the last
         // known address from pairing is enough.
         let path = phone_dir.0.join("book.db");
         let summary = run_once(path.to_str().unwrap(), Duration::from_secs(30)).await;
         assert!(summary.starts_with("synced with"), "{summary}");
-        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM blocks WHERE id = 'bg'").fetch_one(&host.pool).await.unwrap();
+        let n: i64 = host.pool.scalar("SELECT count(*) FROM blocks WHERE id = 'bg'", &[]).unwrap();
         assert_eq!(n, 1);
     }
 
@@ -110,12 +107,9 @@ mod tests {
     async fn a_database_from_before_sync_is_left_alone() {
         let dir = crate::test_db::Scratch::new();
         let path = dir.0.join("old.db");
-        let pool = SqlitePoolOptions::new()
-            .connect_with(SqliteConnectOptions::new().filename(&path).create_if_missing(true))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE blocks (id INTEGER PRIMARY KEY)").execute(&pool).await.unwrap();
-        pool.close().await;
+        let pool = Db::open_as_is(&path).unwrap();
+        pool.execute("CREATE TABLE blocks (id INTEGER PRIMARY KEY)", &[]).unwrap();
+        pool.close();
         let summary = run_once(path.to_str().unwrap(), Duration::from_secs(5)).await;
         assert!(summary.contains("hasn't opened"), "{summary}");
     }

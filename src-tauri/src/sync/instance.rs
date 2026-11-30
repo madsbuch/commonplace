@@ -18,7 +18,7 @@
 //! The book still recognises it by its key (see `session::check_peer`).
 
 // Spec: tandem.SYN-16
-use sqlx::SqlitePool;
+use crate::db::Db;
 use std::path::{Path, PathBuf};
 
 fn sidecar(db: &Path) -> PathBuf {
@@ -43,19 +43,13 @@ pub enum Check {
 /// Compares the database's marker with the file beside it, and gives the
 /// database a new device id if it was written elsewhere. Run before anything
 /// is written to it.
-pub async fn check(pool: &SqlitePool, db_path: &Path) -> Result<Check, String> {
-    let tracked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sync_state')")
-        .fetch_one(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+pub async fn check(pool: &Db, db_path: &Path) -> Result<Check, String> {
+    let tracked: bool = pool.scalar("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sync_state')", &[])?;
     if !tracked {
         return Ok(Check::NotTracked);
     }
     let (device_id, instance): (String, Option<String>) =
-        sqlx::query_as("SELECT device_id, instance FROM sync_state WHERE id = 1")
-            .fetch_one(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        pool.one("SELECT device_id, instance FROM sync_state WHERE id = 1", &[])?;
     let file = std::fs::read_to_string(sidecar(db_path)).ok().map(|s| s.trim().to_string());
     match (&instance, &file) {
         (Some(i), Some(f)) if i == f => Ok(Check::Same),
@@ -63,20 +57,13 @@ pub async fn check(pool: &SqlitePool, db_path: &Path) -> Result<Check, String> {
             // Never checked: a database fresh from migration 0039, which also
             // gave it a fresh device id. Mark it as this copy.
             let marker = super::new_uuid();
-            sqlx::query("UPDATE sync_state SET instance = ? WHERE id = 1")
-                .bind(&marker)
-                .execute(pool)
-                .await
-                .map_err(|e| e.to_string())?;
+            pool.execute("UPDATE sync_state SET instance = ? WHERE id = 1", &[&marker])?;
             std::fs::write(sidecar(db_path), &marker).map_err(|e| e.to_string())?;
             Ok(Check::Marked)
         }
         _ => {
             let new_id = rotate(pool).await?;
-            let marker: String = sqlx::query_scalar("SELECT instance FROM sync_state WHERE id = 1")
-                .fetch_one(pool)
-                .await
-                .map_err(|e| e.to_string())?;
+            let marker: String = pool.scalar("SELECT instance FROM sync_state WHERE id = 1", &[])?;
             std::fs::write(sidecar(db_path), marker).map_err(|e| e.to_string())?;
             Ok(Check::Rotated { old_id: device_id, new_id })
         }
@@ -88,73 +75,31 @@ pub async fn check(pool: &SqlitePool, db_path: &Path) -> Result<Check, String> {
 /// that syncs; the old entry stays — if the original is still in use
 /// somewhere (a folder copied to a second computer), it must stay listed.
 /// Returns the new id.
-pub async fn rotate(pool: &SqlitePool) -> Result<String, String> {
-    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+pub async fn rotate(pool: &Db) -> Result<String, String> {
     // The write lock up front: a writer slipping in between the read and the
     // update can't make the rotation fail half-way.
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await.map_err(|e| e.to_string())?;
-    let result = async {
+    crate::db::immediate(&mut *pool.get()?, |conn| {
         let (old_id, book): (String, Option<String>) =
-            sqlx::query_as("SELECT device_id, book_id FROM sync_state WHERE id = 1")
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(|e| e.to_string())?;
+            crate::db::one(conn, "SELECT device_id, book_id FROM sync_state WHERE id = 1", &[])?;
         let new_id = super::new_uuid();
-        sqlx::query("UPDATE sync_state SET device_id = ?, instance = ? WHERE id = 1")
-            .bind(&new_id)
-            .bind(super::new_uuid())
-            .execute(&mut *conn)
-            .await
-            .map_err(|e| e.to_string())?;
+        crate::db::execute(conn, "UPDATE sync_state SET device_id = ?, instance = ? WHERE id = 1", &[&new_id, &super::new_uuid()])?;
         if book.is_some() {
             // Recorded by the triggers under the new id.
-            sqlx::query(
-                "INSERT INTO book_devices (id, name, public_key, platform, added_at)
-                 SELECT ?, name, public_key, platform, ? FROM book_devices WHERE id = ?",
-            )
-            .bind(&new_id)
-            .bind(super::now_iso())
-            .bind(&old_id)
-            .execute(&mut *conn)
-            .await
-            .map_err(|e| e.to_string())?;
+            crate::db::execute(conn, "INSERT INTO book_devices (id, name, public_key, platform, added_at)
+                 SELECT ?, name, public_key, platform, ? FROM book_devices WHERE id = ?", &[&new_id, &super::now_iso(), &old_id])?;
         }
-        Ok::<_, String>(new_id)
-    }
-    .await;
-    match result {
-        Ok(id) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await.map_err(|e| e.to_string())?;
-            Ok(id)
-        }
-        Err(e) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            Err(e)
-        }
-    }
+        Ok(new_id)
+    })
 }
 
 /// Marks a copy the app made of its database (snapshot, export, backup) as a
 /// copy, so a copy put back in place is noticed by [`check`].
 pub async fn mark_copy(path: &Path) -> Result<(), String> {
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(SqliteConnectOptions::new().filename(path))
-        .await
-        .map_err(|e| e.to_string())?;
-    let tracked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sync_state')")
-        .fetch_one(&pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    let conn = &mut crate::db::connect(path)?;
+    let tracked: bool = crate::db::scalar(conn, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sync_state')", &[])?;
     if tracked {
-        sqlx::query("UPDATE sync_state SET instance = 'copy:' || ? WHERE id = 1")
-            .bind(super::new_uuid())
-            .execute(&pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        crate::db::execute(conn, "UPDATE sync_state SET instance = 'copy:' || ? WHERE id = 1", &[&super::new_uuid()])?;
     }
-    pool.close().await;
     Ok(())
 }
 
@@ -185,10 +130,8 @@ mod tests {
         // Carried to another folder (no file beside it there).
         let other = Scratch::new();
         let copy = other.0.join("book.db");
-        sqlx::query(&format!("VACUUM INTO '{}'", copy.display())).execute(&pool).await.unwrap();
-        let copied = sqlx::sqlite::SqlitePoolOptions::new()
-            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&copy))
-            .await
+        pool.execute(&format!("VACUUM INTO '{}'", copy.display()), &[]).unwrap();
+        let copied = crate::db::Db::open_as_is(&copy)
             .unwrap();
         match check(&copied, &copy).await.unwrap() {
             Check::Rotated { old_id, new_id } => {
@@ -208,12 +151,10 @@ mod tests {
         let path = dir.0.join("book.db");
         check(&pool, &path).await.unwrap();
         let snap = dir.0.join("snapshot.db");
-        sqlx::query(&format!("VACUUM INTO '{}'", snap.display())).execute(&pool).await.unwrap();
+        pool.execute(&format!("VACUUM INTO '{}'", snap.display()), &[]).unwrap();
         mark_copy(&snap).await.unwrap();
         // Put back in place: same folder, same file beside it — but marked a copy.
-        let restored = sqlx::sqlite::SqlitePoolOptions::new()
-            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&snap))
-            .await
+        let restored = crate::db::Db::open_as_is(&snap)
             .unwrap();
         assert!(matches!(check(&restored, &path).await.unwrap(), Check::Rotated { .. }));
     }

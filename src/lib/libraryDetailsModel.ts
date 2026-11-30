@@ -35,25 +35,25 @@ export const DETAILS_FORMAT = {
   },
 };
 
-/** What the model answered, forgivingly: a sloppy field degrades instead of failing the rest. */
+// Spec: keel.JSN-3
+/** What the model answered. Strict about what's there; what it leaves out is optional. A year no book has is no year. */
 const DetailsSchema = z.object({
-  title: z.string().catch(""),
+  title: z.string().default(""),
   authors: z
     .array(
       z.object({
-        name: z.string().catch(""),
-        institutions: z.array(z.string()).catch([]),
+        name: z.string().default(""),
+        institutions: z.array(z.string()).default([]),
       }),
     )
-    .catch([]),
-  year: z.coerce
+    .default([]),
+  year: z
     .number()
     .int()
-    .min(1400)
-    .max(2200)
     .nullable()
-    .catch(null),
-  kind: z.string().catch("paper"),
+    .default(null)
+    .transform((y) => (y !== null && y >= 1400 && y <= 2200 ? y : null)),
+  kind: z.string().default("paper"),
 });
 export type ReadDetails = z.output<typeof DetailsSchema>;
 

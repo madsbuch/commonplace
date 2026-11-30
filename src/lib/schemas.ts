@@ -25,9 +25,14 @@ export function parseJson(text: string): unknown {
 
 const LooseRecordSchema = z.record(z.string(), z.unknown());
 
-/** Rows from tauri-plugin-sql's `select`: objects keyed by column, values still unchecked. */
+/** Rows from `db_select`: objects keyed by column, values still unchecked. */
 export function parseSqlRows(raw: unknown): Record<string, unknown>[] {
   return z.array(LooseRecordSchema).parse(raw);
+}
+
+/** A setting's value, or null when there's no row for it. */
+export function parseSettingValue(raw: unknown): string | null {
+  return z.string().nullable().parse(raw ?? null);
 }
 
 /** A command that answers with a string. */
@@ -49,9 +54,10 @@ export function parseCommandFlag(raw: unknown): boolean {
 // OpenRouter (AI): /chat/completions responses, streamed chunks, /models
 //
 // Spec: keel.JSN-3
-// Schemas for model/API output are forgiving: every field `.catch`es, so one
-// malformed part of a response never invalidates the rest of it, and missing
-// accounting never fails an answer that otherwise arrived fine.
+// Strict, as every schema here: a field of the wrong type fails the parse,
+// and fields not named are dropped. Forgiving only where a field may be
+// missing or null: those are optional (`nullish`), so missing accounting
+// never fails an answer that otherwise arrived fine.
 // ---------------------------------------------------------------------------
 
 export const ChatMessageSchema = z.object({
@@ -62,8 +68,8 @@ export const ChatMessageSchema = z.object({
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 
 const OpenRouterErrorSchema = z.object({
-  message: z.string().optional().catch(undefined),
-  code: z.union([z.number(), z.string()]).optional().catch(undefined),
+  message: z.string().nullish(),
+  code: z.union([z.number(), z.string()]).nullish(),
 });
 
 /**
@@ -72,23 +78,23 @@ const OpenRouterErrorSchema = z.object({
  * in USD.
  */
 const ChatUsageSchema = z.object({
-  prompt_tokens: z.number().optional().catch(undefined),
-  completion_tokens: z.number().optional().catch(undefined),
-  cost: z.number().optional().catch(undefined),
+  prompt_tokens: z.number().nullish(),
+  completion_tokens: z.number().nullish(),
+  cost: z.number().nullish(),
 });
 
 const ChatChoiceSchema = z.object({
-  message: z.object({ content: z.unknown().optional() }).optional().catch(undefined),
-  delta: z.object({ content: z.unknown().optional() }).optional().catch(undefined),
-  finish_reason: z.string().nullable().optional().catch(undefined),
-  error: OpenRouterErrorSchema.optional().catch(undefined),
+  message: z.object({ content: z.unknown().optional() }).nullish(),
+  delta: z.object({ content: z.unknown().optional() }).nullish(),
+  finish_reason: z.string().nullable().nullish(),
+  error: OpenRouterErrorSchema.nullish(),
 });
 
 const ChatResponseSchema = z.object({
-  model: z.string().optional().catch(undefined),
-  choices: z.array(ChatChoiceSchema).optional().catch(undefined),
-  error: OpenRouterErrorSchema.optional().catch(undefined),
-  usage: ChatUsageSchema.optional().catch(undefined),
+  model: z.string().nullish(),
+  choices: z.array(ChatChoiceSchema).nullish(),
+  error: OpenRouterErrorSchema.nullish(),
+  usage: ChatUsageSchema.nullish(),
 });
 /** A /chat/completions response, or one chunk of a streamed one. */
 export type ChatResponse = z.infer<typeof ChatResponseSchema>;
@@ -113,23 +119,21 @@ export function parseChatChunk(data: string): ChatResponse | null {
 export const ORModelSchema = z.object({
   id: z.string(),
   name: z.string(),
-  description: z.string().optional().catch(undefined),
-  context_length: z.number().optional().catch(undefined),
-  created: z.number().optional().catch(undefined),
+  description: z.string().nullish(),
+  context_length: z.number().nullish(),
+  created: z.number().nullish(),
   pricing: z
     .object({
-      prompt: z.string().optional().catch(undefined),
-      completion: z.string().optional().catch(undefined),
+      prompt: z.string().nullish(),
+      completion: z.string().nullish(),
     })
-    .optional()
-    .catch(undefined),
+    .nullish(),
   architecture: z
     .object({
-      input_modalities: z.array(z.string()).optional().catch(undefined),
-      output_modalities: z.array(z.string()).optional().catch(undefined),
+      input_modalities: z.array(z.string()).nullish(),
+      output_modalities: z.array(z.string()).nullish(),
     })
-    .optional()
-    .catch(undefined),
+    .nullish(),
 });
 /** A model as OpenRouter lists it. */
 export type ORModel = z.infer<typeof ORModelSchema>;
@@ -153,10 +157,10 @@ const UsageRowSchema = z.object({
   day: z.string(),
   feature: z.string(),
   model: z.string(),
-  requests: z.coerce.number(),
-  promptTokens: z.coerce.number(),
-  completionTokens: z.coerce.number(),
-  costUsd: z.coerce.number(),
+  requests: z.number(),
+  promptTokens: z.number(),
+  completionTokens: z.number(),
+  costUsd: z.number(),
 });
 
 /** The ledger rolled up per day, feature and model (lib/aiUsage.ts); strict, it's our own data. */
@@ -213,12 +217,12 @@ export function parseToolArgs(raw: string): Record<string, unknown> {
 }
 
 const ToolCallDeltaSchema = z.object({
-  index: z.number().catch(0),
-  id: z.string().optional().catch(undefined),
-  function: z.object({ name: z.string().optional().catch(undefined), arguments: z.string().optional().catch(undefined) }).optional().catch(undefined),
+  index: z.number().default(0),
+  id: z.string().nullish(),
+  function: z.object({ name: z.string().nullish(), arguments: z.string().nullish() }).nullish(),
 });
 
-/** The tool-call pieces in one streamed chunk (forgiving: a malformed piece is dropped). */
+/** The tool-call pieces in one streamed chunk; none when the chunk doesn't fit. */
 export function parseToolCallDeltas(chunk: unknown): z.infer<typeof ToolCallDeltaSchema>[] {
   const r = z
     .object({ choices: z.array(z.object({ delta: z.object({ tool_calls: z.array(ToolCallDeltaSchema).optional() }).optional() })).optional() })
@@ -438,20 +442,20 @@ export const ListeningRowSchema = z.object({ position: z.number(), piece: z.stri
 // ---------------------------------------------------------------------------
 
 // Spec: LIB-31
-/** One item as Hacker News's API gives it: forgiving, since it's the site's. */
+/** One item as Hacker News's API gives it: what it may leave out is optional. */
 export const HnItemSchema = z.object({
-  id: z.coerce.number(),
+  id: z.number(),
   type: z.string().optional(),
   by: z.string().optional(),
   /** Seconds since the epoch. */
-  time: z.coerce.number().optional(),
+  time: z.number().optional(),
   text: z.string().optional(),
   title: z.string().optional(),
   url: z.string().optional(),
-  score: z.coerce.number().optional(),
-  descendants: z.coerce.number().optional(),
-  kids: z.array(z.coerce.number()).catch([]).default([]),
-  parent: z.coerce.number().optional(),
+  score: z.number().optional(),
+  descendants: z.number().optional(),
+  kids: z.array(z.number()).default([]),
+  parent: z.number().optional(),
   deleted: z.boolean().optional(),
   dead: z.boolean().optional(),
 });

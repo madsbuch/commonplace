@@ -20,8 +20,8 @@ const AnnounceSchema = z
 
 const PeerSchema = z.object({
   deviceId: z.string(),
-  book: z.string().catch(""),
-  pair: z.string().catch(""),
+  book: z.string().default(""),
+  pair: z.string().default(""),
   addresses: z.array(z.string()).max(32),
   port: z.number().int().min(1).max(65535),
 });

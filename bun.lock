@@ -18,10 +18,8 @@
         "@tauri-apps/plugin-barcode-scanner": "~2.5.3",
         "@tauri-apps/plugin-http": "~2.8.3",
         "@tauri-apps/plugin-opener": "~2.7.2",
-        "@tauri-apps/plugin-sql": "~2.6.0",
         "@tiptap/core": "3.33.0",
         "dompurify": "3.4.17",
-        "drizzle-orm": "^0.45.4",
         "fractional-indexing": "^4.0.0",
         "jsqr": "1.4.0",
         "katex": "^0.19.1",
@@ -47,6 +45,7 @@
         "@types/react-dom": "^19.3.0",
         "@vitejs/plugin-react": "^6.2.1",
         "drizzle-kit": "^0.31.11",
+        "drizzle-orm": "^0.45.4",
         "eslint": "^10.14.0",
         "eslint-plugin-react-hooks": "^7.1.1",
         "typescript": "~6.0.3",
@@ -327,8 +326,6 @@
     "@tauri-apps/plugin-http": ["@tauri-apps/plugin-http@2.8.3", "", { "dependencies": { "@tauri-apps/api": "^2.12.0" } }, "sha512-MrgCnnxSnzxkMX+Tk1XXB8rSI9hfhUHQmtbn0EpflEDcSx04K1BDfrv51tcK27SCuU/B1j8sNHL0UZur/1iqKA=="],
 
     "@tauri-apps/plugin-opener": ["@tauri-apps/plugin-opener@2.7.2", "", { "dependencies": { "@tauri-apps/api": "^2.12.0" } }, "sha512-LyybP1VSzTMQiaFYcsbAse47KpivlyXdLZMQzGLEnkgQacGESnpjAfFoQ6h5sqWgAdZDH9szYjPzHMpv0Sz+TQ=="],
-
-    "@tauri-apps/plugin-sql": ["@tauri-apps/plugin-sql@2.6.0", "", { "dependencies": { "@tauri-apps/api": "^2.12.0" } }, "sha512-UfP4p3Zwh6N7ODRMgnMgXSN6rfUxFo7YXHnRjX8L3Vx7i+IV0bh+r8puwv2OnGq04SLDZFY+LvotxN+pJdZ1Zg=="],
 
     "@tiptap/core": ["@tiptap/core@3.33.0", "", { "peerDependencies": { "@tiptap/pm": "3.33.0" } }, "sha512-sZjBCwK9+h0kbc/CZvkepX6RTJ2jOfeWY1aId9O3YnG0CAiOs/4DbqFmpcmv5BQAGPA6gC96gqdafa/9Dpg0tw=="],
 

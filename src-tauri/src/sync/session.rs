@@ -28,7 +28,7 @@ use super::wire::{self, Channel, PURPOSE_PAIR, PURPOSE_SYNC};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::SqlitePool;
+use crate::db::Db;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -133,36 +133,25 @@ pub fn platform() -> &'static str {
 }
 
 /// This device's identity, making its key pair the first time.
-pub async fn identity(pool: &SqlitePool) -> Result<Identity> {
+pub async fn identity(pool: &Db) -> Result<Identity> {
     let (device_id, book_id, secret, public): (String, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>) =
-        sqlx::query_as("SELECT device_id, book_id, secret_key, public_key FROM sync_state WHERE id = 1")
-            .fetch_one(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        pool.one("SELECT device_id, book_id, secret_key, public_key FROM sync_state WHERE id = 1", &[])?;
     let (secret, public) = match (secret, public) {
         (Some(s), Some(p)) => (s, p),
         _ => {
             let (s, p) = wire::generate_keypair();
-            sqlx::query("UPDATE sync_state SET secret_key = ?, public_key = ? WHERE id = 1")
-                .bind(&s)
-                .bind(&p)
-                .execute(pool)
-                .await
-                .map_err(|e| e.to_string())?;
+            pool.execute("UPDATE sync_state SET secret_key = ?, public_key = ? WHERE id = 1", &[&s, &p])?;
             (s, p)
         }
     };
-    let name: Option<String> = sqlx::query_scalar("SELECT value FROM device_settings WHERE key = 'sync_device_name'")
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    let name: Option<String> = pool.opt_scalar("SELECT value FROM device_settings WHERE key = 'sync_device_name'", &[])?;
     let name = name
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| if platform() == "android" { "Phone".into() } else { "Computer".into() });
     Ok(Identity { device_id, book_id, secret, public, name, platform: platform().into() })
 }
 
-async fn hello(pool: &SqlitePool, me: &Identity) -> Result<Hello> {
+async fn hello(pool: &Db, me: &Identity) -> Result<Hello> {
     Ok(Hello {
         protocol: PROTOCOL,
         device_id: me.device_id.clone(),
@@ -180,35 +169,22 @@ async fn hello(pool: &SqlitePool, me: &Identity) -> Result<Hello> {
 /// anything has been written since it began. Peers remember it; a copy of
 /// this database from before it — restored from a backup, a folder copied
 /// back — never had it, and the first peer to meet that copy says so.
-async fn current_epoch(pool: &SqlitePool) -> Result<String> {
+async fn current_epoch(pool: &Db) -> Result<String> {
     let seq = engine::local_state(pool).await?.seq;
     let latest: Option<(String, i64)> =
-        sqlx::query_as("SELECT epoch, seq FROM sync_epochs ORDER BY rowid DESC LIMIT 1")
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        pool.optional("SELECT epoch, seq FROM sync_epochs ORDER BY rowid DESC LIMIT 1", &[])?;
     match latest {
         Some((epoch, at)) if at >= seq => Ok(epoch),
         _ => {
             let epoch = super::new_uuid();
-            sqlx::query("INSERT INTO sync_epochs (epoch, seq, created_at) VALUES (?, ?, ?)")
-                .bind(&epoch)
-                .bind(seq)
-                .bind(now_iso())
-                .execute(pool)
-                .await
-                .map_err(|e| e.to_string())?;
+            pool.execute("INSERT INTO sync_epochs (epoch, seq, created_at) VALUES (?, ?, ?)", &[&epoch, &seq, &now_iso()])?;
             Ok(epoch)
         }
     }
 }
 
-async fn last_epoch_of(pool: &SqlitePool, peer: &str) -> Result<Option<String>> {
-    Ok(sqlx::query_scalar::<_, Option<String>>("SELECT last_epoch FROM sync_peers WHERE device_id = ?")
-        .bind(peer)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
+async fn last_epoch_of(pool: &Db, peer: &str) -> Result<Option<String>> {
+    Ok(pool.opt_scalar::<Option<String>>("SELECT last_epoch FROM sync_peers WHERE device_id = ?", &[&peer])?
         .flatten())
 }
 
@@ -216,16 +192,10 @@ async fn last_epoch_of(pool: &SqlitePool, peer: &str) -> Result<Option<String>> 
 /// Before anything else is read from an incoming connection: whether the key
 /// it proved belongs to a device of this book (and isn't revoked). A
 /// stranger is turned away before it can send anything of size.
-async fn key_known(pool: &SqlitePool, key: &[u8]) -> Result<bool> {
+async fn key_known(pool: &Db, key: &[u8]) -> Result<bool> {
     let k = hex::encode(key);
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM book_devices WHERE public_key = ?1)
-           AND NOT EXISTS (SELECT 1 FROM book_revocations WHERE public_key = ?1)",
-    )
-    .bind(&k)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| e.to_string())
+    pool.scalar("SELECT EXISTS (SELECT 1 FROM book_devices WHERE public_key = ?1)
+           AND NOT EXISTS (SELECT 1 FROM book_revocations WHERE public_key = ?1)", &[&k])
 }
 
 /// The refusal when two devices run different versions, which reads right on
@@ -241,7 +211,7 @@ fn older_version(older: &str, newer: &str) -> String {
 ///
 /// A device is known by its key; its id can change (a restored copy takes a
 /// new one, see `instance.rs`), and the new id arrives with the sync itself.
-async fn check_peer(pool: &SqlitePool, me: &Hello, theirs: &Hello, proven_key: &[u8], vouched: Option<&[u8]>) -> Result<()> {
+async fn check_peer(pool: &Db, me: &Hello, theirs: &Hello, proven_key: &[u8], vouched: Option<&[u8]>) -> Result<()> {
     // These refusals are also sent to the other device, which shows them as
     // they are: so they name both devices and never say "this" or "you".
     if theirs.protocol != me.protocol || theirs.schema != me.schema {
@@ -266,19 +236,11 @@ async fn check_peer(pool: &SqlitePool, me: &Hello, theirs: &Hello, proven_key: &
         return if k == proven_key { Ok(()) } else { Err("the host's key changed mid-pairing".into()) };
     }
     let key = hex::encode(proven_key);
-    let revoked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM book_revocations WHERE public_key = ?)")
-        .bind(&key)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    let revoked: bool = pool.scalar("SELECT EXISTS (SELECT 1 FROM book_revocations WHERE public_key = ?)", &[&key])?;
     if revoked {
         return Err(format!("{} was removed from this book", theirs.name));
     }
-    let listed: Option<String> = sqlx::query_scalar("SELECT public_key FROM book_devices WHERE id = ?")
-        .bind(&theirs.device_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    let listed: Option<String> = pool.opt_scalar("SELECT public_key FROM book_devices WHERE id = ?", &[&theirs.device_id])?;
     match listed {
         Some(k) if k == key => Ok(()),
         Some(_) => Err(format!("{} presented a key the book doesn't know it by", theirs.name)),
@@ -292,14 +254,10 @@ async fn check_peer(pool: &SqlitePool, me: &Hello, theirs: &Hello, proven_key: &
 /// device that's been pulled from further than it has ever recorded, or seen
 /// in an epoch it never had, is an older copy of itself: it takes a new id
 /// (`instance::rotate`) and the sync stops here — the next one starts clean.
-async fn check_not_stale(pool: &SqlitePool, pulled_from_me: i64, last_epoch: Option<String>) -> Result<()> {
+async fn check_not_stale(pool: &Db, pulled_from_me: i64, last_epoch: Option<String>) -> Result<()> {
     let mine = engine::local_state(pool).await?.seq;
     let unknown_epoch = match &last_epoch {
-        Some(e) => !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM sync_epochs WHERE epoch = ?)")
-            .bind(e)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| e.to_string())?,
+        Some(e) => !pool.scalar::<bool>("SELECT EXISTS (SELECT 1 FROM sync_epochs WHERE epoch = ?)", &[&e])?,
         None => false,
     };
     if pulled_from_me > mine || unknown_epoch {
@@ -347,26 +305,16 @@ impl Received {
 
 use super::now_iso;
 
-async fn record_outcome(pool: &SqlitePool, peer: &str, epoch: &str, addr: Option<SocketAddr>, complete: bool) -> Result<()> {
+async fn record_outcome(pool: &Db, peer: &str, epoch: &str, addr: Option<SocketAddr>, complete: bool) -> Result<()> {
     let now = now_iso();
-    sqlx::query(
-        "INSERT INTO sync_peers (device_id, last_addr, last_sync_at, complete, last_complete_at, last_epoch)
+    pool.execute("INSERT INTO sync_peers (device_id, last_addr, last_sync_at, complete, last_complete_at, last_epoch)
          VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 = 1 THEN ?3 END, ?5)
          ON CONFLICT (device_id) DO UPDATE SET
            last_addr = coalesce(excluded.last_addr, last_addr),
            last_sync_at = excluded.last_sync_at,
            complete = excluded.complete,
            last_complete_at = CASE WHEN excluded.complete = 1 THEN excluded.last_sync_at ELSE last_complete_at END,
-           last_epoch = excluded.last_epoch",
-    )
-    .bind(peer)
-    .bind(addr.map(|a| a.to_string()))
-    .bind(&now)
-    .bind(complete as i64)
-    .bind(epoch)
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+           last_epoch = excluded.last_epoch", &[&peer, &(addr.map(|a| a.to_string())), &now, &(complete as i64), &epoch])?;
     Ok(())
 }
 
@@ -378,7 +326,7 @@ async fn expect(ch: &mut Channel) -> Result<Msg> {
 }
 
 /// Pulls from the far side until it says it's done.
-async fn pull(ch: &mut Channel, pool: &SqlitePool, peer: &str) -> Result<Received> {
+async fn pull(ch: &mut Channel, pool: &Db, peer: &str) -> Result<Received> {
     let mut got = Received::default();
     loop {
         let since = engine::pulled_from(pool, peer).await?;
@@ -401,7 +349,7 @@ async fn pull(ch: &mut Channel, pool: &SqlitePool, peer: &str) -> Result<Receive
 
 /// Answers the far side's pulls until it hands the turn back with `end`.
 /// Returns how many changes it sent.
-async fn serve_pulls(ch: &mut Channel, pool: &SqlitePool, peer: &str, end: &Msg) -> Result<usize> {
+async fn serve_pulls(ch: &mut Channel, pool: &Db, peer: &str, end: &Msg) -> Result<usize> {
     let mut sent = 0;
     loop {
         match expect(ch).await? {
@@ -416,7 +364,7 @@ async fn serve_pulls(ch: &mut Channel, pool: &SqlitePool, peer: &str, end: &Msg)
     }
 }
 
-async fn compare_digests(pool: &SqlitePool, theirs: &Digest) -> Result<(bool, Vec<String>)> {
+async fn compare_digests(pool: &Db, theirs: &Digest) -> Result<(bool, Vec<String>)> {
     let mine = engine::digest(pool).await?;
     let diff = engine::digest_differences(&mine, theirs);
     Ok((diff.is_empty(), diff))
@@ -424,7 +372,7 @@ async fn compare_digests(pool: &SqlitePool, theirs: &Digest) -> Result<(bool, Ve
 
 async fn client_session(
     ch: &mut Channel,
-    pool: &SqlitePool,
+    pool: &Db,
     me: &Hello,
     addr: Option<SocketAddr>,
     vouched: Option<&[u8]>,
@@ -480,16 +428,12 @@ async fn client_session(
 }
 
 /// Whether the last finished sync with `peer` ended with both identical.
-async fn was_complete(pool: &SqlitePool, peer: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar::<_, i64>("SELECT complete FROM sync_peers WHERE device_id = ?")
-        .bind(peer)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
+async fn was_complete(pool: &Db, peer: &str) -> Result<bool> {
+    Ok(pool.opt_scalar::<i64>("SELECT complete FROM sync_peers WHERE device_id = ?", &[&peer])?
         == Some(1))
 }
 
-async fn server_session(ch: &mut Channel, pool: &SqlitePool, me: &Hello, theirs: Hello) -> Result<Outcome> {
+async fn server_session(ch: &mut Channel, pool: &Db, me: &Hello, theirs: Hello) -> Result<Outcome> {
     if let Err(reason) = check_peer(pool, me, &theirs, &ch.remote_key, None).await {
         let _ = ch.send(&Msg::Refused { reason: reason.clone() }).await;
         return Err(reason);
@@ -559,7 +503,7 @@ fn try_busy(device: &str) -> Option<Busy> {
 // Spec: tandem.SYN-1, tandem.SYN-4
 /// Syncs with the device at `addr`. `Ok(None)` when a sync is already running
 /// here (it'll come round again).
-pub async fn sync_with(pool: &SqlitePool, addrs: &[SocketAddr]) -> Result<Option<Outcome>> {
+pub async fn sync_with(pool: &Db, addrs: &[SocketAddr]) -> Result<Option<Outcome>> {
     let me = identity(pool).await?;
     let Some(_guard) = try_busy(&me.device_id) else {
         return Ok(None);
@@ -638,35 +582,21 @@ pub fn pair_tag(token: &[u8; 32]) -> String {
 
 /// Puts this device in a book of its own if it isn't in one, listing itself
 /// as its first device.
-pub async fn ensure_book(pool: &SqlitePool) -> Result<Identity> {
+pub async fn ensure_book(pool: &Db) -> Result<Identity> {
     let me = identity(pool).await?;
     if me.book_id.is_some() {
         // Make sure this device is listed (it would be, unless removed).
-        sqlx::query(
-            "INSERT INTO book_devices (id, name, public_key, platform, added_at) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(&me.device_id)
-        .bind(&me.name)
-        .bind(hex::encode(&me.public))
-        .bind(&me.platform)
-        .bind(now_iso())
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+        pool.execute("INSERT INTO book_devices (id, name, public_key, platform, added_at) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (id) DO NOTHING", &[&me.device_id, &me.name, &hex::encode(&me.public), &me.platform, &now_iso()])?;
         return Ok(me);
     }
     let book = super::new_uuid();
-    sqlx::query("UPDATE sync_state SET book_id = ? WHERE id = 1")
-        .bind(&book)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    pool.execute("UPDATE sync_state SET book_id = ? WHERE id = 1", &[&book])?;
     Box::pin(ensure_book(pool)).await
 }
 
 /// Starts a pairing: a fresh one-time token, and the code to show.
-pub async fn offer(pool: &SqlitePool, slot: &PairingSlot, addrs: Vec<String>) -> Result<PairingOffer> {
+pub async fn offer(pool: &Db, slot: &PairingSlot, addrs: Vec<String>) -> Result<PairingOffer> {
     let me = ensure_book(pool).await?;
     let token: [u8; 32] = rand::random();
     *slot.lock().map_err(|e| e.to_string())? = Some(PendingPairing { token, expires: Instant::now() + PAIRING_TTL });
@@ -684,7 +614,7 @@ pub async fn offer(pool: &SqlitePool, slot: &PairingSlot, addrs: Vec<String>) ->
 /// none of the author's data; with it, whatever it holds is replaced by the
 /// book's (the caller saves a copy first — see `service::backup_before_join`).
 /// Ends with everything the host has.
-pub async fn join(pool: &SqlitePool, offer: &PairingOffer, found: &[SocketAddr], replace: bool) -> Result<Outcome> {
+pub async fn join(pool: &Db, offer: &PairingOffer, found: &[SocketAddr], replace: bool) -> Result<Outcome> {
     let held = engine::data_tables(pool).await?;
     if !held.is_empty() && !replace {
         return Err(format!(
@@ -742,7 +672,7 @@ pub async fn join(pool: &SqlitePool, offer: &PairingOffer, found: &[SocketAddr],
 
 /// Handles one incoming connection: a sync, or a device joining with the
 /// code currently on screen.
-pub async fn serve(pool: &SqlitePool, mut stream: TcpStream, slot: &PairingSlot) -> Result<Outcome> {
+pub async fn serve(pool: &Db, mut stream: TcpStream, slot: &PairingSlot) -> Result<Outcome> {
     let me = identity(pool).await?;
     match Channel::purpose(&mut stream).await? {
         PURPOSE_SYNC => {
@@ -787,33 +717,15 @@ pub async fn serve(pool: &SqlitePool, mut stream: TcpStream, slot: &PairingSlot)
             };
             let me = ensure_book(pool).await?;
             let key = hex::encode(&ch.remote_key);
-            let taken: Option<String> = sqlx::query_scalar("SELECT public_key FROM book_devices WHERE id = ?")
-                .bind(&device_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| e.to_string())?;
-            let revoked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM book_revocations WHERE public_key = ?)")
-                .bind(&key)
-                .fetch_one(pool)
-                .await
-                .map_err(|e| e.to_string())?;
+            let taken: Option<String> = pool.opt_scalar("SELECT public_key FROM book_devices WHERE id = ?", &[&device_id])?;
+            let revoked: bool = pool.scalar("SELECT EXISTS (SELECT 1 FROM book_revocations WHERE public_key = ?)", &[&key])?;
             if revoked || taken.is_some_and(|k| k != key) {
                 let _ = ch.send(&Msg::Refused { reason: "that device can't join".into() }).await;
                 return Err("refused a join under another device's id or a revoked key".into());
             }
             // Listed under the key it proved, whatever it claims.
-            sqlx::query(
-                "INSERT INTO book_devices (id, name, public_key, platform, added_at) VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT (id) DO NOTHING",
-            )
-            .bind(&device_id)
-            .bind(&name)
-            .bind(&key)
-            .bind(&platform)
-            .bind(now_iso())
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            pool.execute("INSERT INTO book_devices (id, name, public_key, platform, added_at) VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT (id) DO NOTHING", &[&device_id, &name, &key, &platform, &now_iso()])?;
             ch.send(&Msg::Welcome { book_id: me.book_id.clone().expect("ensured") }).await?;
             let Msg::Hello(theirs) = expect(&mut ch).await? else {
                 return Err("expected a hello".into());
@@ -827,7 +739,7 @@ pub async fn serve(pool: &SqlitePool, mut stream: TcpStream, slot: &PairingSlot)
 
 /// Listens for other devices, on [`PREFERRED_PORT`] if it's free. Each
 /// connection is handled on its own task; `on_outcome` hears how it went.
-pub async fn listen<F>(pool: SqlitePool, slot: PairingSlot, bind_ip: &str, on_outcome: F) -> Result<(u16, tokio::task::JoinHandle<()>)>
+pub async fn listen<F>(pool: Db, slot: PairingSlot, bind_ip: &str, on_outcome: F) -> Result<(u16, tokio::task::JoinHandle<()>)>
 where
     F: Fn(Result<Outcome>) + Send + Sync + 'static,
 {

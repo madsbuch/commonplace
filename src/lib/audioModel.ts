@@ -151,7 +151,7 @@ export interface ScriptChapter {
 /** The script model's summary: its title and parts (empty ones dropped). */
 export function parseSummary(raw: unknown): { title: string; chapters: ScriptChapter[] } {
   const r = z
-    .object({ title: z.coerce.string().default(""), parts: z.array(z.object({ title: z.coerce.string().default(""), paragraphs: z.array(z.coerce.string()).default([]) })).default([]) })
+    .object({ title: z.string().default(""), parts: z.array(z.object({ title: z.string().default(""), paragraphs: z.array(z.string()).default([]) })).default([]) })
     .safeParse(raw);
   if (!r.success) return { title: "", chapters: [] };
   return {

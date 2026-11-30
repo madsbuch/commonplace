@@ -124,14 +124,7 @@ pub fn flush(app: AppHandle) {
             return;
         }
         for e in entries {
-            let _ = sqlx::query("INSERT INTO diagnostics (at, level, source, message, details) VALUES (?, ?, ?, ?, ?)")
-                .bind(e.at)
-                .bind(e.level.as_str())
-                .bind(&e.source)
-                .bind(&e.message)
-                .bind(&e.details)
-                .execute(&pool)
-                .await;
+            let _ = pool.execute("INSERT INTO diagnostics (at, level, source, message, details) VALUES (?, ?, ?, ?, ?)", &[&e.at, &e.level.as_str(), &e.source, &e.message, &e.details]);
         }
         let _ = app.emit("diagnostics-changed", ());
     });

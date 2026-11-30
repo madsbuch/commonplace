@@ -79,10 +79,13 @@ describe("responses", () => {
     });
   });
 
-  test("a malformed field doesn't sink the rest", () => {
-    const r = parseChatResponse({ choices: [{ message: { content: "hi" } }], usage: "weird" });
+  // Spec: keel.JSN-3
+  test("accounting left out or null doesn't sink the answer; a field of the wrong type does", () => {
+    const r = parseChatResponse({ choices: [{ message: { content: "hi" }, finish_reason: null }], usage: null, extra: { kept: false } });
     expect(contentToText(r.choices?.[0]?.message?.content)).toBe("hi");
-    expect(r.usage).toBeUndefined();
+    expect(r.usage).toBeNull();
+    expect("extra" in r).toBe(false);
+    expect(parseChatResponse({ choices: [{ message: { content: "hi" } }], usage: "weird" })).toEqual({});
   });
 
   test("an unrecognisable body parses as nothing", () => {

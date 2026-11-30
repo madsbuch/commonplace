@@ -78,7 +78,7 @@ function fakeLeanCheck(db: Database, blockId: string, name: string, source: stri
   return verdict;
 }
 
-/** sqlx's `$1` placeholders, as bun:sqlite's `?1`. */
+/** The frontend's `$1` placeholders, as SQLite's numbered `?1` (src-tauri/src/db.rs does the same). */
 const positional = (q: string) => q.replace(/\$(\d+)/g, "?$1");
 
 type Bindable = string | number | bigint | boolean | null;
@@ -724,11 +724,11 @@ if (import.meta.main) {
         if (cmd === "plugin:app|version") return Response.json({ ok: "0.1.0" }, { headers: cors });
         if (cmd === "plugin:app|identifier") return Response.json({ ok: "com.madsbuch.commonplace.dev" }, { headers: cors });
         if (cmd === "plugin:app|tauri_version") return Response.json({ ok: "2.99.0" }, { headers: cors });
-        if (cmd === "plugin:sql|load") out = args["db"];
-        else if (cmd === "plugin:sql|execute") {
-          const r = db.query(positional(String(args["query"]))).run(...bindable(args["values"]));
-          out = [r.changes, Number(r.lastInsertRowid)];
-        } else if (cmd === "plugin:sql|select") {
+        // The database, as src-tauri/src/db.rs serves it.
+        if (cmd === "db_open") out = null;
+        else if (cmd === "db_execute") {
+          out = db.query(positional(String(args["query"]))).run(...bindable(args["values"])).changes;
+        } else if (cmd === "db_select") {
           out = db.query(positional(String(args["query"]))).all(...bindable(args["values"]));
         }
         return Response.json({ ok: out }, { headers: cors });

@@ -246,7 +246,7 @@ async function onEnded(): Promise<void> {
 // Android: the native player
 // ---------------------------------------------------------------------------
 
-const NativeStateSchema = z.object({ id: z.string(), playing: z.boolean(), position: z.number(), duration: z.number(), ended: z.boolean().catch(false) });
+const NativeStateSchema = z.object({ id: z.string(), playing: z.boolean(), position: z.number(), duration: z.number(), ended: z.boolean().default(false) });
 let following = false;
 let nativeAt = 0;
 
