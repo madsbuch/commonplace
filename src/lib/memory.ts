@@ -2,7 +2,8 @@
 // outside its chats the assistant writes (MEM-4).
 
 import { z } from "zod";
-import { execute, nowIso, select } from "./db";
+import { nowIso, store } from "./db";
+import { parseCommandFlag } from "./schemas";
 import { newId } from "./ids";
 
 export const MEMORY_KINDS = ["preference", "focus", "note"] as const;
@@ -23,14 +24,14 @@ const MemorySchema = z
 export type MemoryEntry = z.output<typeof MemorySchema>;
 
 export async function listMemory(): Promise<MemoryEntry[]> {
-  return z.array(MemorySchema).parse(await select(`SELECT id, kind, text, created_at, updated_at FROM assistant_memory ORDER BY created_at`));
+  return z.array(MemorySchema).parse(await store({ op: "memory" }));
 }
 
 // Spec: MEM-4
 export async function addMemory(kind: MemoryKind, text: string): Promise<string> {
   const id = newId("assistant_memory");
   const at = nowIso();
-  await execute(`INSERT INTO assistant_memory (id, kind, text, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)`, [id, kind, text.trim(), at]);
+  await store({ op: "add_memory", id, kind, text: text.trim(), at });
   return id;
 }
 
@@ -38,20 +39,13 @@ export async function addMemory(kind: MemoryKind, text: string): Promise<string>
 export async function updateMemory(id: string, patch: { text?: string; kind?: MemoryKind }): Promise<boolean> {
   const cur = (await listMemory()).find((m) => m.id === id);
   if (!cur) return false;
-  await execute(`UPDATE assistant_memory SET kind = $2, text = $3, updated_at = $4 WHERE id = $1`, [
-    id,
-    patch.kind ?? cur.kind,
-    (patch.text ?? cur.text).trim(),
-    nowIso(),
-  ]);
+  await store({ op: "update_memory", id, kind: patch.kind ?? cur.kind, text: (patch.text ?? cur.text).trim(), at: nowIso() });
   return true;
 }
 
 // Spec: MEM-3, MEM-4
 export async function deleteMemory(id: string): Promise<boolean> {
-  const exists = (await select(`SELECT 1 AS one FROM assistant_memory WHERE id = $1`, [id])).length > 0;
-  await execute(`DELETE FROM assistant_memory WHERE id = $1`, [id]);
-  return exists;
+  return parseCommandFlag(await store({ op: "delete_memory", id }));
 }
 
 /** The memory as the assistant reads it with every turn (MEM-2). */

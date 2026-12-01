@@ -9,18 +9,18 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
-import { execute, nowIso, select } from "./db";
+import { nowIso, store, type CommentWrite } from "./db";
 import { newId } from "./ids";
 import { notifyTablesChanged } from "./live";
 import { LIBRARY_TABLES } from "./library";
-import { parseHnThread } from "./schemas";
+import { parseHnThread, parseOptionalId } from "./schemas";
 import { isGone, parseHnId, planThread, type SeenText, type StoredComment, type StoredThread, type ThreadPlan } from "./threadModel";
 import { asWork } from "./work";
 import { note } from "./diagnostics";
 
 export const THREAD_TABLES = ["threads", "thread_comments", "thread_comment_versions"] as const;
 
-/** How many rows go in one INSERT. */
+/** How many rows go in one request. */
 const BATCH = 50;
 
 const ThreadRowSchema = z
@@ -84,27 +84,22 @@ const TextRowSchema = z
   .transform((r): SeenText => ({ commentId: r.comment_id, text: r.text, seenAt: r.seen_at }));
 
 export async function getThread(itemId: string): Promise<StoredThread | null> {
-  return z.array(ThreadRowSchema).parse(await select(`SELECT * FROM threads WHERE item_id = $1`, [itemId]))[0] ?? null;
+  return ThreadRowSchema.nullable().parse(await store({ op: "thread", itemId }));
 }
 
 /** A thread's story and comments, and every text they had (LIB-35). */
 export async function readThread(itemId: string): Promise<{ thread: StoredThread | null; comments: StoredComment[]; texts: SeenText[] }> {
   const [thread, comments, texts] = await Promise.all([
     getThread(itemId),
-    select(`SELECT * FROM thread_comments WHERE item_id = $1`, [itemId]).then((r) => z.array(CommentRowSchema).parse(r)),
-    select(`SELECT comment_id, text, seen_at FROM thread_comment_versions WHERE item_id = $1`, [itemId]).then((r) => z.array(TextRowSchema).parse(r)),
+    store({ op: "comments", itemId }).then((r) => z.array(CommentRowSchema).parse(r)),
+    store({ op: "texts", itemId }).then((r) => z.array(TextRowSchema).parse(r)),
   ]);
   return { thread, comments, texts };
 }
 
 /** The library item that keeps the thread of `storyId` on `site`, if there is one. */
 async function findThread(site: string, storyId: string): Promise<string | null> {
-  const [row] = await select(`SELECT t.item_id AS id FROM threads t JOIN library_items i ON i.id = t.item_id WHERE t.site = $1 AND t.story_id = $2 LIMIT 1`, [
-    site,
-    storyId,
-  ]);
-  const id = row?.["id"];
-  return typeof id === "string" ? id : null;
+  return parseOptionalId(await store({ op: "find_thread", site, storyId }));
 }
 
 async function sha16(text: string): Promise<string> {
@@ -112,51 +107,15 @@ async function sha16(text: string): Promise<string> {
   return [...d.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Writes rows in batches: one INSERT … ON CONFLICT a batch, so a thread of thousands is a few dozen statements. */
-async function upsert(table: string, key: string, columns: readonly string[], rows: readonly unknown[][], update: boolean): Promise<void> {
-  for (let i = 0; i < rows.length; i += BATCH) {
-    const batch = rows.slice(i, i + BATCH);
-    const params: unknown[] = [];
-    const values = batch
-      .map((r) => {
-        const marks = r.map((v) => {
-          params.push(v);
-          return `$${params.length}`;
-        });
-        return `(${marks.join(", ")})`;
-      })
-      .join(", ");
-    const onConflict = update
-      ? `ON CONFLICT (${key}) DO UPDATE SET ${columns
-          .filter((c) => c !== key)
-          .map((c) => `${c} = excluded.${c}`)
-          .join(", ")}`
-      : `ON CONFLICT (${key}) DO NOTHING`;
-    await execute(`INSERT INTO ${table} (${columns.join(", ")}) VALUES ${values} ${onConflict}`, params);
-  }
-}
-
-const COMMENT_COLUMNS = ["id", "item_id", "source_id", "parent_id", "rank", "author", "posted_at", "text", "gone", "gone_at", "first_seen_at", "updated_at"];
-
 /** Writes what a fetch changes: the texts first, then the comments, then the thread's own row. */
 async function writePlan(plan: ThreadPlan): Promise<void> {
-  const texts = await Promise.all(plan.texts.map(async (t) => [`${t.commentId}.${await sha16(t.text)}`, t.commentId, plan.thread.itemId, t.text, t.seenAt]));
-  await upsert("thread_comment_versions", "id", ["id", "comment_id", "item_id", "text", "seen_at"], texts, false);
-  await upsert(
-    "thread_comments",
-    "id",
-    COMMENT_COLUMNS,
-    plan.comments.map((c) => [c.id, c.itemId, c.sourceId, c.parentId, c.rank, c.author, c.postedAt, c.text, c.gone, c.goneAt, c.firstSeenAt, c.updatedAt]),
-    true,
+  const rows = await Promise.all(
+    plan.texts.map(async (t) => ({ id: `${t.commentId}.${await sha16(t.text)}`, commentId: t.commentId, itemId: plan.thread.itemId, text: t.text, seenAt: t.seenAt })),
   );
-  const t = plan.thread;
-  await upsert(
-    "threads",
-    "item_id",
-    ["item_id", "site", "story_id", "url", "site_title", "score", "comment_count", "checked_at"],
-    [[t.itemId, t.site, t.storyId, t.url, t.siteTitle, t.score, t.commentCount, t.checkedAt]],
-    true,
-  );
+  for (let i = 0; i < rows.length; i += BATCH) await store({ op: "add_texts", rows: rows.slice(i, i + BATCH) });
+  const comments: readonly CommentWrite[] = plan.comments;
+  for (let i = 0; i < comments.length; i += BATCH) await store({ op: "put_comments", rows: comments.slice(i, i + BATCH) });
+  await store({ op: "put_thread", thread: plan.thread });
 }
 
 /** The site's thread, fetched whole by Rust. */
@@ -173,7 +132,7 @@ async function fold(itemId: string, fetched: Awaited<ReturnType<typeof fetchHn>>
   await writePlan(plan);
   // The site's title changed, and the author hadn't given it one of their own: it follows.
   if (kept.thread && plan.thread.siteTitle && plan.thread.siteTitle !== kept.thread.siteTitle)
-    await execute(`UPDATE library_items SET title = $2, updated_at = $3 WHERE id = $1 AND title = $4`, [itemId, plan.thread.siteTitle, nowIso(), kept.thread.siteTitle]);
+    await store({ op: "retitle", id: itemId, title: plan.thread.siteTitle, was: kept.thread.siteTitle, at: nowIso() });
   notifyTablesChanged([...THREAD_TABLES, ...LIBRARY_TABLES]);
   return plan;
 }
@@ -206,11 +165,23 @@ export async function importHnThread(input: string, onStep: (step: string) => vo
     await fold(itemId, fetched);
     const at = nowIso();
     const year = story?.time !== undefined ? new Date(story.time * 1000).getUTCFullYear() : null;
-    await execute(
-      `INSERT INTO library_items (id, kind, title, authors, year, filename, file_size, pages, toc, added_at, updated_at)
-       VALUES ($1, 'thread', $2, '', $3, $4, 0, NULL, '[]', $5, $5)`,
-      [itemId, title, year, `https://news.ycombinator.com/item?id=${fetched.story}`, at],
-    );
+    await store({
+      op: "add_item",
+      item: {
+        id: itemId,
+        kind: "thread",
+        title,
+        authors: "",
+        year,
+        filename: `https://news.ycombinator.com/item?id=${fetched.story}`,
+        fileSize: 0,
+        pages: null,
+        toc: "[]",
+        arxivId: null,
+        addedAt: at,
+        updatedAt: at,
+      },
+    });
     notifyTablesChanged(LIBRARY_TABLES);
     return { itemId, comment };
   });

@@ -1,17 +1,203 @@
 // Spec: keel.ENG-1
-// The database is SQLite in Rust, through diesel (src-tauri/src/db.rs): these
-// helpers send SQL and its parameters over IPC and get rows back. Parameters
-// are `?` (or `$1`, `$2`…, bound by their number).
+// The database is SQLite in Rust, through diesel (src-tauri/src/store/): the
+// frontend asks for what it needs as typed requests, one `StoreRequest` each,
+// and gets its rows back keyed by column. What a request changed in the
+// synced tables comes back with it, and the screens showing them refresh.
 
 import { invoke } from "@tauri-apps/api/core";
 import { DEVICE_SETTING_KEYS } from "./settings";
-import { notifyTablesChanged, writtenTable } from "./live";
-import { parseCommandCount, parseSettingValue, parseSqlRows } from "./schemas";
+import { notifyTablesChanged } from "./live";
+import { parseSettingValue, parseStoreAnswer } from "./schemas";
+
+/** A block as it's written: everything but its timestamps. */
+export interface BlockWrite {
+  id: string;
+  type: string;
+  parentId: string | null;
+  position: string;
+  props: string;
+  content: string;
+}
+
+/** One saved state of a block. */
+export interface RevisionWrite {
+  id: string;
+  blockId: string;
+  pageId: string | null;
+  type: string;
+  parentId: string | null;
+  position: string;
+  props: string;
+  content: string;
+  deleted: number;
+  createdAt: string;
+}
+
+/** A library item as it's added. */
+export interface ItemWrite {
+  id: string;
+  kind: string;
+  title: string;
+  authors: string;
+  year: number | null;
+  filename: string;
+  fileSize: number;
+  pages: number | null;
+  toc: string | null;
+  arxivId: string | null;
+  addedAt: string;
+  updatedAt: string;
+}
+
+/** A thread's story or comment as it's kept. */
+export interface CommentWrite {
+  id: string;
+  itemId: string;
+  sourceId: string;
+  parentId: string | null;
+  rank: number;
+  author: string | null;
+  postedAt: string | null;
+  text: string | null;
+  gone: string | null;
+  goneAt: string | null;
+  firstSeenAt: string;
+  updatedAt: string;
+}
+
+/** A thread as it's kept. */
+export interface ThreadWrite {
+  itemId: string;
+  site: string;
+  storyId: string;
+  url: string | null;
+  siteTitle: string;
+  score: number | null;
+  commentCount: number | null;
+  checkedAt: string;
+}
+
+/** What the frontend can ask of the database: `Request` in src-tauri/src/store/mod.rs. */
+export type StoreRequest =
+  // Settings
+  | { op: "setting"; key: string; device: boolean }
+  | { op: "set_setting"; key: string; value: string; device: boolean }
+  | { op: "delete_setting"; key: string; device: boolean }
+  // The usage ledger
+  | {
+      op: "add_usage";
+      usage: { id: string; feature: string; model: string; promptTokens: number; completionTokens: number; cost: number; createdAt: string };
+    }
+  | { op: "usage_by_day" }
+  // Diagnostics
+  | {
+      op: "add_diagnostics";
+      entries: { at: number; level: string; source: string; message: string; details: string | null; screen: string | null }[];
+    }
+  | { op: "trim_diagnostics"; before: number; most: number }
+  | { op: "diagnostics"; failuresOnly: boolean; limit: number }
+  | { op: "failures_since"; since: number }
+  | { op: "empty_diagnostics" }
+  // Chats and memory
+  | { op: "chats" }
+  | { op: "chat"; id: string }
+  | { op: "add_chat"; id: string; title: string; at: string }
+  | { op: "save_chat"; id: string; title: string; messages: string; at: string }
+  | { op: "delete_chat"; id: string }
+  | { op: "chat_version"; id: string }
+  | { op: "memory" }
+  | { op: "add_memory"; id: string; kind: string; text: string; at: string }
+  | { op: "update_memory"; id: string; kind: string; text: string; at: string }
+  | { op: "delete_memory"; id: string }
+  // Lean
+  | { op: "lean_check"; blockId: string }
+  | { op: "lean_blocks" }
+  // The book
+  | { op: "skeleton" }
+  | { op: "block"; id: string }
+  | { op: "page_rows"; pageId: string }
+  | { op: "nested_blocks"; id: string }
+  | { op: "page_titles" }
+  | { op: "page_of_block"; blockId: string }
+  | { op: "linking_blocks"; like: string }
+  | { op: "pages_matching"; like: string; limit: number }
+  | { op: "blocks_matching"; like: string; limit: number }
+  | { op: "add_revision"; revision: RevisionWrite }
+  | { op: "upsert_block"; block: BlockWrite; at: string }
+  | { op: "mark_deleted"; id: string; at: string }
+  | { op: "children"; parentId: string | null }
+  | { op: "set_props"; id: string; props: string; at: string }
+  | { op: "move_block"; id: string; parentId: string | null; position: string; at: string }
+  | { op: "page_revisions"; pageId: string }
+  // Library items
+  | { op: "items" }
+  | { op: "search_items"; like: string; limit: number }
+  | { op: "item"; id: string }
+  | { op: "has_file"; itemId: string }
+  | { op: "save_html"; itemId: string; html: string; sourceUrl: string | null; at: string }
+  | { op: "has_html"; itemId: string }
+  | { op: "html"; itemId: string }
+  | { op: "item_by_arxiv"; arxivId: string }
+  | { op: "item_by_source"; address: string }
+  | { op: "add_item"; item: ItemWrite }
+  | { op: "update_item"; id: string; details: { kind: string; title: string; authors: string; year: number | null }; at: string }
+  | { op: "set_toc"; id: string; toc: string }
+  | { op: "retitle"; id: string; title: string; was: string; at: string }
+  | { op: "remove_item"; id: string }
+  | { op: "item_lines"; ids: string[] }
+  | { op: "set_authors_line"; id: string; line: string }
+  // People and institutions
+  | { op: "people" }
+  | { op: "institutions" }
+  | { op: "add_person"; id: string; name: string; at: string }
+  | { op: "add_institution"; id: string; name: string; at: string }
+  | { op: "rename_person"; id: string; name: string; at: string }
+  | { op: "rename_institution"; id: string; name: string; at: string }
+  | { op: "merge_person"; id: string; into: string; at: string }
+  | { op: "merge_institution"; id: string; into: string; at: string }
+  | { op: "authorships_of"; itemIds: string[] }
+  | { op: "affiliations_of"; authorshipIds: string[] }
+  | { op: "remove_authorships"; itemId: string }
+  | { op: "add_authorship"; id: string; itemId: string; personId: string; position: number; at: string }
+  | { op: "last_position"; itemId: string }
+  | { op: "remove_authorship"; id: string }
+  | { op: "add_affiliation"; id: string; authorshipId: string; institutionId: string }
+  | { op: "remove_affiliation"; id: string }
+  | { op: "items_of_people"; personIds: string[] }
+  | { op: "items_of_institutions"; institutionIds: string[] }
+  | { op: "people_counts" }
+  | { op: "institution_counts" }
+  // Recordings
+  | { op: "recordings" }
+  | { op: "recording"; id: string }
+  | {
+      op: "add_recording";
+      recording: { id: string; kind: string; title: string; items: string; minutes: number | null; voice: string; speechModel: string; device: string; at: string };
+    }
+  | { op: "revoice"; id: string; voice: string; speechModel: string; at: string }
+  | { op: "recording_failed"; id: string; error: string; at: string }
+  | { op: "recording_writing"; id: string; at: string }
+  | { op: "set_provenance"; id: string; provenance: string }
+  | { op: "set_recording_title"; id: string; title: string }
+  | { op: "set_script"; id: string; script: string; at: string }
+  | { op: "remove_recording"; id: string }
+  | { op: "has_recording_file"; id: string }
+  | { op: "pieces"; id: string }
+  | { op: "listening"; id: string }
+  | { op: "save_listening"; id: string; position: number; piece: string | null; at: string }
+  // Threads
+  | { op: "thread"; itemId: string }
+  | { op: "comments"; itemId: string }
+  | { op: "texts"; itemId: string }
+  | { op: "find_thread"; site: string; storyId: string }
+  | { op: "add_texts"; rows: { id: string; commentId: string; itemId: string; text: string; seenAt: string }[] }
+  | { op: "put_comments"; rows: CommentWrite[] }
+  | { op: "put_thread"; thread: ThreadWrite };
 
 /** Hooks run once the database is open, before anything else touches it. */
 const openHooks: (() => Promise<void>)[] = [];
 
-/** Runs `hook` when the database first opens (before any query). Call at module load. */
+/** Runs `hook` when the database first opens (before any request). Call at module load. */
 export function onDatabaseOpen(hook: () => Promise<void>): void {
   openHooks.push(hook);
 }
@@ -36,44 +222,17 @@ export function getDb(): Promise<void> {
   return opened();
 }
 
-/** Runs a statement. A write tells the screens about its table. */
-export async function execute(query: string, params: unknown[] = []): Promise<void> {
-  await opened();
-  parseCommandCount(await invoke("db_execute", { query, values: params }));
-  await noteWrite(query);
-}
-
-/** Runs a query; rows still to be parsed, keyed by column in the order selected. */
-export async function select(query: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
-  await opened();
-  return parseSqlRows(await invoke("db_select", { query, values: params }));
-}
-
-/** Sync's change counter as last seen here (see `noteWrite`). */
-let lastSeq: number | null = null;
-
 /**
- * Tells the screens (lib/live.ts) that a write changed `query`'s table, when
- * it really changed something. The sync triggers bump `sync_state.seq` only
- * for a real change to a synced table, so a write that changed nothing wakes
- * nobody. Before sync exists (no `sync_state`), every write counts.
+ * Asks the database for one thing; its answer, still to be parsed. The
+ * synced tables it changed are announced to the screens (lib/live.ts): the
+ * sync triggers count only real changes, so a write that changed nothing
+ * wakes nobody.
  */
-async function noteWrite(query: string): Promise<void> {
-  const table = writtenTable(query);
-  if (!table) return;
-  try {
-    const rows = await select("SELECT seq FROM sync_state WHERE id = 1");
-    const raw = rows[0]?.["seq"];
-    const seq = typeof raw === "number" ? raw : null;
-    if (seq === null) {
-      notifyTablesChanged([table]);
-    } else if (lastSeq === null || seq > lastSeq) {
-      lastSeq = seq;
-      notifyTablesChanged([table]);
-    }
-  } catch {
-    notifyTablesChanged([table]);
-  }
+export async function store(request: StoreRequest): Promise<unknown> {
+  await opened();
+  const answer = parseStoreAnswer(await invoke("store", { request }));
+  if (answer.changed.length > 0) notifyTablesChanged(answer.changed);
+  return answer.value;
 }
 
 /** Now, as the app writes timestamps: UTC ISO 8601, to the millisecond. */
@@ -81,27 +240,23 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+/** A LIKE pattern for text containing `query` (with `\` escaping LIKE's own characters). */
+export function containing(query: string): string {
+  return `%${query.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 
-/** The table a key lives in: this device's own, or the book's (synced). */
-function settingsTable(key: string): "device_settings" | "settings" {
-  return DEVICE_SETTING_KEYS.has(key) ? "device_settings" : "settings";
-}
-
 export async function getSetting(key: string): Promise<string | null> {
-  const rows = await select(`SELECT value FROM ${settingsTable(key)} WHERE key = ?`, [key]);
-  return parseSettingValue(rows[0]?.["value"]);
+  return parseSettingValue(await store({ op: "setting", key, device: DEVICE_SETTING_KEYS.has(key) }));
 }
 
 export async function setSetting(key: string, value: string): Promise<void> {
-  await execute(
-    `INSERT INTO ${settingsTable(key)} (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-    [key, value],
-  );
+  await store({ op: "set_setting", key, value, device: DEVICE_SETTING_KEYS.has(key) });
 }
 
 export async function deleteSetting(key: string): Promise<void> {
-  await execute(`DELETE FROM ${settingsTable(key)} WHERE key = ?`, [key]);
+  await store({ op: "delete_setting", key, device: DEVICE_SETTING_KEYS.has(key) });
 }

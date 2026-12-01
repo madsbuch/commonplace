@@ -11,6 +11,15 @@ edition = "2021"
 name = "my_book_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# The store as a program of its own, for the browser checks (tests/browser/fake-tauri.ts).
+store-server = []
+
+[[bin]]
+name = "store-server"
+path = "src/bin/store-server.rs"
+required-features = ["store-server"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -23,7 +32,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tauri-plugin-http = "~2.8"
 # Spec: keel.ENG-1 — SQLite in Rust, through diesel (src/db.rs).
-diesel = { version = "~2.3", default-features = false, features = ["sqlite", "r2d2"] }
+diesel = { version = "~2.3", default-features = false, features = ["sqlite", "r2d2", "32-column-tables", "returning_clauses_for_sqlite_3_35"] }
 # SQLite itself, built in, the same on every platform.
 libsqlite3-sys = { version = "0.30", features = ["bundled"] }
 # Sync (src/sync/), as in Tally.

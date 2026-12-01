@@ -11,8 +11,9 @@
 // ---------------------------------------------------------------------------
 
 import { useCallback, useState } from "react";
-import { execute, select } from "./db";
+import { store } from "./db";
 import { notifyTablesChanged } from "./live";
+import { parseCommandCount, parseSqlRows } from "./schemas";
 
 export type Level = "error" | "warning" | "info";
 
@@ -108,11 +109,10 @@ export async function flush(): Promise<void> {
   if (batch.length === 0) return;
   writing = true;
   try {
-    const values = batch.map((_, i) => `($${i * 6 + 1}, $${i * 6 + 2}, $${i * 6 + 3}, $${i * 6 + 4}, $${i * 6 + 5}, $${i * 6 + 6})`).join(", ");
-    await execute(
-      `INSERT INTO diagnostics (at, level, source, message, details, screen) VALUES ${values}`,
-      batch.flatMap((e) => [e.at, e.level, e.source, e.message, e.details, e.screen]),
-    );
+    await store({
+      op: "add_diagnostics",
+      entries: batch.map((e) => ({ at: e.at, level: e.level, source: e.source, message: e.message, details: e.details, screen: e.screen })),
+    });
     notifyTablesChanged(["diagnostics"]);
   } catch (e) {
     quiet.warn("Diagnostics couldn't be written", e);
@@ -125,7 +125,7 @@ export async function flush(): Promise<void> {
 // Spec: DIAG-1
 /** Lets go of what's older than `diagnostics.kept`, and past `diagnostics.most`. */
 export async function trim(now = Date.now()): Promise<void> {
-  await execute(`DELETE FROM diagnostics WHERE at < $1 OR id <= (SELECT max(id) FROM diagnostics) - $2`, [now - KEPT_MS, MOST]);
+  await store({ op: "trim_diagnostics", before: now - KEPT_MS, most: MOST });
 }
 
 const LEVELS: readonly Level[] = ["error", "warning", "info"];
@@ -140,23 +140,18 @@ function entryOf(r: Record<string, unknown>): DiagnosticEntry | null {
 
 /** The log, newest first; only failures (errors and warnings) when asked. */
 export async function loadDiagnostics(opts: { failuresOnly?: boolean; limit?: number } = {}): Promise<DiagnosticEntry[]> {
-  const where = opts.failuresOnly ? `WHERE level IN ('error', 'warning')` : "";
-  const rows = await select(`SELECT id, at, level, source, message, details, screen FROM diagnostics ${where} ORDER BY at DESC, id DESC LIMIT $1`, [
-    opts.limit ?? MOST,
-  ]);
+  const rows = parseSqlRows(await store({ op: "diagnostics", failuresOnly: opts.failuresOnly ?? false, limit: opts.limit ?? MOST }));
   return rows.flatMap((r) => entryOf(r) ?? []);
 }
 
 /** How many things failed since `since`. */
 export async function failuresSince(since: number): Promise<number> {
-  const [row] = await select(`SELECT count(*) AS n FROM diagnostics WHERE level = 'error' AND at >= $1`, [since]);
-  const n = row?.["n"];
-  return typeof n === "number" ? n : 0;
+  return parseCommandCount(await store({ op: "failures_since", since }));
 }
 
 // Spec: DIAG-6
 export async function emptyDiagnostics(): Promise<void> {
-  await execute(`DELETE FROM diagnostics`);
+  await store({ op: "empty_diagnostics" });
   notifyTablesChanged(["diagnostics"]);
 }
 

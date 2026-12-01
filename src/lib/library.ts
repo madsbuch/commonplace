@@ -4,15 +4,15 @@
 // `library_files` and the HTML in `library_html`, kept apart so listing the
 // library never reads megabytes. Both sync like the rest of the
 // database (LIB-7). The bytes go through Rust commands (src-tauri/src/
-// library.rs) as base64: the SQL plugin can only pass JSON values, and raw
-// IPC bodies don't reach Rust on Android.
+// library.rs) as base64: IPC passes JSON values, and raw IPC bodies don't
+// reach Rust on Android.
 // ---------------------------------------------------------------------------
 
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
-import { execute, nowIso, select } from "./db";
+import { containing, nowIso, store } from "./db";
 import { newId } from "./ids";
-import { parseToc, type TocEntry } from "./schemas";
+import { parseCommandFlag, parseOptionalId, parseToc, type TocEntry } from "./schemas";
 import { notifyTablesChanged } from "./live";
 import { removeItemAuthors } from "./people";
 
@@ -68,37 +68,25 @@ const ItemSchema = z
   }));
 export type LibraryItem = z.output<typeof ItemSchema>;
 
-const COLUMNS = "id, kind, title, authors, year, filename, file_size, pages, toc, arxiv_id, added_at, updated_at";
-
 // Spec: LIB-1
 /** Every item, newest first. */
 export async function listItems(): Promise<LibraryItem[]> {
-  return z.array(ItemSchema).parse(await select(`SELECT ${COLUMNS} FROM library_items ORDER BY added_at DESC`));
+  return z.array(ItemSchema).parse(await store({ op: "items" }));
 }
 
 // Spec: LNK-4
 /** Items whose title or authors contain `query`, most recently added first: what a link can point at. */
 export async function searchItems(query: string, limit: number): Promise<LibraryItem[]> {
-  const like = `%${query.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
-  return z
-    .array(ItemSchema)
-    .parse(
-      await select(
-        `SELECT ${COLUMNS} FROM library_items
-         WHERE title LIKE $1 ESCAPE '\\' OR authors LIKE $1 ESCAPE '\\'
-         ORDER BY added_at DESC LIMIT ${Math.max(1, Math.floor(limit))}`,
-        [like],
-      ),
-    );
+  return z.array(ItemSchema).parse(await store({ op: "search_items", like: containing(query), limit: Math.max(1, Math.floor(limit)) }));
 }
 
 export async function getItem(id: string): Promise<LibraryItem | null> {
-  return z.array(ItemSchema).parse(await select(`SELECT ${COLUMNS} FROM library_items WHERE id = $1`, [id]))[0] ?? null;
+  return ItemSchema.nullable().parse(await store({ op: "item", id }));
 }
 
 /** Whether this device has the item's PDF (it may still be on its way from another device). */
 export async function hasFile(id: string): Promise<boolean> {
-  return (await select(`SELECT 1 AS one FROM library_files WHERE item_id = $1`, [id])).length > 0;
+  return parseCommandFlag(await store({ op: "has_file", itemId: id }));
 }
 
 function isPdf(file: File): boolean {
@@ -137,42 +125,29 @@ export interface Extra {
 
 // Spec: LIB-24
 export async function saveHtml(itemId: string, html: string, sourceUrl: string | null): Promise<void> {
-  await execute(
-    `INSERT INTO library_html (item_id, html, source_url, fetched_at) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (item_id) DO UPDATE SET html = excluded.html, source_url = excluded.source_url, fetched_at = excluded.fetched_at`,
-    [itemId, html, sourceUrl, nowIso()],
-  );
+  await store({ op: "save_html", itemId, html, sourceUrl, at: nowIso() });
 }
 
 /** Whether this device has the item's HTML version. */
 export async function hasHtml(id: string): Promise<boolean> {
-  return (await select(`SELECT 1 AS one FROM library_html WHERE item_id = $1`, [id])).length > 0;
+  return parseCommandFlag(await store({ op: "has_html", itemId: id }));
 }
 
 /** An item's HTML version, as stored (made safe again where it's shown). */
 export async function readHtml(id: string): Promise<string | null> {
-  const [row] = await select(`SELECT html FROM library_html WHERE item_id = $1`, [id]);
-  const html = row?.["html"];
-  return typeof html === "string" ? html : null;
+  return z.string().nullable().parse(await store({ op: "html", itemId: id }));
 }
 
 // Spec: LIB-23
 /** The item that came from arXiv as `arxivId`, if the library has it. */
 export async function findByArxiv(arxivId: string): Promise<string | null> {
-  const [row] = await select(`SELECT id FROM library_items WHERE arxiv_id = $1`, [arxivId]);
-  const id = row?.["id"];
-  return typeof id === "string" ? id : null;
+  return parseOptionalId(await store({ op: "item_by_arxiv", arxivId }));
 }
 
 // Spec: LIB-28
 /** The item whose HTML version came from `address`, if the library has it. */
 export async function findBySource(address: string): Promise<string | null> {
-  const [row] = await select(
-    `SELECT i.id AS id FROM library_html h JOIN library_items i ON i.id = h.item_id WHERE h.source_url = $1 LIMIT 1`,
-    [address],
-  );
-  const id = row?.["id"];
-  return typeof id === "string" ? id : null;
+  return parseOptionalId(await store({ op: "item_by_source", address }));
 }
 
 /** A blog post as read from its page (LIB-28). */
@@ -194,11 +169,23 @@ export async function addPost(post: Post): Promise<string> {
   const at = nowIso();
   // The HTML first: a device that syncs the item before it shows it as on its way.
   await saveHtml(id, post.html, post.address);
-  await execute(
-    `INSERT INTO library_items (id, kind, title, authors, year, filename, file_size, pages, toc, added_at, updated_at)
-     VALUES ($1, 'post', $2, $3, $4, $5, $6, NULL, $7, $8, $8)`,
-    [id, post.title, post.authors.join(", "), post.year, post.address, new TextEncoder().encode(post.html).length, JSON.stringify(post.toc), at],
-  );
+  await store({
+    op: "add_item",
+    item: {
+      id,
+      kind: "post",
+      title: post.title,
+      authors: post.authors.join(", "),
+      year: post.year,
+      filename: post.address,
+      fileSize: new TextEncoder().encode(post.html).length,
+      pages: null,
+      toc: JSON.stringify(post.toc),
+      arxivId: null,
+      addedAt: at,
+      updatedAt: at,
+    },
+  });
   notifyTablesChanged(LIBRARY_TABLES);
   return id;
 }
@@ -212,11 +199,23 @@ async function addHtmlFile(file: File): Promise<string> {
   const id = newId("library_items");
   const at = nowIso();
   await saveHtml(id, html, null);
-  await execute(
-    `INSERT INTO library_items (id, kind, title, authors, year, filename, file_size, pages, toc, added_at, updated_at)
-     VALUES ($1, 'paper', $2, '', NULL, $3, $4, NULL, $5, $6, $6)`,
-    [id, title ?? fromFilename(file.name), file.name, file.size, JSON.stringify(sectionsOf(root)), at],
-  );
+  await store({
+    op: "add_item",
+    item: {
+      id,
+      kind: "paper",
+      title: title ?? fromFilename(file.name),
+      authors: "",
+      year: null,
+      filename: file.name,
+      fileSize: file.size,
+      pages: null,
+      toc: JSON.stringify(sectionsOf(root)),
+      arxivId: null,
+      addedAt: at,
+      updatedAt: at,
+    },
+  });
   notifyTablesChanged(LIBRARY_TABLES);
   void import("./libraryDetails").then(({ readDetails }) => readDetails(id, { text: textOf(root) }));
   return id;
@@ -246,23 +245,23 @@ export async function addFile(file: File, extra: Extra = {}): Promise<string> {
   // The files first: a device that syncs the item before them shows them as on their way.
   await invoke("library_save_file", { itemId: id, mediaType: "application/pdf", data: await base64Of(file) });
   if (extra.html) await saveHtml(id, extra.html.html, extra.html.sourceUrl);
-  await execute(
-    `INSERT INTO library_items (id, kind, title, authors, year, filename, file_size, pages, toc, arxiv_id, added_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10, $11, $9, $9)`,
-    [
+  await store({
+    op: "add_item",
+    item: {
       id,
-      known ? "paper" : details.pages >= BOOK_PAGES ? "book" : "paper",
-      known?.title ?? details.title ?? fromFilename(file.name),
-      known ? known.authors.join(", ") : (details.authors ?? ""),
-      known ? known.year : details.year,
-      file.name,
-      file.size,
-      details.pages,
-      at,
-      JSON.stringify(toc),
-      extra.arxivId ?? null,
-    ],
-  );
+      kind: known ? "paper" : details.pages >= BOOK_PAGES ? "book" : "paper",
+      title: known?.title ?? details.title ?? fromFilename(file.name),
+      authors: known ? known.authors.join(", ") : (details.authors ?? ""),
+      year: known ? known.year : details.year,
+      filename: file.name,
+      fileSize: file.size,
+      pages: details.pages,
+      toc: JSON.stringify(toc),
+      arxivId: extra.arxivId ?? null,
+      addedAt: at,
+      updatedAt: at,
+    },
+  });
   notifyTablesChanged(LIBRARY_TABLES);
   // The model reads the rest in the background; the item is there meanwhile.
   const metadataAuthors = known ? known.authors.join(", ") : details.authors;
@@ -277,33 +276,27 @@ export async function updateItem(id: string, patch: { kind?: Kind; title?: strin
   if (!item) return;
   const next = { ...item, ...patch };
   if (next.kind === item.kind && next.title === item.title && next.authors === item.authors && next.year === item.year) return;
-  await execute(`UPDATE library_items SET kind = $2, title = $3, authors = $4, year = $5, updated_at = $6 WHERE id = $1`, [
+  await store({
+    op: "update_item",
     id,
-    next.kind,
-    next.title.trim() || item.title,
-    next.authors.trim(),
-    next.year,
-    nowIso(),
-  ]);
+    details: { kind: next.kind, title: next.title.trim() || item.title, authors: next.authors.trim(), year: next.year },
+    at: nowIso(),
+  });
 }
 
 // Spec: LIB-16
 /** Stores a table of contents taken from the item's PDF (for items added before they were taken). */
 export async function saveToc(id: string, toc: readonly TocEntry[]): Promise<void> {
-  await execute(`UPDATE library_items SET toc = $2 WHERE id = $1 AND toc IS NULL`, [id, JSON.stringify(toc)]);
+  await store({ op: "set_toc", id, toc: JSON.stringify(toc) });
 }
 
 // Spec: LIB-8
 /** Removes an item and its PDF (or a thread's comments) from the library, on every device. */
 export async function removeItem(id: string): Promise<void> {
   await removeItemAuthors(id);
-  await execute(`DELETE FROM library_files WHERE item_id = $1`, [id]);
-  await execute(`DELETE FROM library_html WHERE item_id = $1`, [id]);
   // Spec: LIB-31
-  await execute(`DELETE FROM thread_comment_versions WHERE item_id = $1`, [id]);
-  await execute(`DELETE FROM thread_comments WHERE item_id = $1`, [id]);
-  await execute(`DELETE FROM threads WHERE item_id = $1`, [id]);
-  await execute(`DELETE FROM library_items WHERE id = $1`, [id]);
+  // A thread's comments go with it.
+  await store({ op: "remove_item", id });
 }
 
 /** A file's bytes as base64, encoded by the browser rather than in a JS loop. */

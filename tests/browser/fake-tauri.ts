@@ -1,12 +1,16 @@
 // Stands in for the Tauri side when the app runs in a plain browser (the
-// browser checks in tests/browser/): a small HTTP server that answers the
-// SQL plugin's commands from a real SQLite database with the app's
-// migrations applied. Other commands answer null.
+// browser checks in tests/browser/): a small HTTP server. The database's
+// requests (`store`) go to the app's own store, built as a program of its own
+// (`store-server`, src-tauri/src/bin/) and run on the database at db-path,
+// which it migrates; what Rust does besides is stood in for here, on the same
+// database. Other commands answer null.
 //
 //   bun tests/browser/fake-tauri.ts [db-path]    # listens on FAKE_TAURI_PORT (1430)
 
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { parseJson, ScriptSchema } from "../../src/lib/schemas";
 import { hashInput, importsOf, isModuleName } from "../../src/lib/leanModel";
@@ -14,17 +18,57 @@ import { hashInput, importsOf, isModuleName } from "../../src/lib/leanModel";
 const PORT = Number(process.env["FAKE_TAURI_PORT"] ?? 1430);
 const root = new URL("../../", import.meta.url);
 
+// Spec: keel.ENG-1
+/**
+ * The app's store on the database at `path`: built (if it isn't yet), started,
+ * and ready once it has migrated the database. Returns a function that sends
+ * it one request and resolves to its answer.
+ */
+export async function startStore(path: string): Promise<(request: unknown) => Promise<unknown>> {
+  const manifest = new URL("src-tauri/Cargo.toml", root).pathname;
+  const built = Bun.spawnSync(["cargo", "build", "--quiet", "--manifest-path", manifest, "--features", "store-server", "--bin", "store-server"], {
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (built.exitCode !== 0) throw new Error("store-server didn't build");
+  const target = process.env["CARGO_TARGET_DIR"] ?? new URL("src-tauri/target", root).pathname;
+  const server = Bun.spawn([join(target, "debug", "store-server"), path], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+  const ReplySchema = z.object({ id: z.number(), ok: z.unknown().optional(), err: z.string().optional() });
+  const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  let next = 1;
+  void (async () => {
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of server.stdout) {
+      buffer += decoder.decode(chunk, { stream: true });
+      let end = buffer.indexOf("\n");
+      while (end >= 0) {
+        const reply = ReplySchema.parse(parseJson(buffer.slice(0, end)));
+        buffer = buffer.slice(end + 1);
+        const w = waiting.get(reply.id);
+        waiting.delete(reply.id);
+        if (reply.err !== undefined) w?.reject(new Error(reply.err));
+        else w?.resolve(reply.ok);
+        end = buffer.indexOf("\n");
+      }
+    }
+  })();
+  const call = (request: unknown) =>
+    new Promise<unknown>((resolve, reject) => {
+      const id = next++;
+      waiting.set(id, { resolve, reject });
+      void server.stdin.write(JSON.stringify({ id, request }) + "\n");
+      void server.stdin.flush();
+    });
+  // The first answer means the database is open and migrated.
+  await call({ op: "chats" });
+  return call;
+}
+
+/** The book's database, as the fake's own stand-ins for Rust write to it beside the store. */
 export function openBookDb(path: string): Database {
-  const db = new Database(path, { create: true });
-  const rust = readFileSync(new URL("src-tauri/src/lib.rs", root), "utf8");
-  db.exec("CREATE TABLE IF NOT EXISTS _fake_migrations (name TEXT PRIMARY KEY)");
-  for (const m of rust.matchAll(/include_str!\("\.\.\/migrations\/([^"]+)"\)/g)) {
-    const name = m[1] ?? "";
-    if (db.query("SELECT 1 FROM _fake_migrations WHERE name = ?").get(name)) continue;
-    const sql = readFileSync(new URL(`src-tauri/migrations/${name}`, root), "utf8");
-    db.exec(sql.replaceAll("--> statement-breakpoint", ""));
-    db.query("INSERT INTO _fake_migrations (name) VALUES (?)").run(name);
-  }
+  const db = new Database(path);
+  db.exec("PRAGMA busy_timeout = 5000");
   return db;
 }
 
@@ -76,19 +120,6 @@ function fakeLeanCheck(db: Database, blockId: string, name: string, source: stri
     "INSERT OR REPLACE INTO lean_checks (block_id, source_hash, deps, status, messages, lean_version, device, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(blockId, verdict.sourceHash, JSON.stringify(deps), status, JSON.stringify(messages), verdict.leanVersion, verdict.device, verdict.checkedAt);
   return verdict;
-}
-
-/** The frontend's `$1` placeholders, as SQLite's numbered `?1` (src-tauri/src/db.rs does the same). */
-const positional = (q: string) => q.replace(/\$(\d+)/g, "?$1");
-
-type Bindable = string | number | bigint | boolean | null;
-function bindable(values: unknown): Bindable[] {
-  if (!Array.isArray(values)) return [];
-  return values.map((v): Bindable => {
-    if (v === null || v === undefined) return null;
-    if (typeof v === "string" || typeof v === "number" || typeof v === "bigint" || typeof v === "boolean") return v;
-    return JSON.stringify(v);
-  });
 }
 
 /**
@@ -334,7 +365,9 @@ if (import.meta.main) {
     lastError: null,
     lastRoundAt: null,
   });
-  const db = openBookDb(process.argv[2] ?? ":memory:");
+  const path = process.argv[2] ?? join(tmpdir(), `commonplace-fake-${process.pid}.db`);
+  const store = await startStore(path);
+  const db = openBookDb(path);
   const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "content-type, x-item-id, x-media-type" };
   Bun.serve({
     port: PORT,
@@ -724,13 +757,9 @@ if (import.meta.main) {
         if (cmd === "plugin:app|version") return Response.json({ ok: "0.1.0" }, { headers: cors });
         if (cmd === "plugin:app|identifier") return Response.json({ ok: "com.madsbuch.commonplace.dev" }, { headers: cors });
         if (cmd === "plugin:app|tauri_version") return Response.json({ ok: "2.99.0" }, { headers: cors });
-        // The database, as src-tauri/src/db.rs serves it.
+        // The database: the app's own store answers.
         if (cmd === "db_open") out = null;
-        else if (cmd === "db_execute") {
-          out = db.query(positional(String(args["query"]))).run(...bindable(args["values"])).changes;
-        } else if (cmd === "db_select") {
-          out = db.query(positional(String(args["query"]))).all(...bindable(args["values"]));
-        }
+        else if (cmd === "store") out = await store(args["request"]);
         return Response.json({ ok: out }, { headers: cors });
       } catch (e) {
         return Response.json({ err: String(e) }, { headers: cors });

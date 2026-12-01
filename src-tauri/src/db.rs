@@ -1,11 +1,11 @@
 //! The database: one SQLite file per device, opened and queried in Rust
 //! through diesel.
 //!
-//! Everything that reads or writes it goes through here: the frontend's
-//! queries (`db_select`, `db_execute` in lib.rs), sync, recordings, Lean. The
-//! queries are SQL, run with diesel's `sql_query`; rows come back as column →
-//! [`Value`] pairs, as SQLite stores them, because sync works over tables it
-//! reads from the schema at run time.
+//! Queries go through diesel's query builder over the schema in
+//! `crate::schema` (the frontend's through `crate::store`). What the builder
+//! can't say is SQL with diesel's `sql_query`, here: sync works over tables
+//! it reads from the schema at run time, so their rows come back as column →
+//! [`Value`] pairs, as SQLite stores them ([`rows`], [`execute`] and the rest).
 //!
 //! The migrations in `migrations/` run when the database opens, each in a
 //! transaction, recorded in `schema_migrations`. A database whose migrations
@@ -26,6 +26,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub type Result<T> = std::result::Result<T, String>;
+
+/// Diesel's result as this crate's: its error as text.
+pub trait TextError<T> {
+    fn text(self) -> Result<T>;
+}
+
+impl<T> TextError<T> for diesel::QueryResult<T> {
+    fn text(self) -> Result<T> {
+        self.map_err(|e| e.to_string())
+    }
+}
 
 /// A connection to the database.
 pub type Conn = SqliteConnection;
@@ -363,8 +374,49 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
+/// Tables the migrations don't make: SQLite's catalogue, and the record of
+/// which migrations ran (this app's, and the SQL plugin's from before).
+pub mod catalog {
+    diesel::table! {
+        sqlite_master (name) {
+            #[sql_name = "type"]
+            type_ -> Text,
+            name -> Text,
+            tbl_name -> Text,
+        }
+    }
+
+    diesel::table! {
+        schema_migrations (version) {
+            version -> BigInt,
+            description -> Text,
+            installed_on -> Text,
+        }
+    }
+
+    diesel::table! {
+        #[sql_name = "_sqlx_migrations"]
+        sqlx_migrations (version) {
+            version -> BigInt,
+            description -> Text,
+            installed_on -> Text,
+            success -> Bool,
+        }
+    }
+
+    /// Whether the database has a table of this name.
+    pub fn has_table(c: &mut super::Conn, name: &str) -> diesel::QueryResult<bool> {
+        use diesel::prelude::*;
+        diesel::select(diesel::dsl::exists(sqlite_master::table.filter(sqlite_master::type_.eq("table")).filter(sqlite_master::name.eq(name))))
+            .get_result(c)
+    }
+}
+
 /// Runs the migrations not yet run, in order, each in a transaction of its own.
 pub fn migrate(c: &mut Conn, migrations: &[Migration]) -> Result<()> {
+    use catalog::{schema_migrations as done, sqlx_migrations as earlier};
+    use diesel::prelude::*;
+    // Making the record's own table is the one thing here the builder can't say.
     batch(
         c,
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -374,25 +426,23 @@ pub fn migrate(c: &mut Conn, migrations: &[Migration]) -> Result<()> {
          )",
     )?;
     // What the SQL plugin used before recorded counts as run.
-    let earlier: bool = scalar(c, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')", &[])?;
-    if earlier {
-        execute(
-            c,
-            "INSERT OR IGNORE INTO schema_migrations (version, description, installed_on)
-             SELECT version, description, installed_on FROM _sqlx_migrations WHERE success",
-            &[],
-        )?;
+    if catalog::has_table(c, "_sqlx_migrations").text()? {
+        diesel::insert_or_ignore_into(done::table)
+            .values(earlier::table.filter(earlier::success.eq(true)).select((earlier::version, earlier::description, earlier::installed_on)))
+            .into_columns((done::version, done::description, done::installed_on))
+            .execute(c)
+            .text()?;
     }
     let mut ordered = migrations.to_vec();
     ordered.sort_by_key(|m| m.version);
     for m in ordered {
-        let done: bool = scalar(c, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = ?)", &[&m.version])?;
-        if done {
+        let ran: bool = diesel::select(diesel::dsl::exists(done::table.find(m.version))).get_result(c).text()?;
+        if ran {
             continue;
         }
         immediate(c, |c| {
             batch(c, m.sql).map_err(|e| format!("migration {} ({}): {e}", m.version, m.description))?;
-            execute(c, "INSERT INTO schema_migrations (version, description) VALUES (?, ?)", &[&m.version, &m.description])?;
+            diesel::insert_into(done::table).values((done::version.eq(m.version), done::description.eq(m.description))).execute(c).text()?;
             Ok(())
         })?;
     }
@@ -401,7 +451,9 @@ pub fn migrate(c: &mut Conn, migrations: &[Migration]) -> Result<()> {
 
 /// The newest migration run on this database: two devices only sync on the same schema.
 pub fn schema_version(c: &mut Conn) -> Result<i64> {
-    scalar(c, "SELECT coalesce(max(version), 0) FROM schema_migrations", &[])
+    use diesel::prelude::*;
+    let newest: Option<i64> = catalog::schema_migrations::table.select(diesel::dsl::max(catalog::schema_migrations::version)).first(c).text()?;
+    Ok(newest.unwrap_or(0))
 }
 
 /// A connection of its own, outside the pool, to `path` (created if missing).
@@ -469,30 +521,30 @@ impl Db {
         self.pool.get().map_err(err)
     }
 
-    // One statement on a connection from the pool: see the functions of the same names.
+    /// Runs diesel's query `f` on a connection from the pool.
+    pub fn with<T>(&self, f: impl FnOnce(&mut Conn) -> diesel::QueryResult<T>) -> Result<T> {
+        f(&mut *self.get()?).text()
+    }
 
+    // SQL on a connection from the pool, for the tests' fixtures: see the functions of the same names.
+
+    #[cfg(test)]
     pub fn execute(&self, sql: &str, params: &[&dyn ToValue]) -> Result<usize> {
         execute(&mut *self.get()?, sql, params)
     }
-    #[allow(dead_code)]
-    pub fn rows(&self, sql: &str, params: &[&dyn ToValue]) -> Result<Vec<Row>> {
-        rows(&mut *self.get()?, sql, params)
-    }
+    #[cfg(test)]
     pub fn all<T: FromRow>(&self, sql: &str, params: &[&dyn ToValue]) -> Result<Vec<T>> {
         all(&mut *self.get()?, sql, params)
     }
-    pub fn optional<T: FromRow>(&self, sql: &str, params: &[&dyn ToValue]) -> Result<Option<T>> {
-        optional(&mut *self.get()?, sql, params)
-    }
+    #[cfg(test)]
     pub fn one<T: FromRow>(&self, sql: &str, params: &[&dyn ToValue]) -> Result<T> {
         one(&mut *self.get()?, sql, params)
     }
+    #[cfg(test)]
     pub fn scalars<T: FromValue>(&self, sql: &str, params: &[&dyn ToValue]) -> Result<Vec<T>> {
         scalars(&mut *self.get()?, sql, params)
     }
-    pub fn opt_scalar<T: FromValue>(&self, sql: &str, params: &[&dyn ToValue]) -> Result<Option<T>> {
-        opt_scalar(&mut *self.get()?, sql, params)
-    }
+    #[cfg(test)]
     pub fn scalar<T: FromValue>(&self, sql: &str, params: &[&dyn ToValue]) -> Result<T> {
         scalar(&mut *self.get()?, sql, params)
     }
@@ -530,84 +582,6 @@ impl Db {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The frontend's queries
-// ---------------------------------------------------------------------------
-
-/// A parameter from the frontend, bound as the SQL plugin used before bound
-/// it: numbers as REAL (SQLite keeps an integral one in an INTEGER column as
-/// an integer), anything not a string or a number as its JSON text.
-fn json_param(v: &serde_json::Value) -> Value {
-    match v {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::String(s) => Value::Text(s.clone()),
-        serde_json::Value::Number(n) => Value::Real(n.as_f64().unwrap_or_default()),
-        other => Value::Text(other.to_string()),
-    }
-}
-
-/// A value for the frontend: numbers as numbers, text as strings, bytes as an array of numbers.
-fn json_value(v: Value) -> serde_json::Value {
-    match v {
-        Value::Null => serde_json::Value::Null,
-        Value::Int(i) => serde_json::Value::from(i),
-        Value::Real(f) => serde_json::Value::from(f),
-        Value::Text(s) => serde_json::Value::String(s),
-        Value::Blob(b) => serde_json::Value::Array(b.into_iter().map(serde_json::Value::from).collect()),
-    }
-}
-
-/// The frontend's `$1`, `$2`… as SQLite's numbered `?1`, `?2`…: SQLite reads
-/// `$2` as a name, numbered by where it first appears, so `SET a = $2 WHERE
-/// id = $1` would bind the wrong way round. Text in quotes and comments is
-/// left as it is.
-fn numbered(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\'' | '"' | '`' => {
-                out.push(ch);
-                for c in chars.by_ref() {
-                    out.push(c);
-                    if c == ch {
-                        break;
-                    }
-                }
-            }
-            '-' if chars.peek() == Some(&'-') => {
-                out.push(ch);
-                for c in chars.by_ref() {
-                    out.push(c);
-                    if c == '\n' {
-                        break;
-                    }
-                }
-            }
-            '$' if chars.peek().is_some_and(char::is_ascii_digit) => out.push('?'),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-/// A query from the frontend: its rows, as objects keyed by column, in the order selected.
-pub fn select_json(c: &mut Conn, sql: &str, params: &[serde_json::Value]) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
-    let values: Vec<Value> = params.iter().map(json_param).collect();
-    let refs: Vec<&dyn ToValue> = values.iter().map(|v| v as &dyn ToValue).collect();
-    Ok(rows(c, &numbered(sql), &refs)?
-        .into_iter()
-        .map(|row| row.into_iter().map(|(k, v)| (k, json_value(v))).collect())
-        .collect())
-}
-
-/// A statement from the frontend; how many rows it changed.
-pub fn execute_json(c: &mut Conn, sql: &str, params: &[serde_json::Value]) -> Result<usize> {
-    let values: Vec<Value> = params.iter().map(json_param).collect();
-    let refs: Vec<&dyn ToValue> = values.iter().map(|v| v as &dyn ToValue).collect();
-    execute(c, &numbered(sql), &refs)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,31 +613,6 @@ mod tests {
         assert_eq!((id.as_str(), n), ("a", 3));
         assert_eq!(opt_scalar::<String>(c, "SELECT id FROM t WHERE id = 'zz'", &[]).unwrap(), None);
         assert_eq!(schema_version(c).unwrap(), 2);
-    }
-
-    #[test]
-    fn the_frontend_gets_rows_as_the_sql_plugin_gave_them() {
-        let scratch = Scratch::new();
-        let db = Db::open(&scratch.0.join("a.db"), STEPS).unwrap();
-        let c = &mut *db.get().unwrap();
-        let params = [serde_json::json!("a"), serde_json::json!(4), serde_json::json!(true)];
-        execute_json(c, "INSERT INTO t (id, n, note) VALUES (?, ?, ?)", &params).unwrap();
-        let got = select_json(c, "SELECT note, id, n, x FROM t", &[]).unwrap();
-        assert_eq!(serde_json::Value::Object(got[0].clone()), serde_json::json!({ "note": "true", "id": "a", "n": 4, "x": null }));
-        let keys: Vec<&String> = got[0].keys().collect();
-        assert_eq!(keys, ["note", "id", "n", "x"]);
-    }
-
-    #[test]
-    fn numbered_parameters_bind_by_their_number() {
-        let scratch = Scratch::new();
-        let db = Db::open(&scratch.0.join("a.db"), STEPS).unwrap();
-        let c = &mut *db.get().unwrap();
-        execute_json(c, "INSERT INTO t (id, note) VALUES ($1, $2)", &[serde_json::json!("a"), serde_json::json!("old")]).unwrap();
-        let n = execute_json(c, "UPDATE t SET note = $2 WHERE id = $1 AND note != $2", &[serde_json::json!("a"), serde_json::json!("new")]).unwrap();
-        assert_eq!(n, 1);
-        let got = select_json(c, "SELECT note, '$1 stays' AS s FROM t WHERE id = $1 -- not $2", &[serde_json::json!("a")]).unwrap();
-        assert_eq!(serde_json::Value::Object(got[0].clone()), serde_json::json!({ "note": "new", "s": "$1 stays" }));
     }
 
     #[test]

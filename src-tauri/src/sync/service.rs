@@ -10,6 +10,8 @@ use super::engine;
 use super::session::{self, Outcome, PairingOffer, PairingSlot, Received};
 use serde::Serialize;
 use crate::db::Db;
+use crate::schema::{book_devices, book_revocations, sync_peers};
+use diesel::prelude::*;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -313,7 +315,7 @@ impl SyncService {
         if peer.device_id == me.device_id {
             return Ok(());
         }
-        let name: Option<String> = pool.opt_scalar("SELECT name FROM book_devices WHERE id = ?", &[&peer.device_id]).ok().flatten();
+        let name: Option<String> = pool.with(|c| book_devices::table.find(&peer.device_id).select(book_devices::name).first(c).optional()).ok().flatten();
         let ours = me.book_id.as_deref().map(session::book_tag).is_some_and(|t| t == peer.book);
         if let Ok(mut n) = self.nearby.lock() {
             if n.len() > 64 {
@@ -455,7 +457,8 @@ pub async fn backup_before_join(pool: &Db, dir: &std::path::Path) -> Result<std:
     let path = dir.join(format!("book-before-join-{stamp}.db"));
     let _ = std::fs::remove_file(&path);
     let target = path.to_string_lossy().replace('\'', "''");
-    pool.execute(&format!("VACUUM INTO '{target}'"), &[])?;
+    // A copy of the whole database: SQL, since diesel's builder has no VACUUM.
+    pool.with(|c| diesel::sql_query(format!("VACUUM INTO '{target}'")).execute(c))?;
     super::instance::mark_copy(&path).await?;
     Ok(path)
 }
@@ -473,9 +476,8 @@ pub async fn sync_round(pool: &Db, nearby: &[(String, Vec<SocketAddr>)]) -> Roun
     let mut round = Round { outcomes: vec![], errors: vec![] };
     let Ok(me) = session::identity(pool).await else { return round };
     let Some(book) = me.book_id.clone() else { return round };
-    let peers: Vec<(String, Option<String>)> = pool.all("SELECT d.id, p.last_addr FROM book_devices d LEFT JOIN sync_peers p ON p.device_id = d.id
-         WHERE d.id <> ? AND d.public_key NOT IN (SELECT public_key FROM book_revocations)", &[&me.device_id])
-    .unwrap_or_default();
+    let peers: Vec<(String, Option<String>)> =
+        other_devices(pool, &me.device_id).unwrap_or_default().into_iter().map(|(id, _, addr)| (id, addr)).collect();
     if peers.is_empty() {
         return round;
     }
@@ -584,18 +586,34 @@ pub async fn status(pool: &Db, svc: &SyncService) -> Result<Status, String> {
         .into_iter()
         .map(|(table, rows)| Held { table, rows })
         .collect();
-    let rows: Vec<(String, String, String, Option<String>, Option<String>, Option<i64>)> = pool.all("SELECT d.id, d.name, d.platform, p.last_sync_at, p.last_complete_at, p.complete
-         FROM book_devices d LEFT JOIN sync_peers p ON p.device_id = d.id
-         WHERE d.public_key NOT IN (SELECT public_key FROM book_revocations)
-           -- One entry per key: a device that took a new id (instance.rs) is
-           -- listed once, under the newest. This device is always its own.
-           AND (d.id = ?1 OR NOT EXISTS (
-             SELECT 1 FROM book_devices n WHERE n.public_key = d.public_key AND n.id <> d.id
-               AND (n.added_at > d.added_at OR n.id = ?1)))
-         ORDER BY d.added_at", &[&me.device_id])?;
-    let devices = rows
-        .into_iter()
-        .map(|(id, name, platform, last_sync_at, last_complete_at, complete)| DeviceStatus {
+    type Listed = (String, String, String, String, String, Option<String>, Option<String>, Option<i64>);
+    let listed: Vec<Listed> = pool.with(|c| {
+        book_devices::table
+            .left_join(sync_peers::table.on(sync_peers::device_id.eq(book_devices::id)))
+            .filter(diesel::dsl::not(book_devices::public_key.eq_any(book_revocations::table.select(book_revocations::public_key))))
+            .order(book_devices::added_at)
+            .select((
+                book_devices::id,
+                book_devices::name,
+                book_devices::platform,
+                book_devices::public_key,
+                book_devices::added_at,
+                sync_peers::last_sync_at.nullable(),
+                sync_peers::last_complete_at.nullable(),
+                sync_peers::complete.nullable(),
+            ))
+            .load(c)
+    })?;
+    // One entry per key: a device that took a new id (instance.rs) is listed
+    // once, under the newest. This device is always its own.
+    let superseded = |d: &Listed| {
+        d.0 != me.device_id && listed.iter().any(|n| n.3 == d.3 && n.0 != d.0 && (n.4 > d.4 || n.0 == me.device_id))
+    };
+    let devices = listed
+        .iter()
+        .filter(|d| !superseded(d))
+        .cloned()
+        .map(|(id, name, platform, _, _, last_sync_at, last_complete_at, complete)| DeviceStatus {
             is_self: id == me.device_id,
             id,
             name,
@@ -623,10 +641,9 @@ pub async fn set_name(pool: &Db, name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 60 {
         return Err("a name of 1–60 characters".into());
     }
-    pool.execute("INSERT INTO device_settings (key, value) VALUES ('sync_device_name', ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value", &[&name])?;
+    pool.with(|c| crate::store::misc::set_setting(c, "sync_device_name", name, true))?;
     let me = session::identity(pool).await?;
-    pool.execute("UPDATE book_devices SET name = ? WHERE id = ?", &[&name, &me.device_id])?;
+    pool.with(|c| diesel::update(book_devices::table.find(&me.device_id)).set(book_devices::name.eq(name)).execute(c))?;
     Ok(())
 }
 
@@ -639,11 +656,31 @@ pub async fn remove_device(pool: &Db, id: &str) -> Result<(), String> {
     if id == me.device_id {
         return Err("a device can't remove itself".into());
     }
-    crate::db::transaction(&mut *pool.get()?, |tx| {
-        crate::db::execute(tx, "INSERT INTO book_revocations (public_key, device_id, revoked_at)
-         SELECT public_key, id, ? FROM book_devices WHERE id = ?
-         ON CONFLICT (public_key) DO NOTHING", &[&super::now_iso(), &id])?;
-        crate::db::execute(tx, "DELETE FROM book_devices WHERE id = ?", &[&id])?;
-        Ok(())
+    pool.with(|c| {
+        c.transaction(|c| {
+            let key: Option<String> = book_devices::table.find(id).select(book_devices::public_key).first(c).optional()?;
+            if let Some(key) = key {
+                diesel::insert_into(book_revocations::table)
+                    .values((book_revocations::public_key.eq(key), book_revocations::device_id.eq(id), book_revocations::revoked_at.eq(super::now_iso())))
+                    .on_conflict(book_revocations::public_key)
+                    .do_nothing()
+                    .execute(c)?;
+            }
+            diesel::delete(book_devices::table.find(id)).execute(c)
+        })
+    })?;
+    Ok(())
+}
+
+/// The book's devices other than `me`, not removed from it: their ids, names
+/// and the address each was last reached at.
+pub fn other_devices(pool: &Db, me: &str) -> Result<Vec<(String, String, Option<String>)>, String> {
+    pool.with(|c| {
+        book_devices::table
+            .left_join(sync_peers::table.on(sync_peers::device_id.eq(book_devices::id)))
+            .filter(book_devices::id.ne(me))
+            .filter(diesel::dsl::not(book_devices::public_key.eq_any(book_revocations::table.select(book_revocations::public_key))))
+            .select((book_devices::id, book_devices::name, sync_peers::last_addr.nullable()))
+            .load(c)
     })
 }

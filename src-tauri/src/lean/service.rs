@@ -10,6 +10,8 @@ use super::workspace::{self, Workspace};
 use serde::Serialize;
 use serde_json::{json, Value};
 use crate::db::Db;
+use crate::schema::{blocks, lean_checks, sync_rows};
+use diesel::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,8 +89,13 @@ pub fn workspace(app: &AppHandle) -> Result<Workspace> {
 
 /// The book's Lean blocks as stored: the name in the props, the source as the content.
 async fn lean_blocks(pool: &Db) -> Result<Vec<Block>> {
-    let rows: Vec<(String, String, String)> =
-        pool.all("SELECT id, props, content FROM blocks WHERE type = 'lean' AND deleted_at IS NULL", &[])?;
+    let rows: Vec<(String, String, String)> = pool.with(|c| {
+        blocks::table
+            .filter(blocks::type_.eq("lean"))
+            .filter(blocks::deleted_at.is_null())
+            .select((blocks::id, blocks::props, blocks::content))
+            .load(c)
+    })?;
     Ok(rows
         .into_iter()
         .map(|(id, props, content)| {
@@ -107,12 +114,17 @@ async fn lean_blocks(pool: &Db) -> Result<Vec<Block>> {
 
 // Spec: LEAN-5
 async fn save(pool: &Db, v: &Verdict) -> Result<()> {
-    pool.execute("INSERT INTO lean_checks (block_id, source_hash, deps, status, messages, lean_version, device, checked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (block_id) DO UPDATE SET
-           source_hash = excluded.source_hash, deps = excluded.deps, status = excluded.status,
-           messages = excluded.messages, lean_version = excluded.lean_version, device = excluded.device,
-           checked_at = excluded.checked_at", &[&v.block_id, &v.source_hash, &(serde_json::to_string(&v.deps).map_err(|e| e.to_string())?), &v.status, &(serde_json::to_string(&v.messages).map_err(|e| e.to_string())?), &v.lean_version, &v.device, &v.checked_at])?;
+    let row = crate::store::models::LeanCheck {
+        block_id: v.block_id.clone(),
+        source_hash: v.source_hash.clone(),
+        deps: serde_json::to_string(&v.deps).map_err(|e| e.to_string())?,
+        status: v.status.clone(),
+        messages: serde_json::to_string(&v.messages).map_err(|e| e.to_string())?,
+        lean_version: v.lean_version.clone(),
+        device: v.device.clone(),
+        checked_at: v.checked_at.clone(),
+    };
+    pool.with(|c| diesel::insert_into(lean_checks::table).values(&row).on_conflict(lean_checks::block_id).do_update().set(&row).execute(c))?;
     Ok(())
 }
 
@@ -346,14 +358,22 @@ impl LeanService {
         let me = crate::sync::session::identity(&pool).await?.device_id;
         let blocks = lean_blocks(&pool).await?;
         let index = model::by_name(&blocks);
-        let checks: Vec<(String, String, String)> = pool.all("SELECT block_id, source_hash, deps FROM lean_checks", &[])?;
+        let checks: Vec<(String, String, String)> =
+            pool.with(|c| lean_checks::table.select((lean_checks::block_id, lean_checks::source_hash, lean_checks::deps)).load(c))?;
         let held: HashMap<String, (String, Vec<Dep>)> = checks
             .into_iter()
             .map(|(id, hash, deps)| (id, (hash, serde_json::from_str(&deps).unwrap_or_default())))
             .collect();
-        let origins: HashMap<String, String> = pool.all("SELECT pk, origin FROM sync_rows WHERE tbl = 'blocks' AND pk IN (SELECT id FROM blocks WHERE type = 'lean')", &[])?
-        .into_iter()
-        .collect();
+        let origins: HashMap<String, String> = pool
+            .with(|c| {
+                sync_rows::table
+                    .filter(sync_rows::tbl.eq("blocks"))
+                    .filter(sync_rows::pk.eq_any(blocks::table.filter(blocks::type_.eq("lean")).select(blocks::id)))
+                    .select((sync_rows::pk, sync_rows::origin))
+                    .load::<(String, String)>(c)
+            })?
+            .into_iter()
+            .collect();
         for b in &blocks {
             let hash = model::hash(&b.name, &b.source);
             let deps = model::deps_of(&b.source, &index);

@@ -124,7 +124,13 @@ pub fn flush(app: AppHandle) {
             return;
         }
         for e in entries {
-            let _ = pool.execute("INSERT INTO diagnostics (at, level, source, message, details) VALUES (?, ?, ?, ?, ?)", &[&e.at, &e.level.as_str(), &e.source, &e.message, &e.details]);
+            use crate::schema::diagnostics as d;
+            use diesel::prelude::*;
+            let _ = pool.with(|c| {
+                diesel::insert_into(d::table)
+                    .values((d::at.eq(e.at), d::level.eq(e.level.as_str()), d::source.eq(&e.source), d::message.eq(&e.message), d::details.eq(&e.details)))
+                    .execute(c)
+            });
         }
         let _ = app.emit("diagnostics-changed", ());
     });

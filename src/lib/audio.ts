@@ -27,12 +27,12 @@ import {
   timeline,
   titleWords,
 } from "./audioModel";
-import { execute, getSetting, nowIso, select, setSetting } from "./db";
+import { getSetting, nowIso, setSetting, store } from "./db";
 import { derivedId, newId } from "./ids";
 import { bytesOf, getItem, hasHtml, readFile, readHtml, type LibraryItem } from "./library";
 import { notifyTablesChanged } from "./live";
 import { chatJson, errorMessage } from "./openrouter";
-import { AudioEventSchema, ListeningRowSchema, parseRecording, PieceRowSchema, type Provenance, type Recording, type Script, type TocEntry } from "./schemas";
+import { AudioEventSchema, ListeningRowSchema, parseCommandFlag, parseRecording, parseSqlRow, parseSqlRows, PieceRowSchema, type Provenance, type Recording, type Script, type TocEntry } from "./schemas";
 import { getSyncStatus } from "./sync";
 
 export const AUDIO_TABLES = ["recordings", "recording_pieces", "recording_files", "listening"];
@@ -58,11 +58,11 @@ export async function saveAudioSetting(key: string, value: string): Promise<void
 
 // Spec: AUD-1
 export async function listRecordings(): Promise<Recording[]> {
-  return (await select(`SELECT * FROM recordings ORDER BY created_at DESC`)).map(parseRecording);
+  return parseSqlRows(await store({ op: "recordings" })).map(parseRecording);
 }
 
 export async function getRecording(id: string): Promise<Recording | null> {
-  const [row] = await select(`SELECT * FROM recordings WHERE id = $1`, [id]);
+  const row = parseSqlRow(await store({ op: "recording", id }));
   return row ? parseRecording(row) : null;
 }
 
@@ -77,11 +77,20 @@ async function myDevice(): Promise<string> {
 /** Adds a recording (unless it's there: an item's reading may be started on two devices at once). */
 async function create(id: string, kind: "verbatim" | "summary", title: string, items: string[], minutes: number | null, voice?: string): Promise<void> {
   const at = nowIso();
-  await execute(
-    `INSERT OR IGNORE INTO recordings (id, kind, title, items, section, minutes, voice, speech_model, status, progress, device, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, 'writing', 0, $8, $9, $9)`,
-    [id, kind, title, JSON.stringify(items), minutes, voice ?? (await getVoice()), await getSpeechModel(), await myDevice(), at],
-  );
+  await store({
+    op: "add_recording",
+    recording: {
+      id,
+      kind,
+      title,
+      items: JSON.stringify(items),
+      minutes,
+      voice: voice ?? (await getVoice()),
+      speechModel: await getSpeechModel(),
+      device: await myDevice(),
+      at,
+    },
+  });
   notifyTablesChanged(AUDIO_TABLES);
 }
 
@@ -179,13 +188,7 @@ export async function sectionStart(id: string, sectionKey: string, title?: strin
 /** Reads a reading in another voice: what was spoken goes; its prepared text, and where it was left, stay. */
 export async function readInVoice(id: string, voice: string): Promise<void> {
   await invoke("audio_forget", { id }).catch(() => undefined);
-  await execute(`DELETE FROM recording_pieces WHERE recording_id = $1`, [id]);
-  await execute(`UPDATE recordings SET voice = $2, speech_model = $3, status = 'listening', progress = 0, error = NULL, updated_at = $4 WHERE id = $1`, [
-    id,
-    voice,
-    await getSpeechModel(),
-    nowIso(),
-  ]);
+  await store({ op: "revoice", id, voice, speechModel: await getSpeechModel(), at: nowIso() });
   notifyTablesChanged(AUDIO_TABLES);
 }
 
@@ -373,7 +376,7 @@ const SUMMARY_BUDGET = 90_000;
 const preparing = new Map<string, Promise<void>>();
 
 async function fail(id: string, message: string): Promise<void> {
-  await execute(`UPDATE recordings SET status = 'failed', error = $2, updated_at = $3 WHERE id = $1`, [id, message, nowIso()]);
+  await store({ op: "recording_failed", id, error: message, at: nowIso() });
   notifyTablesChanged(["recordings"]);
 }
 
@@ -399,7 +402,7 @@ async function prepare(id: string): Promise<void> {
     await asWork("audio", `Writing the script for “${rec.title}”`, async () => {
       const items = (await Promise.all(rec.items.map(getItem))).filter((i): i is LibraryItem => i !== null);
       if (items.length === 0) throw new Error("Its papers are no longer in the library.");
-      await execute(`UPDATE recordings SET status = 'writing', error = NULL, updated_at = $2 WHERE id = $1`, [id, nowIso()]);
+      await store({ op: "recording_writing", id, at: nowIso() });
       let script: Script;
       if (rec.kind === "summary") {
         const key = await getApiKey();
@@ -425,18 +428,18 @@ async function prepare(id: string): Promise<void> {
           voice: rec.voice,
           sources: items.map((i, n) => ({ itemId: i.id, title: i.title, year: i.year, text: texts[n]?.from ?? "pdf", characters: texts[n]?.text.length ?? 0 })),
         };
-        await execute(`UPDATE recordings SET provenance = $2 WHERE id = $1`, [id, JSON.stringify(provenance)]);
+        await store({ op: "set_provenance", id, provenance: JSON.stringify(provenance) });
         const summary = parseSummary(raw);
         if (summary.chapters.length === 0) throw new Error("The script model wrote nothing to read.");
         script = { chapters: summary.chapters.map((c) => ({ title: c.title, chunks: [{ passages: passages(c.paragraphs) }] })) };
-        if (summary.title) await execute(`UPDATE recordings SET title = $2 WHERE id = $1`, [id, summary.title]);
+        if (summary.title) await store({ op: "set_recording_title", id, title: summary.title });
       } else {
         const item = items[0];
         if (!item) throw new Error("Its paper is no longer in the library.");
         script = scriptOf((await htmlChapters(item, rec.section)) ?? (await pdfChapters(item, rec.section)), null);
         if (script.chapters.every((c) => (c.chunks ?? []).length === 0)) throw new Error("There's no text to read in it.");
       }
-      await execute(`UPDATE recordings SET script = $2, status = 'listening', progress = 0, updated_at = $3 WHERE id = $1`, [id, JSON.stringify(script), nowIso()]);
+      await store({ op: "set_script", id, script: JSON.stringify(script), at: nowIso() });
       notifyTablesChanged(["recordings"]);
     });
   } catch (e) {
@@ -474,17 +477,14 @@ export async function retryRecording(rec: Recording): Promise<void> {
 // Spec: APP-12
 export async function removeRecording(id: string): Promise<void> {
   await invoke("audio_forget", { id }).catch(() => undefined);
-  await execute(`DELETE FROM recording_pieces WHERE recording_id = $1`, [id]);
-  await execute(`DELETE FROM recording_files WHERE recording_id = $1`, [id]);
-  await execute(`DELETE FROM listening WHERE recording_id = $1`, [id]);
-  await execute(`DELETE FROM recordings WHERE id = $1`, [id]);
+  await store({ op: "remove_recording", id });
   notifyTablesChanged(AUDIO_TABLES);
 }
 
 // Spec: AUD-7
 /** Whether this device has a recording made before as one file (it may still be on its way). */
 export async function hasAudio(id: string): Promise<boolean> {
-  return (await select(`SELECT 1 AS one FROM recording_files WHERE recording_id = $1`, [id])).length > 0;
+  return parseCommandFlag(await store({ op: "has_recording_file", id }));
 }
 
 export async function recordingAudio(id: string): Promise<Uint8Array> {
@@ -495,7 +495,7 @@ export async function recordingAudio(id: string): Promise<Uint8Array> {
 /** The pieces of a recording this device has: id → seconds. */
 export async function recordingPieces(id: string): Promise<Map<string, number>> {
   // Pieces kept aside for a chunk to be written again (AUD-17) aren't in its timeline.
-  const rows = (await select(`SELECT id, seconds FROM recording_pieces WHERE recording_id = $1 AND chapter >= 0`, [id])).map((r) => PieceRowSchema.parse(r));
+  const rows = z.array(PieceRowSchema).parse(await store({ op: "pieces", id }));
   return new Map(rows.map((r) => [r.id, r.seconds]));
 }
 
@@ -507,17 +507,11 @@ export async function pieceAudio(pieceId: string): Promise<Uint8Array> {
 // Spec: AUD-9
 /** Where a recording was left: seconds into its piece, or into the recording when it's one file. */
 export async function getListening(id: string): Promise<{ position: number; piece: string | null } | null> {
-  const [row] = await select(`SELECT position, piece FROM listening WHERE recording_id = $1`, [id]);
-  const r = ListeningRowSchema.safeParse(row);
-  return r.success ? r.data : null;
+  return ListeningRowSchema.nullable().parse(await store({ op: "listening", id }));
 }
 
 export async function saveListening(id: string, position: number, piece: string | null): Promise<void> {
-  await execute(
-    `INSERT INTO listening (recording_id, position, piece, updated_at) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (recording_id) DO UPDATE SET position = excluded.position, piece = excluded.piece, updated_at = excluded.updated_at`,
-    [id, position, piece, nowIso()],
-  );
+  await store({ op: "save_listening", id, position, piece, at: nowIso() });
 }
 
 /** On start: this device's recordings whose script was being prepared carry on (Rust carries on with those being made at once). */

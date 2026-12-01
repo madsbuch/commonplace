@@ -7,7 +7,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { select } from "./db";
+import { store } from "./db";
 import { hashInput, isModuleName } from "./leanModel";
 import { notifyTablesChanged } from "./live";
 import {
@@ -16,6 +16,8 @@ import {
   LeanSetupEventSchema,
   LeanVerdictSchema,
   parseLeanCheckRow,
+  parseSqlRow,
+  parseSqlRows,
   type LeanGoals,
   type LeanServiceStatus,
   type LeanVerdict,
@@ -42,13 +44,13 @@ export function leanHash(name: string, source: string): Promise<string> {
 }
 
 export async function storedVerdict(blockId: string): Promise<LeanVerdict | null> {
-  const [row] = await select(`SELECT * FROM lean_checks WHERE block_id = $1`, [blockId]);
+  const row = parseSqlRow(await store({ op: "lean_check", blockId }));
   return row ? parseLeanCheckRow(row) : null;
 }
 
 /** The book's named Lean blocks: name to block id (the smallest id holds a shared name) and to hash. */
 export async function leanIndex(): Promise<{ ids: Map<string, string>; hashes: Map<string, string> }> {
-  const rows = await select(`SELECT id, json_extract(props, '$.name') AS name, json_extract(content, '$') AS source FROM blocks WHERE type = 'lean' AND deleted_at IS NULL ORDER BY id`);
+  const rows = parseSqlRows(await store({ op: "lean_blocks" }));
   const ids = new Map<string, string>();
   const hashes = new Map<string, string>();
   for (const r of rows) {

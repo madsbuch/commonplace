@@ -19,15 +19,30 @@ export function parseJson(text: string): unknown {
 }
 
 // ---------------------------------------------------------------------------
-// What commands and the SQL plugin hand back
+// What commands and the store hand back
 // ---------------------------------------------------------------------------
 
 
 const LooseRecordSchema = z.record(z.string(), z.unknown());
 
-/** Rows from `db_select`: objects keyed by column, values still unchecked. */
+/** Rows from the store: objects keyed by column, values still unchecked. */
 export function parseSqlRows(raw: unknown): Record<string, unknown>[] {
   return z.array(LooseRecordSchema).parse(raw);
+}
+
+/** A row from the store, or null when there's none. */
+export function parseSqlRow(raw: unknown): Record<string, unknown> | null {
+  return LooseRecordSchema.nullable().parse(raw);
+}
+
+/** What the store answers a request with: its value, and the synced tables it changed. */
+export function parseStoreAnswer(raw: unknown): { value: unknown; changed: string[] } {
+  return z.object({ value: z.unknown(), changed: z.array(z.string()) }).parse(raw);
+}
+
+/** An id the store found, or null. */
+export function parseOptionalId(raw: unknown): string | null {
+  return z.string().nullable().parse(raw);
 }
 
 /** A setting's value, or null when there's no row for it. */

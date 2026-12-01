@@ -1,11 +1,12 @@
 // Drives the book in Chromium against a real SQLite database: the app in the
-// Vite dev server, the Tauri side stood in for by tests/browser/fake-tauri.ts.
+// Vite dev server, the Tauri side stood in for by tests/browser/fake-tauri.ts,
+// whose database requests the app's own store answers (built here first).
 //
 //   bun run test:browser
 //
 // Not part of `bun test` (it needs a browser and two servers).
 const { chromium } = require("playwright");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -35,6 +36,12 @@ async function waitFor(url) {
 const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: JSON.stringify({ sql }) })).json();
 
 (async () => {
+  // The app's store (src-tauri/src/store/) runs as a program of its own under
+  // the fake Tauri side: built first, so the servers start at once.
+  const built = spawnSync("cargo", ["build", "--quiet", "--manifest-path", join(ROOT, "src-tauri", "Cargo.toml"), "--features", "store-server", "--bin", "store-server"], {
+    stdio: "inherit",
+  });
+  if (built.status !== 0) throw new Error("The store program didn't build");
   const dir = mkdtempSync(join(tmpdir(), "commonplace-check-"));
   const servers = [
     spawn("bun", ["tests/browser/fake-tauri.ts", join(dir, "book.db")], { cwd: ROOT, stdio: "ignore" }),

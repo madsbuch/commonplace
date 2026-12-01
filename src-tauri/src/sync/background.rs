@@ -5,6 +5,7 @@
 
 // Spec: tandem.SYN-17
 use crate::db::Db;
+use diesel::prelude::*;
 use std::time::Duration;
 
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
@@ -21,8 +22,7 @@ pub async fn run_once(db_path: &str, budget: Duration) -> String {
     };
     // Only a database the app has already migrated: the schema must be the
     // one both sides of a sync agree on, and the app is what migrates it.
-    let migrated: bool = pool.scalar("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sync_state')", &[])
-        .unwrap_or(false);
+    let migrated = pool.with(|c| crate::schema::sync_state::table.count().get_result::<i64>(c)).is_ok();
     let summary = if !migrated {
         "the app hasn't opened its database since updating".to_string()
     } else if let Err(e) = super::instance::check(&pool, std::path::Path::new(db_path)).await {

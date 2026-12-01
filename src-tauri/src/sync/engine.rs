@@ -23,10 +23,18 @@
 //!
 //! Every decision depends only on the two versions involved, so every device
 //! reaches the same result whatever order changes arrive in.
+//!
+//! The engine's own bookkeeping (`sync_state`, `sync_rows`, `sync_vv`,
+//! `sync_peers`) goes through diesel's query builder. The synced tables' rows
+//! are SQL (`crate::db`'s helpers): the engine knows those tables only at run
+//! time, from the schema. So is the clock's arithmetic, which is the
+//! triggers' own (scripts/sync-triggers.ts), written the same way.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use crate::db::{self, Conn, Db};
+use crate::db::{self, Conn, Db, TextError as _};
+use crate::schema::{sync_peers, sync_rows, sync_state, sync_vv};
+use diesel::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -159,7 +167,7 @@ pub struct LocalState {
 
 pub async fn local_state(pool: &Db) -> Result<LocalState> {
     let (device_id, book_id, seq): (String, Option<String>, i64) =
-        pool.one("SELECT device_id, book_id, seq FROM sync_state WHERE id = 1", &[])?;
+        pool.with(|c| sync_state::table.find(1).select((sync_state::device_id, sync_state::book_id, sync_state::seq)).first(c))?;
     Ok(LocalState { device_id, book_id, seq })
 }
 
@@ -173,7 +181,8 @@ fn read_row(conn: &mut Conn, t: &TableInfo, pk: &str) -> Result<Option<Vec<(Stri
 }
 
 fn vv_of(conn: &mut Conn, tbl: &str, pk: &str) -> Result<BTreeMap<String, i64>> {
-    let rows: Vec<(String, i64)> = db::all(conn, "SELECT device, counter FROM sync_vv WHERE tbl = ? AND pk = ?", &[&tbl, &pk])?;
+    let rows: Vec<(String, i64)> =
+        sync_vv::table.filter(sync_vv::tbl.eq(tbl)).filter(sync_vv::pk.eq(pk)).select((sync_vv::device, sync_vv::counter)).load(conn).text()?;
     Ok(rows.into_iter().collect())
 }
 
@@ -214,7 +223,13 @@ fn export_in(
     max_bytes: usize,
 ) -> Result<Batch> {
     let tables = synced_tables(conn)?;
-    let rows: Vec<(String, String, String, String, i64, i64, Option<String>)> = db::all(conn, "SELECT tbl, pk, hlc, origin, deleted, seq, from_peer FROM sync_rows WHERE seq > ? ORDER BY seq LIMIT ?", &[&since, &(max_rows + 1)])?;
+    let rows: Vec<(String, String, String, String, i64, i64, Option<String>)> = sync_rows::table
+        .filter(sync_rows::seq.gt(since))
+        .order(sync_rows::seq)
+        .limit(max_rows + 1)
+        .select((sync_rows::tbl, sync_rows::pk, sync_rows::hlc, sync_rows::origin, sync_rows::deleted, sync_rows::seq, sync_rows::from_peer))
+        .load(conn)
+        .text()?;
     let more = rows.len() as i64 > max_rows;
     let mut changes = Vec::new();
     let mut upto = since;
@@ -302,7 +317,7 @@ struct LocalVersion {
 
 fn local_version(conn: &mut Conn, tbl: &str, pk: &str) -> Result<Option<LocalVersion>> {
     let row: Option<(String, String, i64)> =
-        db::optional(conn, "SELECT hlc, origin, deleted FROM sync_rows WHERE tbl = ? AND pk = ?", &[&tbl, &pk])?;
+        sync_rows::table.find((tbl, pk)).select((sync_rows::hlc, sync_rows::origin, sync_rows::deleted)).first(conn).optional().text()?;
     match row {
         None => Ok(None),
         Some((hlc, origin, deleted)) => {
@@ -314,7 +329,7 @@ fn local_version(conn: &mut Conn, tbl: &str, pk: &str) -> Result<Option<LocalVer
 
 /// Takes the next local seq.
 fn next_seq(conn: &mut Conn) -> Result<i64> {
-    db::scalar(conn, "UPDATE sync_state SET seq = seq + 1 WHERE id = 1 RETURNING seq", &[])
+    diesel::update(sync_state::table.find(1)).set(sync_state::seq.eq(sync_state::seq + 1)).returning(sync_state::seq).get_result(conn).text()
 }
 
 /// Moves this device's clock past a time it has seen, so its next change is
@@ -364,7 +379,7 @@ fn tick(conn: &mut Conn) -> Result<String> {
 }
 
 fn device_id(conn: &mut Conn) -> Result<String> {
-    db::scalar(conn, "SELECT device_id FROM sync_state WHERE id = 1", &[])
+    sync_state::table.find(1).select(sync_state::device_id).first(conn).text()
 }
 
 /// Records `version` as this device's current one for a row.
@@ -379,12 +394,26 @@ fn record(
     from_peer: Option<&str>,
 ) -> Result<()> {
     let seq = next_seq(conn)?;
-    db::execute(conn, "INSERT INTO sync_rows (tbl, pk, hlc, origin, deleted, seq, from_peer) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (tbl, pk) DO UPDATE SET hlc = excluded.hlc, origin = excluded.origin,
-           deleted = excluded.deleted, seq = excluded.seq, from_peer = excluded.from_peer", &[&tbl, &pk, &hlc, &origin, &(deleted as i64), &seq, &from_peer])?;
-    db::execute(conn, "DELETE FROM sync_vv WHERE tbl = ? AND pk = ?", &[&tbl, &pk])?;
+    let version = (
+        sync_rows::hlc.eq(hlc),
+        sync_rows::origin.eq(origin),
+        sync_rows::deleted.eq(i64::from(deleted)),
+        sync_rows::seq.eq(seq),
+        sync_rows::from_peer.eq(from_peer),
+    );
+    diesel::insert_into(sync_rows::table)
+        .values((sync_rows::tbl.eq(tbl), sync_rows::pk.eq(pk), version))
+        .on_conflict((sync_rows::tbl, sync_rows::pk))
+        .do_update()
+        .set(version)
+        .execute(conn)
+        .text()?;
+    diesel::delete(sync_vv::table.filter(sync_vv::tbl.eq(tbl)).filter(sync_vv::pk.eq(pk))).execute(conn).text()?;
     for (device, counter) in vv {
-        db::execute(conn, "INSERT INTO sync_vv (tbl, pk, device, counter) VALUES (?, ?, ?, ?)", &[&tbl, &pk, &device, &counter])?;
+        diesel::insert_into(sync_vv::table)
+            .values((sync_vv::tbl.eq(tbl), sync_vv::pk.eq(pk), sync_vv::device.eq(device), sync_vv::counter.eq(counter)))
+            .execute(conn)
+            .text()?;
     }
     Ok(())
 }
@@ -633,23 +662,36 @@ pub async fn apply(pool: &Db, peer: &str, batch: &Batch) -> Result<ApplyStats> {
 
 fn apply_in(conn: &mut Conn, peer: &str, batch: &Batch) -> Result<ApplyStats> {
     db::immediate(conn, |conn| {
-        db::execute(conn, "UPDATE sync_state SET applying = 1 WHERE id = 1", &[])?;
+        set_applying(conn, true)?;
         let tables = synced_tables(conn)?;
         let mut stats = ApplyStats::default();
         for c in &batch.changes {
             stats.add(apply_one(conn, &tables, peer, c).map_err(|e| format!("{} {}: {e}", c.tbl, c.pk))?);
         }
-        db::execute(conn, "INSERT INTO sync_peers (device_id, last_pulled_seq) VALUES (?, ?)
-             ON CONFLICT (device_id) DO UPDATE SET last_pulled_seq = max(last_pulled_seq, excluded.last_pulled_seq)", &[&peer, &batch.upto])?;
-        db::execute(conn, "UPDATE sync_state SET applying = 0 WHERE id = 1", &[])?;
+        // Pulled this far: never back.
+        let before: Option<i64> = sync_peers::table.find(peer).select(sync_peers::last_pulled_seq).first(conn).optional().text()?;
+        let upto = before.map_or(batch.upto, |b| b.max(batch.upto));
+        diesel::insert_into(sync_peers::table)
+            .values((sync_peers::device_id.eq(peer), sync_peers::last_pulled_seq.eq(upto)))
+            .on_conflict(sync_peers::device_id)
+            .do_update()
+            .set(sync_peers::last_pulled_seq.eq(upto))
+            .execute(conn)
+            .text()?;
+        set_applying(conn, false)?;
         Ok(stats)
     })
 }
 
+/// While sync writes, the triggers record its writes as the peer's, not as this device's own.
+fn set_applying(conn: &mut Conn, applying: bool) -> Result<()> {
+    diesel::update(sync_state::table.find(1)).set(sync_state::applying.eq(i64::from(applying))).execute(conn).text()?;
+    Ok(())
+}
+
 /// How far this device has pulled from `peer`.
 pub async fn pulled_from(pool: &Db, peer: &str) -> Result<i64> {
-    Ok(pool.opt_scalar("SELECT last_pulled_seq FROM sync_peers WHERE device_id = ?", &[&peer])?
-        .unwrap_or(0))
+    Ok(pool.with(|c| sync_peers::table.find(peer).select(sync_peers::last_pulled_seq).first::<i64>(c).optional())?.unwrap_or(0))
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -728,11 +770,22 @@ fn digest_in(conn: &mut Conn) -> Result<Digest> {
     let tables = synced_tables(conn)?;
     let mut out = BTreeMap::new();
     for t in tables.values() {
-        let versions: HashMap<String, (String, String)> = db::all::<(String, String, String)>(conn, "SELECT pk, hlc, origin FROM sync_rows WHERE tbl = ? AND deleted = 0", &[&t.name])?
-        .into_iter()
+        let versions: HashMap<String, (String, String)> = sync_rows::table
+            .filter(sync_rows::tbl.eq(&t.name))
+            .filter(sync_rows::deleted.eq(0))
+            .select((sync_rows::pk, sync_rows::hlc, sync_rows::origin))
+            .load::<(String, String, String)>(conn)
+            .text()?
+            .into_iter()
         .map(|(pk, h, o)| (pk, (h, o)))
         .collect();
-        let tombstones: Vec<(String, String, String)> = db::all(conn, "SELECT pk, hlc, origin FROM sync_rows WHERE tbl = ? AND deleted = 1 ORDER BY pk", &[&t.name])?;
+        let tombstones: Vec<(String, String, String)> = sync_rows::table
+            .filter(sync_rows::tbl.eq(&t.name))
+            .filter(sync_rows::deleted.eq(1))
+            .order(sync_rows::pk)
+            .select((sync_rows::pk, sync_rows::hlc, sync_rows::origin))
+            .load(conn)
+            .text()?;
         let mut cols: Vec<&String> = t.columns.iter().collect();
         cols.sort();
         // A blob is represented by its length: hashing every blob on every
@@ -854,17 +907,23 @@ fn reset_in(conn: &mut Conn, book_id: &str, new_id: &str, keys: Option<(Vec<u8>,
         if !held.is_empty() && !replace {
             return Err(format!("this device already holds data ({}); joining needs an empty one", held.join(", ")));
         }
-        db::execute(conn, "UPDATE sync_state SET applying = 1 WHERE id = 1", &[])?;
+        set_applying(conn, true)?;
         let tables = synced_tables(conn)?;
         for t in tables.keys() {
             db::execute(conn, &format!("DELETE FROM {}", quote(t)), &[])?;
         }
-        for t in ["sync_rows", "sync_vv", "sync_peers"] {
-            db::execute(conn, &format!("DELETE FROM {t}"), &[])?;
-        }
-        db::execute(conn, "UPDATE sync_state SET device_id = ?, book_id = ?, seq = 0, applying = 0 WHERE id = 1", &[&new_id, &book_id])?;
+        diesel::delete(sync_rows::table).execute(conn).text()?;
+        diesel::delete(sync_vv::table).execute(conn).text()?;
+        diesel::delete(sync_peers::table).execute(conn).text()?;
+        diesel::update(sync_state::table.find(1))
+            .set((sync_state::device_id.eq(new_id), sync_state::book_id.eq(book_id), sync_state::seq.eq(0), sync_state::applying.eq(0)))
+            .execute(conn)
+            .text()?;
         if let Some((secret, public)) = keys {
-            db::execute(conn, "UPDATE sync_state SET secret_key = ?, public_key = ? WHERE id = 1", &[&secret, &public])?;
+            diesel::update(sync_state::table.find(1))
+                .set((sync_state::secret_key.eq(secret), sync_state::public_key.eq(public)))
+                .execute(conn)
+                .text()?;
         }
         Ok(())
     }

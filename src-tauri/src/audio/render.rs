@@ -21,6 +21,8 @@ use futures_util::StreamExt;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use crate::db::Db;
+use crate::schema::{ai_usage, listening, recording_files, recording_pieces, recordings, settings, speech_clips};
+use diesel::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -104,12 +106,16 @@ fn work_id(id: &str) -> String {
 }
 
 async fn set_status(pool: &Db, id: &str, status: &str, error: Option<&str>) -> Result<()> {
-    pool.execute("UPDATE recordings SET status = ?, error = ?, updated_at = ? WHERE id = ?", &[&status, &error, &crate::sync::now_iso(), &id])?;
+    pool.with(|c| {
+        diesel::update(recordings::table.find(id))
+            .set((recordings::status.eq(status), recordings::error.eq(error), recordings::updated_at.eq(crate::sync::now_iso())))
+            .execute(c)
+    })?;
     Ok(())
 }
 
 async fn setting(pool: &Db, key: &str) -> Option<String> {
-    pool.opt_scalar::<String>("SELECT value FROM settings WHERE key = ?", &[&key]).ok().flatten().filter(|v| !v.trim().is_empty())
+    pool.with(|c| settings::table.find(key).select(settings::value).first::<String>(c).optional()).ok().flatten().filter(|v| !v.trim().is_empty())
 }
 
 async fn api_key(pool: &Db) -> Result<String> {
@@ -126,7 +132,13 @@ struct Row {
 }
 
 async fn row(pool: &Db, id: &str) -> Result<Option<Row>> {
-    let r: Option<(String, String, String, String, Option<String>)> = pool.optional("SELECT title, voice, speech_model, status, script FROM recordings WHERE id = ?", &[&id])?;
+    let r: Option<(String, String, String, String, Option<String>)> = pool.with(|c| {
+        recordings::table
+            .find(id)
+            .select((recordings::title, recordings::voice, recordings::speech_model, recordings::status, recordings::script))
+            .first(c)
+            .optional()
+    })?;
     let Some((title, voice, model, status, script)) = r else { return Ok(None) };
     let script = match script {
         Some(s) => Some(serde_json::from_str::<Script>(&s).map_err(|e| format!("its script can't be read: {e}"))?),
@@ -137,13 +149,15 @@ async fn row(pool: &Db, id: &str) -> Result<Option<Row>> {
 
 /// The pieces made of a recording, and their lengths.
 async fn made(pool: &Db, id: &str) -> Result<HashMap<PieceKey, f64>> {
-    let rows: Vec<(String, f64)> = pool.all("SELECT id, seconds FROM recording_pieces WHERE recording_id = ?", &[&id])?;
+    let rows: Vec<(String, f64)> =
+        pool.with(|c| recording_pieces::table.filter(recording_pieces::recording_id.eq(id)).select((recording_pieces::id, recording_pieces::seconds)).load(c))?;
     Ok(rows.into_iter().filter_map(|(piece, s)| PieceKey::parse(&piece, id).map(|k| (k, s))).collect())
 }
 
 /// Whether a recording was made before, at once, as one file (only those have a length of their own).
 async fn kept_as_file(pool: &Db, id: &str) -> bool {
-    pool.opt_scalar::<i64>("SELECT 1 FROM recordings WHERE id = ? AND duration_seconds IS NOT NULL", &[&id]).ok().flatten().is_some()
+    pool.with(|c| diesel::select(diesel::dsl::exists(recordings::table.find(id).filter(recordings::duration_seconds.is_not_null()))).get_result(c))
+        .unwrap_or(false)
 }
 
 /// Where a recording's pieces are written as files, for Android's player.
@@ -169,7 +183,8 @@ fn write_once(path: &PathBuf, bytes: &[u8]) -> Result<()> {
  * and again if it changed.
  */
 pub async fn file_path(app: &AppHandle, pool: &Db, id: &str) -> Result<String> {
-    let bytes: Vec<u8> = pool.opt_scalar("SELECT data FROM recording_files WHERE recording_id = ?", &[&id])?
+    let bytes: Vec<u8> = pool
+        .with(|c| recording_files::table.find(id).select(recording_files::data).first(c).optional())?
         .ok_or("this recording hasn't reached this device yet")?;
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("recordings");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -188,7 +203,7 @@ async fn piece_files(app: &AppHandle, pool: &Db, id: &str, keys: &[PieceKey]) ->
         let piece = k.id(id);
         let path = dir.join(format!("{piece}.webm"));
         if !path.exists() {
-            let bytes: Vec<u8> = pool.scalar("SELECT data FROM recording_pieces WHERE id = ?", &[&piece])?;
+            let bytes: Vec<u8> = pool.with(|c| recording_pieces::table.find(&piece).select(recording_pieces::data).first(c))?;
             write_once(&path, &bytes)?;
         }
         out.push(QueueItem { id: piece, path: path.to_string_lossy().into_owned() });
@@ -205,7 +220,19 @@ async fn spoken(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &str,
             Ok(speech) => {
                 // Spec: AUD-5
                 // OpenRouter doesn't price speech: the ledger counts its characters.
-                pool.execute("INSERT INTO ai_usage (id, feature, model, prompt_tokens, completion_tokens, cost, created_at) VALUES (?, 'speech', ?, ?, 0, 0, ?)", &[&ledger_id(), &model, &(text.chars().count() as i64), &crate::sync::now_iso()])?;
+                pool.with(|c| {
+                    diesel::insert_into(ai_usage::table)
+                        .values((
+                            ai_usage::id.eq(ledger_id()),
+                            ai_usage::feature.eq("speech"),
+                            ai_usage::model.eq(model),
+                            ai_usage::prompt_tokens.eq(text.chars().count() as i64),
+                            ai_usage::completion_tokens.eq(0),
+                            ai_usage::cost.eq(0.0),
+                            ai_usage::created_at.eq(crate::sync::now_iso()),
+                        ))
+                        .execute(c)
+                })?;
                 return Ok(resample(&speech.pcm, speech.rate));
             }
             Err(e) => {
@@ -239,15 +266,40 @@ fn parked_id(id: &str, speech: &str) -> String {
 
 async fn keep_piece(pool: &Db, id: &str, key: &PieceKey, seconds: f64, webm: Vec<u8>, speech: &str) -> Result<()> {
     // Placed now: a piece kept aside for it isn't needed any more.
-    pool.execute("DELETE FROM recording_pieces WHERE id = ?", &[&parked_id(id, speech)])?;
-    pool.execute("INSERT OR REPLACE INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at, speech_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", &[&key.id(id), &id, &(key.chapter as i64), &(key.chunk as i64), &(key.passage as i64), &seconds, &webm, &crate::sync::now_iso(), &speech])?;
+    pool.with(|c| diesel::delete(recording_pieces::table.find(parked_id(id, speech))).execute(c))?;
+    put_piece(pool, &key.id(id), id, (key.chapter as i64, key.chunk as i64, key.passage as i64), seconds, &webm, speech)
+}
+
+/// Writes a piece, over one of the same id.
+fn put_piece(pool: &Db, piece: &str, id: &str, (chapter, chunk, passage): (i64, i64, i64), seconds: f64, webm: &[u8], speech: &str) -> Result<()> {
+    pool.with(|c| {
+        diesel::replace_into(recording_pieces::table)
+            .values((
+                recording_pieces::id.eq(piece),
+                recording_pieces::recording_id.eq(id),
+                recording_pieces::chapter.eq(chapter),
+                recording_pieces::chunk.eq(chunk),
+                recording_pieces::passage.eq(passage),
+                recording_pieces::seconds.eq(seconds),
+                recording_pieces::data.eq(webm),
+                recording_pieces::created_at.eq(crate::sync::now_iso()),
+                recording_pieces::speech_key.eq(speech),
+            ))
+            .execute(c)
+    })?;
     Ok(())
 }
 
 // Spec: AUD-14
 /// The same passage, spoken in the same voice for any recording (this one included): its audio and length.
 async fn spoken_before(pool: &Db, speech: &str) -> Result<Option<(Vec<u8>, f64)>> {
-    pool.optional("SELECT data, seconds FROM recording_pieces WHERE speech_key = ? LIMIT 1", &[&speech])
+    pool.with(|c| {
+        recording_pieces::table
+            .filter(recording_pieces::speech_key.eq(speech))
+            .select((recording_pieces::data, recording_pieces::seconds))
+            .first(c)
+            .optional()
+    })
 }
 
 // Spec: AUD-7, AUD-14
@@ -259,7 +311,7 @@ async fn make_piece(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &
     }
     // A passage a recording made before had spoken already isn't paid for again.
     let clip = clip_key(model, voice, &job.text);
-    let kept: Option<Vec<u8>> = pool.opt_scalar("SELECT pcm FROM speech_clips WHERE key = ?", &[&clip])?;
+    let kept: Option<Vec<u8>> = pool.with(|c| speech_clips::table.find(&clip).select(speech_clips::pcm).first(c).optional())?;
     let pcm: Vec<i16> = match kept {
         Some(bytes) => bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect(),
         None => spoken(app, pool, client, key, model, voice, &job.text).await?,
@@ -276,7 +328,7 @@ async fn make_piece(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &
     .await
     .map_err(|e| e.to_string())??;
     keep_piece(pool, id, &job.key, seconds, webm, &speech).await?;
-    let _ = pool.execute("DELETE FROM speech_clips WHERE key = ?", &[&clip]);
+    let _ = pool.with(|c| diesel::delete(speech_clips::table.find(&clip)).execute(c));
     Ok(())
 }
 
@@ -284,13 +336,17 @@ async fn make_piece(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &
 /// Pieces made before they were known by what they are get their key, so they're used again too.
 async fn name_pieces(pool: &Db) -> Result<()> {
     let recordings: Vec<String> =
-        pool.scalars("SELECT DISTINCT recording_id FROM recording_pieces WHERE speech_key IS NULL", &[])?;
+        pool.with(|c| recording_pieces::table.filter(recording_pieces::speech_key.is_null()).select(recording_pieces::recording_id).distinct().load(c))?;
     for id in recordings {
         let Some(rec) = row(pool, &id).await.ok().flatten() else { continue };
         let Some(script) = rec.script else { continue };
         for slot in plan::slots(&script) {
             if let Slot::Piece { key, text } = slot {
-                pool.execute("UPDATE recording_pieces SET speech_key = ? WHERE id = ? AND speech_key IS NULL", &[&speech_key(&rec.model, &rec.voice, &text), &key.id(&id)])?;
+                pool.with(|c| {
+                    diesel::update(recording_pieces::table.find(key.id(&id)).filter(recording_pieces::speech_key.is_null()))
+                        .set(recording_pieces::speech_key.eq(speech_key(&rec.model, &rec.voice, &text)))
+                        .execute(c)
+                })?;
             }
         }
     }
@@ -326,7 +382,7 @@ async fn take_in(pool: &Db, reading: &str, old: &[String]) -> Result<String> {
         }
     }
     if took {
-        pool.execute("UPDATE recordings SET script = ?, updated_at = ? WHERE id = ?", &[&(serde_json::to_string(&script).map_err(|e| e.to_string())?), &crate::sync::now_iso(), &reading])?;
+        set_script(pool, reading, &script)?;
     }
     let made = made(pool, reading).await?;
     for slot in plan::slots(&script) {
@@ -340,9 +396,11 @@ async fn take_in(pool: &Db, reading: &str, old: &[String]) -> Result<String> {
         }
     }
     for id in old.iter().filter(|o| *o != reading) {
-        for sql in ["DELETE FROM recording_pieces WHERE recording_id = ?", "DELETE FROM listening WHERE recording_id = ?", "DELETE FROM recordings WHERE id = ?"] {
-            pool.execute(sql, &[&id])?;
-        }
+        pool.with(|c| {
+            diesel::delete(recording_pieces::table.filter(recording_pieces::recording_id.eq(id))).execute(c)?;
+            diesel::delete(listening::table.find(id)).execute(c)?;
+            diesel::delete(recordings::table.find(id)).execute(c)
+        })?;
     }
     Ok(rec.title)
 }
@@ -353,12 +411,17 @@ async fn lay_over(pool: &Db, id: &str, script: &Script) -> Result<()> {
     name_pieces(pool).await?;
     let rec = row(pool, id).await?.ok_or("the reading isn't there")?;
     let kept: Vec<(String, Option<String>, f64, Vec<u8>)> =
-        pool.all("SELECT id, speech_key, seconds, data FROM recording_pieces WHERE recording_id = ?", &[&id])?;
-    let listening: Option<(Option<String>,)> = pool.optional("SELECT piece FROM listening WHERE recording_id = ?", &[&id])?;
-    let was_at = listening.and_then(|(p,)| p).and_then(|p| kept.iter().find(|k| k.0 == p).and_then(|k| k.1.clone()));
+        pool.with(|c| {
+            recording_pieces::table
+                .filter(recording_pieces::recording_id.eq(id))
+                .select((recording_pieces::id, recording_pieces::speech_key, recording_pieces::seconds, recording_pieces::data))
+                .load(c)
+        })?;
+    let left_at: Option<Option<String>> = pool.with(|c| listening::table.find(id).select(listening::piece).first(c).optional())?;
+    let was_at = left_at.flatten().and_then(|p| kept.iter().find(|k| k.0 == p).and_then(|k| k.1.clone()));
     let by_key: HashMap<String, (f64, Vec<u8>)> = kept.into_iter().filter_map(|(_, k, s, d)| k.map(|k| (k, (s, d)))).collect();
-    pool.execute("UPDATE recordings SET script = ?, updated_at = ? WHERE id = ?", &[&(serde_json::to_string(script).map_err(|e| e.to_string())?), &crate::sync::now_iso(), &id])?;
-    pool.execute("DELETE FROM recording_pieces WHERE recording_id = ?", &[&id])?;
+    set_script(pool, id, script)?;
+    pool.with(|c| diesel::delete(recording_pieces::table.filter(recording_pieces::recording_id.eq(id))).execute(c))?;
     let mut now_at: Option<String> = None;
     let mut placed = std::collections::HashSet::new();
     for slot in plan::slots(script) {
@@ -374,13 +437,19 @@ async fn lay_over(pool: &Db, id: &str, script: &Script) -> Result<()> {
     }
     // What isn't placed waits, kept aside, for its chunk to be written again: the same passage then needn't be spoken again.
     for (speech, (seconds, webm)) in by_key.iter().filter(|(k, _)| !placed.contains(*k)) {
-        pool.execute("INSERT OR REPLACE INTO recording_pieces (id, recording_id, chapter, chunk, passage, seconds, data, created_at, speech_key) VALUES (?, ?, -1, -1, -1, ?, ?, ?, ?)", &[&parked_id(id, speech), &id, &seconds, &webm.clone(), &crate::sync::now_iso(), &speech])?;
+        put_piece(pool, &parked_id(id, speech), id, (-1, -1, -1), *seconds, webm, speech)?;
     }
-    match now_at {
-        Some(piece) => pool.execute("UPDATE listening SET piece = ? WHERE recording_id = ?", &[&piece, &id]),
-        None => pool.execute("DELETE FROM listening WHERE recording_id = ?", &[&id]),
-    }
-    .map_err(|e| e.to_string())?;
+    pool.with(|c| match now_at {
+        Some(piece) => diesel::update(listening::table.find(id)).set(listening::piece.eq(piece)).execute(c),
+        None => diesel::delete(listening::table.find(id)).execute(c),
+    })?;
+    Ok(())
+}
+
+/// Writes a recording's script.
+fn set_script(pool: &Db, id: &str, script: &Script) -> Result<()> {
+    let text = serde_json::to_string(script).map_err(|e| e.to_string())?;
+    pool.with(|c| diesel::update(recordings::table.find(id)).set((recordings::script.eq(text), recordings::updated_at.eq(crate::sync::now_iso()))).execute(c))?;
     Ok(())
 }
 
@@ -424,7 +493,7 @@ impl AudioService {
                     diagnostics::report_with(&app, Level::Error, "audio", &format!("Failed: Making a recording: {e}"), Some(&format!("recording {id}")));
                     if let Ok(pool) = crate::db_pool(&app).await {
                         let all = me.target(&id).is_some_and(|t| t.all);
-                        let status: Option<String> = pool.opt_scalar("SELECT status FROM recordings WHERE id = ?", &[&id]).ok().flatten();
+                        let status: Option<String> = pool.with(|c| recordings::table.find(&id).select(recordings::status).first(c).optional()).ok().flatten();
                         // Made at once, it failed; made as it's listened to, it says why and plays what's made.
                         let next = if all { "failed" } else { status.as_deref().unwrap_or("listening") };
                         let _ = set_status(&pool, &id, next, Some(e)).await;
@@ -461,7 +530,16 @@ impl AudioService {
     pub async fn make_all(self: &Arc<Self>, app: &AppHandle, id: &str) -> Result<()> {
         let pool = crate::db_pool(app).await?;
         let me = crate::sync::session::identity(&pool).await?.device_id;
-        pool.execute("UPDATE recordings SET status = 'making', error = NULL, device = ?, updated_at = ? WHERE id = ?", &[&me, &crate::sync::now_iso(), &id])?;
+        pool.with(|c| {
+            diesel::update(recordings::table.find(id))
+                .set((
+                    recordings::status.eq("making"),
+                    recordings::error.eq(None::<String>),
+                    recordings::device.eq(&me),
+                    recordings::updated_at.eq(crate::sync::now_iso()),
+                ))
+                .execute(c)
+        })?;
         self.aim(id, None, Some(true), None);
         self.spawn(app, id);
         let _ = app.emit("audio-changed", json!({ "id": id }));
@@ -497,7 +575,13 @@ impl AudioService {
             diagnostics::report(&app, Level::Warning, "audio", &format!("Naming the pieces made before failed: {e}"));
         }
         let me = crate::sync::session::identity(&pool).await?.device_id;
-        let ids: Vec<String> = pool.scalars("SELECT id FROM recordings WHERE status IN ('making', 'speaking') AND device = ?", &[&me])?;
+        let ids: Vec<String> = pool.with(|c| {
+            recordings::table
+                .filter(recordings::status.eq_any(["making", "speaking"]))
+                .filter(recordings::device.eq(&me))
+                .select(recordings::id)
+                .load(c)
+        })?;
         for id in ids {
             self.make_all(&app, &id).await?;
         }
@@ -536,7 +620,7 @@ impl AudioService {
             let progress = plan::progress(&slots, &made);
             if (progress - shown).abs() > 0.001 {
                 shown = progress;
-                pool.execute("UPDATE recordings SET progress = ? WHERE id = ?", &[&progress, &id])?;
+                pool.with(|c| diesel::update(recordings::table.find(&id)).set(recordings::progress.eq(progress)).execute(c))?;
                 let _ = app.emit("audio-progress", json!({ "id": id, "progress": progress }));
             }
             let lead = (!target.all).then_some(plan::LEAD_SECONDS);
@@ -587,7 +671,7 @@ impl AudioService {
                         return Err(e);
                     }
                     if rec.status == "listening" || rec.status == "making" {
-                        pool.execute("UPDATE recordings SET error = NULL WHERE id = ? AND error IS NOT NULL", &[&id])?;
+                        pool.with(|c| diesel::update(recordings::table.find(&id).filter(recordings::error.is_not_null())).set(recordings::error.eq(None::<String>)).execute(c))?;
                     }
                     self.extend_native(app, &pool, id).await;
                 }
@@ -597,7 +681,16 @@ impl AudioService {
                         if rec.status == "ready" {
                             return Ok(None);
                         }
-                        pool.execute("UPDATE recordings SET status = 'ready', progress = 1, error = NULL, updated_at = ? WHERE id = ?", &[&crate::sync::now_iso(), &id])?;
+                        pool.with(|c| {
+                            diesel::update(recordings::table.find(&id))
+                                .set((
+                                    recordings::status.eq("ready"),
+                                    recordings::progress.eq(1.0),
+                                    recordings::error.eq(None::<String>),
+                                    recordings::updated_at.eq(crate::sync::now_iso()),
+                                ))
+                                .execute(c)
+                        })?;
                         return Ok(Some(rec.title));
                     }
                     if working {
@@ -633,7 +726,7 @@ impl AudioService {
         // Spec: AUD-14
         // The same text written for another recording (a section, then the whole paper) is used again.
         let others: Vec<String> =
-            pool.scalars("SELECT script FROM recordings WHERE id != ? AND script IS NOT NULL", &[&id])?;
+            pool.with(|c| recordings::table.filter(recordings::id.ne(id)).filter(recordings::script.is_not_null()).select(recordings::script.assume_not_null()).load(c))?;
         let others: Vec<Script> = others.iter().filter_map(|s| serde_json::from_str(s).ok()).collect();
         if let Some((passages, by)) = plan::written_elsewhere(&others, &source) {
             return self.keep_passages(app, pool, id, chapter, chunk, passages, by).await;
@@ -660,7 +753,19 @@ impl AudioService {
             }
         };
         // Spec: AI-3
-        pool.execute("INSERT INTO ai_usage (id, feature, model, prompt_tokens, completion_tokens, cost, created_at) VALUES (?, 'audio_script', ?, ?, ?, ?, ?)", &[&ledger_id(), &model, &written.prompt_tokens, &written.completion_tokens, &written.cost, &crate::sync::now_iso()])?;
+        pool.with(|c| {
+            diesel::insert_into(ai_usage::table)
+                .values((
+                    ai_usage::id.eq(ledger_id()),
+                    ai_usage::feature.eq("audio_script"),
+                    ai_usage::model.eq(&model),
+                    ai_usage::prompt_tokens.eq(written.prompt_tokens),
+                    ai_usage::completion_tokens.eq(written.completion_tokens),
+                    ai_usage::cost.eq(written.cost),
+                    ai_usage::created_at.eq(crate::sync::now_iso()),
+                ))
+                .execute(c)
+        })?;
         self.keep_passages(app, pool, id, chapter, chunk, plan::passages(&written.paragraphs), Some(model)).await
     }
 
@@ -675,7 +780,7 @@ impl AudioService {
             k.passages = Some(passages);
             k.model = model;
         }
-        pool.execute("UPDATE recordings SET script = ?, updated_at = ? WHERE id = ?", &[&(serde_json::to_string(&script).map_err(|e| e.to_string())?), &crate::sync::now_iso(), &id])?;
+        set_script(&pool, id, &script)?;
         let _ = app.emit("audio-changed", json!({ "id": id }));
         Ok(())
     }
@@ -727,10 +832,10 @@ impl AudioService {
      */
     pub async fn play_native(self: &Arc<Self>, app: &AppHandle, id: &str, piece: Option<&str>, position: f64, play: bool, speed: f64) -> Result<()> {
         let pool = crate::db_pool(app).await?;
-        let title: String = pool.opt_scalar("SELECT title FROM recordings WHERE id = ?", &[&id])?.ok_or("no such recording")?;
+        let title: String = pool.with(|c| recordings::table.find(id).select(recordings::title).first(c).optional())?.ok_or("no such recording")?;
         let queue = match piece {
             None => {
-                let chapters: Option<String> = pool.scalar("SELECT chapters FROM recordings WHERE id = ?", &[&id])?;
+                let chapters: Option<String> = pool.with(|c| recordings::table.find(id).select(recordings::chapters).first(c))?;
                 let starts = chapters
                     .and_then(|c| serde_json::from_str::<Vec<serde_json::Value>>(&c).ok())
                     .map(|cs| cs.iter().filter_map(|c| c.get("start").and_then(serde_json::Value::as_f64)).collect())
@@ -827,8 +932,7 @@ impl AudioService {
                 let due = saved.as_ref().is_none_or(|(id, pos, at)| *id != state.id || ((pos - state.position).abs() > 0.5 && (at.elapsed() >= SAVE_EVERY || !state.playing)));
                 if due {
                     if let Ok(pool) = crate::db_pool(&app).await {
-                        let _ = pool.execute("INSERT INTO listening (recording_id, position, piece, updated_at) VALUES (?, ?, ?, ?)
-                             ON CONFLICT (recording_id) DO UPDATE SET position = excluded.position, piece = excluded.piece, updated_at = excluded.updated_at", &[&recording, &state.position, &piece.as_deref(), &crate::sync::now_iso()]);
+                        let _ = pool.with(|c| crate::store::library::save_listening(c, &recording, state.position, piece.as_deref(), &crate::sync::now_iso()));
                         saved = Some((state.id.clone(), state.position, Instant::now()));
                     }
                 }

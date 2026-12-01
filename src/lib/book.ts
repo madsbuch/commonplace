@@ -4,14 +4,14 @@
 // pages and blocks, and reading a page as it was. The decisions live in
 // lib/bookModel.ts; this file does the queries.
 //
-// Every write to a block also writes its revision (BOOK-5). The database has
-// no transactions across calls here (each statement is a call of its own to
-// Rust, on any connection of a pool), so a revision is written right after
-// its block.
+// Every write to a block also writes its revision (BOOK-5). Each request to
+// the store is a transaction of its own, none spans two, so a revision is
+// written right after its block.
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
-import { execute, nowIso, select } from "./db";
+import { containing, nowIso, store } from "./db";
+import { parseOptionalId } from "./schemas";
 import { newId } from "./ids";
 import {
   bySiblingOrder,
@@ -20,7 +20,6 @@ import {
   contentTree,
   groupItemLinks,
   inlineMarkdown,
-  LIBRARY_LINK,
   libraryLinksIn,
   PAGE_TYPE,
   pageTree,
@@ -101,19 +100,13 @@ const SkeletonSchema = z.object({
   title: z.string().nullable(),
 });
 
-const BLOCK_COLUMNS = "id, type, parent_id, position, props, content, created_at, updated_at, deleted_at";
-
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------
 
 /** The book's pages as a tree. */
 export async function loadPageTree(): Promise<PageNode[]> {
-  const rows = await select(
-    `SELECT id, type, parent_id, position,
-       CASE WHEN type = '${PAGE_TYPE}' THEN json_extract(props, '$.title') END AS title
-     FROM blocks WHERE deleted_at IS NULL`,
-  );
+  const rows = await store({ op: "skeleton" });
   return pageTree(
     z
       .array(SkeletonSchema)
@@ -124,24 +117,12 @@ export async function loadPageTree(): Promise<PageNode[]> {
 
 /** One block's row, deleted or not. */
 export async function loadBlock(id: string): Promise<BlockRow | null> {
-  const rows = await select(`SELECT ${BLOCK_COLUMNS} FROM blocks WHERE id = $1`, [id]);
-  return z.array(BlockRowSchema).parse(rows)[0] ?? null;
+  return BlockRowSchema.nullable().parse(await store({ op: "block", id }));
 }
 
 /** A page's row and every live block of its content (not its subpages' content). */
 export async function loadPageRows(pageId: string): Promise<{ page: BlockRow | null; rows: BlockRow[] }> {
-  const rows = z.array(BlockRowSchema).parse(
-    await select(
-      `WITH RECURSIVE t(id, type) AS (
-         SELECT id, type FROM blocks WHERE parent_id = $1 AND deleted_at IS NULL
-         UNION ALL
-         SELECT b.id, b.type FROM blocks b JOIN t ON b.parent_id = t.id
-         WHERE t.type != '${PAGE_TYPE}' AND b.deleted_at IS NULL
-       )
-       SELECT ${BLOCK_COLUMNS} FROM blocks WHERE id IN (SELECT id FROM t) OR id = $1`,
-      [pageId],
-    ),
-  );
+  const rows = z.array(BlockRowSchema).parse(await store({ op: "page_rows", pageId }));
   const page = rows.find((r) => r.id === pageId) ?? null;
   return { page, rows: rows.filter((r) => r.id !== pageId) };
 }
@@ -169,7 +150,7 @@ export async function loadPage(pageId: string): Promise<LoadedPage | null> {
 async function allTitles(): Promise<Map<string, string>> {
   const rows = z
     .array(z.object({ id: z.string(), props: z.string() }))
-    .parse(await select(`SELECT id, props FROM blocks WHERE type = '${PAGE_TYPE}'`));
+    .parse(await store({ op: "page_titles" }));
   return new Map(rows.map((r) => [r.id, titleOf(parseProps(r.props))]));
 }
 
@@ -184,18 +165,7 @@ export async function pageMarkdown(pageId: string): Promise<string> {
 
 /** The page a block is on: the nearest page above it. */
 export async function pageOfBlock(blockId: string): Promise<string | null> {
-  const rows = await select(
-    `WITH RECURSIVE up(id, parent_id, type) AS (
-       SELECT id, parent_id, type FROM blocks WHERE id = $1
-       UNION ALL
-       SELECT b.id, b.parent_id, b.type FROM blocks b JOIN up ON b.id = up.parent_id
-       WHERE up.id = $1 OR up.type != '${PAGE_TYPE}'
-     )
-     SELECT id FROM up WHERE type = '${PAGE_TYPE}' AND id != $1 LIMIT 1`,
-    [blockId],
-  );
-  const id = rows[0]?.["id"];
-  return typeof id === "string" ? id : null;
+  return parseOptionalId(await store({ op: "page_of_block", blockId }));
 }
 
 /** A block's text, for showing a link to it. */
@@ -212,22 +182,7 @@ export async function linksToLibrary(itemId?: string): Promise<Map<string, ItemL
   const rows = z
     .array(z.object({ id: z.string(), content: z.string(), page_id: z.string().nullable(), dead: z.number() }))
     .parse(
-      await select(
-        `WITH RECURSIVE up(start, id, parent_id, type, dead, depth) AS (
-           SELECT id, id, parent_id, type, 0, 0 FROM blocks
-           WHERE deleted_at IS NULL AND type != '${PAGE_TYPE}'
-             AND content LIKE '%"${LIBRARY_LINK}"%' AND content LIKE $1 ESCAPE '\\'
-           UNION ALL
-           SELECT up.start, b.id, b.parent_id, b.type, b.deleted_at IS NOT NULL, up.depth + 1
-           FROM blocks b JOIN up ON b.id = up.parent_id
-           WHERE up.depth < 64
-         )
-         SELECT b.id, b.content,
-           (SELECT u.id FROM up u WHERE u.start = b.id AND u.type = '${PAGE_TYPE}' ORDER BY u.depth LIMIT 1) AS page_id,
-           (SELECT max(u.dead) FROM up u WHERE u.start = b.id) AS dead
-         FROM blocks b WHERE b.id IN (SELECT start FROM up)`,
-        [itemId ? `%${itemId.replace(/[%_\\]/g, (c) => `\\${c}`)}%` : "%"],
-      ),
+      await store({ op: "linking_blocks", like: itemId ? containing(itemId) : "%" }),
     );
   const titles = await allTitles();
   return groupItemLinks(
@@ -251,17 +206,11 @@ export interface LinkTarget {
 // Spec: LNK-1, LNK-2
 /** Pages whose title, and blocks whose text, contain `query`: what a link can point at. */
 export async function searchLinkTargets(query: string): Promise<LinkTarget[]> {
-  const like = `%${query.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+  const like = containing(query);
   const pages = z
     .array(z.object({ id: z.string(), props: z.string() }))
     .parse(
-      await select(
-        `SELECT id, props FROM blocks
-         WHERE type = '${PAGE_TYPE}' AND deleted_at IS NULL
-           AND coalesce(json_extract(props, '$.title'), '') LIKE $1 ESCAPE '\\'
-         ORDER BY updated_at DESC LIMIT 8`,
-        [like],
-      ),
+      await store({ op: "pages_matching", like, limit: 8 }),
     );
   const out: LinkTarget[] = pages.map((p) => ({ pageId: p.id, blockId: null, title: titleOf(parseProps(p.props)), snippet: null }));
   if (query.trim().length < 2) return out;
@@ -269,12 +218,7 @@ export async function searchLinkTargets(query: string): Promise<LinkTarget[]> {
   const blocks = z
     .array(z.object({ id: z.string(), content: z.string() }))
     .parse(
-      await select(
-        `SELECT id, content FROM blocks
-         WHERE type != '${PAGE_TYPE}' AND deleted_at IS NULL AND content LIKE $1 ESCAPE '\\'
-         ORDER BY updated_at DESC LIMIT 8`,
-        [like],
-      ),
+      await store({ op: "blocks_matching", like, limit: 8 }),
     );
   const titles = await allTitles();
   for (const b of blocks) {
@@ -294,22 +238,29 @@ export async function searchLinkTargets(query: string): Promise<LinkTarget[]> {
 // Spec: BOOK-5, SYN-14
 /** Records a block as it now is: one revision per saved change. */
 async function writeRevision(blockId: string, pageId: string | null, s: Snapshot, deleted: boolean, at: string): Promise<void> {
-  await execute(
-    `INSERT INTO revisions (id, block_id, page_id, type, parent_id, position, props, content, deleted, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-    [newId("revisions"), blockId, pageId, s.type, s.parentId, s.position, s.props, s.content, deleted ? 1 : 0, at],
-  );
+  await store({
+    op: "add_revision",
+    revision: {
+      id: newId("revisions"),
+      blockId,
+      pageId,
+      type: s.type,
+      parentId: s.parentId,
+      position: s.position,
+      props: s.props,
+      content: s.content,
+      deleted: deleted ? 1 : 0,
+      createdAt: at,
+    },
+  });
 }
 
 async function upsertBlock(w: RowWrite, at: string): Promise<void> {
-  await execute(
-    `INSERT INTO blocks (id, type, parent_id, position, props, content, created_at, updated_at, deleted_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, NULL)
-     ON CONFLICT (id) DO UPDATE SET
-       type = excluded.type, parent_id = excluded.parent_id, position = excluded.position,
-       props = excluded.props, content = excluded.content, updated_at = excluded.updated_at, deleted_at = NULL`,
-    [w.id, w.type, w.parentId, w.position, w.props, w.content, at],
-  );
+  await store({
+    op: "upsert_block",
+    block: { id: w.id, type: w.type, parentId: w.parentId, position: w.position, props: w.props, content: w.content },
+    at,
+  });
 }
 
 // Spec: BOOK-11, BLK-4
@@ -333,7 +284,7 @@ export async function applySave(
   }
   for (const id of plan.removed) {
     const s = before.get(id);
-    await execute(`UPDATE blocks SET deleted_at = $2, updated_at = $2 WHERE id = $1 AND deleted_at IS NULL`, [id, at]);
+    await store({ op: "mark_deleted", id, at });
     if (s) await writeRevision(id, pageId, s, true, at);
     next.delete(id);
   }
@@ -345,12 +296,7 @@ async function endPosition(parentId: string | null): Promise<string> {
   const rows = z
     .array(z.object({ id: z.string(), position: z.string() }))
     .parse(
-      await select(
-        parentId === null
-          ? `SELECT id, position FROM blocks WHERE parent_id IS NULL AND deleted_at IS NULL`
-          : `SELECT id, position FROM blocks WHERE parent_id = $1 AND deleted_at IS NULL`,
-        parentId === null ? [] : [parentId],
-      ),
+      await store({ op: "children", parentId }),
     );
   const sorted = rows.sort(bySiblingOrder);
   const last = sorted[sorted.length - 1];
@@ -387,7 +333,7 @@ export async function renamePage(pageId: string, title: string): Promise<void> {
   const props = canonical({ ...parseProps(row.props), title });
   if (props === canonical(parseProps(row.props))) return;
   const at = nowIso();
-  await execute(`UPDATE blocks SET props = $2, updated_at = $3 WHERE id = $1`, [pageId, props, at]);
+  await store({ op: "set_props", id: pageId, props, at });
   await writeRevision(pageId, await pageOfBlock(pageId), { ...snapshotOfRow(row), props }, false, at);
 }
 
@@ -396,12 +342,7 @@ async function siblings(parentId: string | null): Promise<{ id: string; position
   const rows = z
     .array(z.object({ id: z.string(), position: z.string() }))
     .parse(
-      await select(
-        parentId === null
-          ? `SELECT id, position FROM blocks WHERE parent_id IS NULL AND deleted_at IS NULL`
-          : `SELECT id, position FROM blocks WHERE parent_id = $1 AND deleted_at IS NULL`,
-        parentId === null ? [] : [parentId],
-      ),
+      await store({ op: "children", parentId }),
     );
   return rows.sort(bySiblingOrder);
 }
@@ -421,7 +362,7 @@ export async function movePage(pageId: string, newParentPageId: string | null, b
   const upper = at === -1 ? null : (list[at]?.position ?? null);
   const position = keyBetween(lower, upper);
   const now = nowIso();
-  await execute(`UPDATE blocks SET parent_id = $2, position = $3, updated_at = $4 WHERE id = $1`, [pageId, newParentPageId, position, now]);
+  await store({ op: "move_block", id: pageId, parentId: newParentPageId, position, at: now });
   await writeRevision(pageId, newParentPageId, { ...snapshotOfRow(row), parentId: newParentPageId, position }, false, now);
 }
 
@@ -436,21 +377,10 @@ export async function moveBlockToPage(blockId: string, targetPageId: string): Pr
   if (!row || row.deletedAt !== null || blockId === targetPageId) return;
   const position = await endPosition(targetPageId);
   const now = nowIso();
-  await execute(`UPDATE blocks SET parent_id = $2, position = $3, updated_at = $4 WHERE id = $1`, [blockId, targetPageId, position, now]);
+  await store({ op: "move_block", id: blockId, parentId: targetPageId, position, at: now });
   await writeRevision(blockId, targetPageId, { ...snapshotOfRow(row), parentId: targetPageId, position }, false, now);
   if (row.type === PAGE_TYPE) return;
-  const nested = z.array(BlockRowSchema).parse(
-    await select(
-      `WITH RECURSIVE t(id, type) AS (
-         SELECT id, type FROM blocks WHERE parent_id = $1 AND deleted_at IS NULL
-         UNION ALL
-         SELECT b.id, b.type FROM blocks b JOIN t ON b.parent_id = t.id
-         WHERE t.type != '${PAGE_TYPE}' AND b.deleted_at IS NULL
-       )
-       SELECT ${BLOCK_COLUMNS} FROM blocks WHERE id IN (SELECT id FROM t)`,
-      [blockId],
-    ),
-  );
+  const nested = z.array(BlockRowSchema).parse(await store({ op: "nested_blocks", id: blockId }));
   for (const n of nested) await writeRevision(n.id, targetPageId, snapshotOfRow(n), false, now);
 }
 
@@ -460,7 +390,7 @@ export async function deletePage(pageId: string): Promise<void> {
   if (!row || row.deletedAt !== null) return;
   const now = nowIso();
   const parentPage = await pageOfBlock(pageId);
-  await execute(`UPDATE blocks SET deleted_at = $2, updated_at = $2 WHERE id = $1`, [pageId, now]);
+  await store({ op: "mark_deleted", id: pageId, at: now });
   await writeRevision(pageId, parentPage, snapshotOfRow(row), true, now);
 }
 
@@ -471,13 +401,5 @@ export async function deletePage(pageId: string): Promise<void> {
 // Spec: BOOK-6
 /** Every revision of every block that was ever on the page, and of the page itself. */
 export async function pageRevisions(pageId: string): Promise<RevisionRow[]> {
-  return z.array(RevisionRowSchema).parse(
-    await select(
-      `SELECT id, block_id, page_id, type, parent_id, position, props, content, deleted, created_at
-       FROM revisions
-       WHERE block_id = $1 OR block_id IN (SELECT DISTINCT block_id FROM revisions WHERE page_id = $1)
-       ORDER BY created_at, id`,
-      [pageId],
-    ),
-  );
+  return z.array(RevisionRowSchema).parse(await store({ op: "page_revisions", pageId }));
 }

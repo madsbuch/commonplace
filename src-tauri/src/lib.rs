@@ -11,6 +11,8 @@ mod hn;
 #[cfg(desktop)]
 mod lean;
 mod library;
+mod schema;
+mod store;
 mod sync;
 mod type_id;
 mod web;
@@ -80,20 +82,20 @@ async fn db_open(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// A query from the frontend: its rows, keyed by column in the order selected.
+// Spec: keel.ENG-1
+/// What the frontend reads and writes (src/store/): the answer, and the synced tables it changed.
 #[tauri::command]
-async fn db_select(
-    app: tauri::AppHandle,
-    query: String,
-    values: Vec<serde_json::Value>,
-) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, String> {
-    db_pool(&app).await?.run(move |c| db::select_json(c, &query, &values)).await
+async fn store(app: tauri::AppHandle, request: store::Request) -> Result<store::Answer, String> {
+    db_pool(&app).await?.run(move |c| store::run(c, request)).await
 }
 
-/// A statement from the frontend; how many rows it changed.
-#[tauri::command]
-async fn db_execute(app: tauri::AppHandle, query: String, values: Vec<serde_json::Value>) -> Result<usize, String> {
-    db_pool(&app).await?.run(move |c| db::execute_json(c, &query, &values)).await
+/// The store for the browser checks (`bun run test:browser`): the database
+/// at `path`, migrated, answering requests a line each on stdin and stdout.
+#[cfg(feature = "store-server")]
+pub fn serve_store(path: &std::path::Path) -> Result<(), String> {
+    let db = db::Db::open(path, &migrations())?;
+    let mut c = db.get()?;
+    store::serve(&mut c, std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +211,9 @@ fn audio_forget(app: tauri::AppHandle, id: String) {
 /// A piece of a recording's audio, as base64, for the player.
 #[tauri::command]
 async fn audio_piece(app: tauri::AppHandle, id: String) -> Result<String, String> {
-    let bytes: Vec<u8> = db_pool(&app).await?.opt_scalar("SELECT data FROM recording_pieces WHERE id = ?", &[&id])?
+    use diesel::prelude::*;
+    use schema::recording_pieces as p;
+    let bytes: Vec<u8> = db_pool(&app).await?.with(|c| p::table.find(&id).select(p::data).first(c).optional())?
         .ok_or("this part of the recording hasn't reached this device yet")?;
     Ok(library::encode(&bytes))
 }
@@ -218,7 +222,9 @@ async fn audio_piece(app: tauri::AppHandle, id: String) -> Result<String, String
 /// A recording made before as one file, as base64, for the player.
 #[tauri::command]
 async fn audio_read(app: tauri::AppHandle, id: String) -> Result<String, String> {
-    let bytes: Vec<u8> = db_pool(&app).await?.opt_scalar("SELECT data FROM recording_files WHERE recording_id = ?", &[&id])?
+    use diesel::prelude::*;
+    use schema::recording_files as f;
+    let bytes: Vec<u8> = db_pool(&app).await?.with(|c| f::table.find(&id).select(f::data).first(c).optional())?
         .ok_or("this recording hasn't reached this device yet")?;
     Ok(library::encode(&bytes))
 }
@@ -535,8 +541,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_open,
-            db_select,
-            db_execute,
+            store,
             sync_start,
             sync_check_instance,
             mark_db_copy,

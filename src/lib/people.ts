@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
-import { execute, nowIso, select } from "./db";
+import { nowIso, store } from "./db";
 import { newId } from "./ids";
 import { groupOf, matchInstitution, matchPerson, resolver, type Named } from "./peopleModel";
 
@@ -16,11 +16,11 @@ const NamedSchema = z
   .transform((r): Named => ({ id: r.id, name: r.name, mergedInto: r.merged_into }));
 
 export async function loadPeople(): Promise<Named[]> {
-  return z.array(NamedSchema).parse(await select(`SELECT id, name, merged_into FROM people`));
+  return z.array(NamedSchema).parse(await store({ op: "people" }));
 }
 
 export async function loadInstitutions(): Promise<Named[]> {
-  return z.array(NamedSchema).parse(await select(`SELECT id, name, merged_into FROM institutions`));
+  return z.array(NamedSchema).parse(await store({ op: "institutions" }));
 }
 
 /** An item's author, with the institutions they're listed with on it. */
@@ -38,19 +38,13 @@ const AffiliationRowSchema = z.object({ id: z.string(), authorship_id: z.string(
 async function authorsOf(itemIds: readonly string[]): Promise<Map<string, ItemAuthor[]>> {
   const out = new Map<string, ItemAuthor[]>();
   if (itemIds.length === 0) return out;
-  const marks = itemIds.map((_, i) => `$${i + 1}`).join(", ");
   const ships = z
     .array(AuthorshipRowSchema)
-    .parse(await select(`SELECT id, item_id, person_id, position FROM authorships WHERE item_id IN (${marks}) ORDER BY position, id`, [...itemIds]));
+    .parse(await store({ op: "authorships_of", itemIds: [...itemIds] }));
   const affs = ships.length
     ? z
         .array(AffiliationRowSchema)
-        .parse(
-          await select(
-            `SELECT id, authorship_id, institution_id FROM affiliations WHERE authorship_id IN (${ships.map((_, i) => `$${i + 1}`).join(", ")}) ORDER BY id`,
-            ships.map((s) => s.id),
-          ),
-        )
+        .parse(await store({ op: "affiliations_of", authorshipIds: ships.map((s) => s.id) }))
     : [];
   const [people, insts] = await Promise.all([loadPeople(), loadInstitutions()]);
   const rp = resolver(people);
@@ -84,7 +78,7 @@ export async function itemAuthors(itemId: string): Promise<ItemAuthor[]> {
 /** Keeps `library_items.authors` (the line shown in lists and searched) in step with the authorships. */
 async function refreshAuthorLine(itemId: string): Promise<void> {
   const line = (await itemAuthors(itemId)).map((a) => a.name).join(", ");
-  await execute(`UPDATE library_items SET authors = $2 WHERE id = $1 AND authors != $2`, [itemId, line]);
+  await store({ op: "set_authors_line", id: itemId, line });
 }
 
 // Spec: PPL-2
@@ -94,7 +88,7 @@ async function personFor(name: string, known: Named[]): Promise<string> {
   if (match) return resolver(known)(match);
   const id = newId("people");
   const at = nowIso();
-  await execute(`INSERT INTO people (id, name, merged_into, created_at, updated_at) VALUES ($1, $2, NULL, $3, $3)`, [id, name.trim(), at]);
+  await store({ op: "add_person", id, name: name.trim(), at });
   known.push({ id, name: name.trim(), mergedInto: null });
   return id;
 }
@@ -105,14 +99,13 @@ async function institutionFor(name: string, known: Named[]): Promise<string> {
   if (match) return resolver(known)(match);
   const id = newId("institutions");
   const at = nowIso();
-  await execute(`INSERT INTO institutions (id, name, merged_into, created_at, updated_at) VALUES ($1, $2, NULL, $3, $3)`, [id, name.trim(), at]);
+  await store({ op: "add_institution", id, name: name.trim(), at });
   known.push({ id, name: name.trim(), mergedInto: null });
   return id;
 }
 
 async function deleteAuthorships(itemId: string): Promise<void> {
-  await execute(`DELETE FROM affiliations WHERE authorship_id IN (SELECT id FROM authorships WHERE item_id = $1)`, [itemId]);
-  await execute(`DELETE FROM authorships WHERE item_id = $1`, [itemId]);
+  await store({ op: "remove_authorships", itemId });
 }
 
 // Spec: PPL-1, PPL-2
@@ -127,20 +120,14 @@ export async function setItemAuthors(itemId: string, authors: readonly { name: s
     if (a.name.trim() === "") continue;
     const personId = await personFor(a.name, people);
     const shipId = newId("authorships");
-    await execute(`INSERT INTO authorships (id, item_id, person_id, position, created_at) VALUES ($1, $2, $3, $4, $5)`, [
-      shipId,
-      itemId,
-      personId,
-      position++,
-      at,
-    ]);
+    await store({ op: "add_authorship", id: shipId, itemId, personId, position: position++, at });
     const seen = new Set<string>();
     for (const name of a.institutions) {
       if (name.trim() === "") continue;
       const instId = await institutionFor(name, insts);
       if (seen.has(instId)) continue;
       seen.add(instId);
-      await execute(`INSERT INTO affiliations (id, authorship_id, institution_id) VALUES ($1, $2, $3)`, [newId("affiliations"), shipId, instId]);
+      await store({ op: "add_affiliation", id: newId("affiliations"), authorshipId: shipId, institutionId: instId });
     }
   }
   await refreshAuthorLine(itemId);
@@ -155,50 +142,37 @@ export async function removeItemAuthors(itemId: string): Promise<void> {
 /** Adds an author at the end of an item's list: an existing person by id, or a name. */
 export async function addAuthor(itemId: string, who: { personId: string } | { name: string }): Promise<void> {
   const personId = "personId" in who ? who.personId : await personFor(who.name, await loadPeople());
-  const rows = z
-    .array(z.object({ n: z.number().nullable() }))
-    .parse(await select(`SELECT max(position) AS n FROM authorships WHERE item_id = $1`, [itemId]));
-  await execute(`INSERT INTO authorships (id, item_id, person_id, position, created_at) VALUES ($1, $2, $3, $4, $5)`, [
-    newId("authorships"),
-    itemId,
-    personId,
-    (rows[0]?.n ?? -1) + 1,
-    nowIso(),
-  ]);
+  const last = z.number().nullable().parse(await store({ op: "last_position", itemId }));
+  await store({ op: "add_authorship", id: newId("authorships"), itemId, personId, position: (last ?? -1) + 1, at: nowIso() });
   await refreshAuthorLine(itemId);
 }
 
 // Spec: PPL-7
 export async function removeAuthorship(itemId: string, authorshipId: string): Promise<void> {
-  await execute(`DELETE FROM affiliations WHERE authorship_id = $1`, [authorshipId]);
-  await execute(`DELETE FROM authorships WHERE id = $1`, [authorshipId]);
+  await store({ op: "remove_authorship", id: authorshipId });
   await refreshAuthorLine(itemId);
 }
 
 // Spec: PPL-7
 export async function addAffiliation(authorshipId: string, where: { institutionId: string } | { name: string }): Promise<void> {
   const institutionId = "institutionId" in where ? where.institutionId : await institutionFor(where.name, await loadInstitutions());
-  await execute(`INSERT INTO affiliations (id, authorship_id, institution_id) VALUES ($1, $2, $3)`, [newId("affiliations"), authorshipId, institutionId]);
+  await store({ op: "add_affiliation", id: newId("affiliations"), authorshipId, institutionId });
 }
 
 export async function removeAffiliation(affiliationId: string): Promise<void> {
-  await execute(`DELETE FROM affiliations WHERE id = $1`, [affiliationId]);
+  await store({ op: "remove_affiliation", id: affiliationId });
 }
 
 // Spec: PPL-6
 export async function renamePerson(id: string, name: string): Promise<void> {
   if (name.trim() === "") return;
-  await execute(`UPDATE people SET name = $2, updated_at = $3 WHERE id = $1 AND name != $2`, [resolver(await loadPeople())(id), name.trim(), nowIso()]);
+  await store({ op: "rename_person", id: resolver(await loadPeople())(id), name: name.trim(), at: nowIso() });
   for (const itemId of await itemsOfPeople(groupOf(await loadPeople(), id))) await refreshAuthorLine(itemId);
 }
 
 export async function renameInstitution(id: string, name: string): Promise<void> {
   if (name.trim() === "") return;
-  await execute(`UPDATE institutions SET name = $2, updated_at = $3 WHERE id = $1 AND name != $2`, [
-    resolver(await loadInstitutions())(id),
-    name.trim(),
-    nowIso(),
-  ]);
+  await store({ op: "rename_institution", id: resolver(await loadInstitutions())(id), name: name.trim(), at: nowIso() });
 }
 
 // Spec: PPL-5
@@ -209,7 +183,7 @@ export async function mergePeople(fromId: string, intoId: string): Promise<void>
   const from = r(fromId);
   const into = r(intoId);
   if (from === into) return;
-  await execute(`UPDATE people SET merged_into = $2, updated_at = $3 WHERE id = $1`, [from, into, nowIso()]);
+  await store({ op: "merge_person", id: from, into, at: nowIso() });
   for (const itemId of await itemsOfPeople(groupOf(await loadPeople(), into))) await refreshAuthorLine(itemId);
 }
 
@@ -219,15 +193,12 @@ export async function mergeInstitutions(fromId: string, intoId: string): Promise
   const from = r(fromId);
   const into = r(intoId);
   if (from === into) return;
-  await execute(`UPDATE institutions SET merged_into = $2, updated_at = $3 WHERE id = $1`, [from, into, nowIso()]);
+  await store({ op: "merge_institution", id: from, into, at: nowIso() });
 }
 
 async function itemsOfPeople(personIds: readonly string[]): Promise<string[]> {
   if (personIds.length === 0) return [];
-  const rows = z
-    .array(z.object({ item_id: z.string() }))
-    .parse(await select(`SELECT DISTINCT item_id FROM authorships WHERE person_id IN (${personIds.map((_, i) => `$${i + 1}`).join(", ")})`, [...personIds]));
-  return rows.map((r) => r.item_id);
+  return z.array(z.string()).parse(await store({ op: "items_of_people", personIds: [...personIds] }));
 }
 
 /** A short line about an item, for lists. */
@@ -242,14 +213,7 @@ const ItemLineSchema = z.object({ id: z.string(), title: z.string(), year: z.num
 
 async function itemLines(ids: readonly string[]): Promise<ItemLine[]> {
   if (ids.length === 0) return [];
-  return z
-    .array(ItemLineSchema)
-    .parse(
-      await select(
-        `SELECT id, title, year, kind FROM library_items WHERE id IN (${ids.map((_, i) => `$${i + 1}`).join(", ")}) ORDER BY coalesce(year, 0) DESC, title`,
-        [...ids],
-      ),
-    );
+  return z.array(ItemLineSchema).parse(await store({ op: "item_lines", ids: [...ids] }));
 }
 
 /** Counts of items per person or institution, for the browse lists. */
@@ -293,16 +257,7 @@ export async function institutionView(id: string): Promise<{ institution: Named;
   const institution = insts.find((i) => i.id === root);
   if (!institution) return null;
   const group = groupOf(insts, root);
-  const rows = z
-    .array(z.object({ item_id: z.string() }))
-    .parse(
-      await select(
-        `SELECT DISTINCT s.item_id FROM affiliations a JOIN authorships s ON s.id = a.authorship_id
-         WHERE a.institution_id IN (${group.map((_, i) => `$${i + 1}`).join(", ")})`,
-        group,
-      ),
-    );
-  const itemIds = rows.map((r) => r.item_id);
+  const itemIds = z.array(z.string()).parse(await store({ op: "items_of_institutions", institutionIds: group }));
   const authors = await authorsOf(itemIds);
   const ppl = new Map<string, Counted>();
   for (const list of authors.values()) {
@@ -322,7 +277,7 @@ export async function listPeople(): Promise<Counted[]> {
   const people = await loadPeople();
   const r = resolver(people);
   const rows = z.array(z.object({ person_id: z.string(), n: z.number() })).parse(
-    await select(`SELECT person_id, count(DISTINCT item_id) AS n FROM authorships GROUP BY person_id`),
+    await store({ op: "people_counts" }),
   );
   const name = new Map(people.map((p) => [p.id, p.name]));
   const out = new Map<string, Counted>();
@@ -338,9 +293,7 @@ export async function listInstitutions(): Promise<Counted[]> {
   const insts = await loadInstitutions();
   const r = resolver(insts);
   const rows = z.array(z.object({ institution_id: z.string(), n: z.number() })).parse(
-    await select(
-      `SELECT a.institution_id, count(DISTINCT s.item_id) AS n FROM affiliations a JOIN authorships s ON s.id = a.authorship_id GROUP BY a.institution_id`,
-    ),
+    await store({ op: "institution_counts" }),
   );
   const name = new Map(insts.map((i) => [i.id, i.name]));
   const out = new Map<string, Counted>();

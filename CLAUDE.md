@@ -81,29 +81,46 @@ settings blobs) is parsed through a zod schema in `src/lib/schemas.ts`.
 
 (`keel.ENG-1`)
 
-SQLite runs in Rust, through diesel (`src-tauri/src/db.rs`): an r2d2 pool
-of connections to `book.db` in the app's config folder, each with foreign
-keys on and a 5 s busy timeout.
+SQLite runs in Rust, through diesel and its typed query builder: an r2d2
+pool of connections to `book.db` in the app's config folder, each with
+foreign keys on and a 5 s busy timeout (`src-tauri/src/db.rs`).
 
-- The frontend sends SQL and its parameters (`src/lib/db.ts`: `select`,
-  `execute`, the settings) through `db_select` and `db_execute`, and opens
-  the database first with `db_open`, which runs the pending migrations. It
-  never queries through drizzle. Parameters are `?`, or `$1`, `$2`…, which
-  `db.rs` rewrites to SQLite's `?1`, `?2`… so they bind by their number.
-  Rows come back as objects keyed by column, in the order selected; numbers
-  are bound as REAL, as the SQL plugin used before bound them.
-- Rust code queries with `db::scalar`, `one`, `optional`, `all`, `rows`,
-  `execute` (on a connection, or on the `Db` for one statement from the
-  pool), `db::transaction`/`db::immediate` for transactions, and
-  `Db::run`/`run_dedicated` to run on a blocking thread (sync's engine does;
-  `run_dedicated` for foreign keys off while it applies). Rows read without
-  knowing their columns come back as column → `db::Value`.
-- Migrations are SQL files in `src-tauri/migrations/` (drizzle-kit
-  generates them from `src/db/schema.ts`; that's all drizzle does here),
-  listed in `migrations()` in `src-tauri/src/lib.rs`, each run in a
-  transaction and recorded in `schema_migrations`. A database the SQL plugin
-  migrated before carries its record over from `_sqlx_migrations`. The
-  newest version is the schema two devices must agree on to sync.
+- The schema is diesel's `table!`s in `src-tauri/src/schema.rs`, generated
+  from the migrations (`bun scripts/diesel-schema.ts >
+  src-tauri/src/schema.rs`; `tests/diesel-schema.test.ts` fails when they
+  disagree, so a migration regenerates it). Tables the migrations don't make
+  (SQLite's catalogue, the migrations' own record) are in `db::catalog`.
+- The frontend never sends SQL. It asks the store (`src-tauri/src/store/`)
+  for what it needs, one typed request each: `store({ op: "page_rows",
+  pageId })` in `src/lib/db.ts`, where `StoreRequest` lists them all, and
+  `Request` in `store/mod.rs` (serde, `op` the tag, fields in camelCase)
+  matches it. Each runs in a transaction and answers with its rows as JSON
+  keyed by column (the models in `store/models.rs` serialize with the
+  columns' names, so the frontend's row schemas read them as they did SQL's)
+  and the synced tables it changed (from `sync_rows` past the request's
+  `seq`), which `store()` announces to the screens. A new read or write is a
+  function in `store/` written with the builder, a `Request` variant and a
+  `StoreRequest` member; `store/tests.rs` sends each as the frontend would.
+  The decisions stay where they were (`bookModel.ts`, `peopleModel.ts`…):
+  the store only reads and writes.
+- Rust's own queries use the builder too, through `Db::with(|c| …)` (one
+  query on a pooled connection, errors as text) or on a connection
+  (`.text()?`); `Db::run`/`run_dedicated` run on a blocking thread (sync's
+  engine does; `run_dedicated` for foreign keys off while it applies).
+- SQL (`diesel::sql_query`, or `db`'s `rows`/`execute`/… helpers, which read
+  rows as column → `db::Value`) is only for what the builder can't say:
+  sync's engine over the synced tables, which it learns at run time from the
+  schema, and the clock's arithmetic, which is the triggers'; walks up and
+  down the block tree (recursive queries, with typed rows); grouping by a
+  local day; `rowid` order; `VACUUM INTO`. The tests' fixtures may use the
+  helpers too.
+- `db_open` opens the database and runs the pending migrations: SQL files in
+  `src-tauri/migrations/` (drizzle-kit generates them from
+  `src/db/schema.ts`; that's all drizzle does here), listed in `migrations()`
+  in `src-tauri/src/lib.rs`, each run in a transaction and recorded in
+  `schema_migrations`. A database the SQL plugin migrated before carries its
+  record over from `_sqlx_migrations`. The newest version is the schema two
+  devices must agree on to sync.
 
 ## No casts, no `!`, no `any`, no unsafe
 
@@ -135,7 +152,8 @@ The book syncs peer to peer over the local network, as Tally does
   `LOCAL_TABLES` (`scripts/sync-triggers.ts`: `device_settings`, sync's
   own bookkeeping, `speech_clips` (passages spoken by recordings made before) and `diagnostics`). Sync rides on triggers: a migration that adds a table
   must add its triggers (`bun scripts/sync-triggers.ts <table>` prints them,
-  appended after a `-- @generated` line); one that rebuilds a table must
+  appended after a `-- @generated` line, and `src-tauri/src/schema.rs` is
+  generated again, "The database" above); one that rebuilds a table must
   re-create them (dropping a table drops its triggers); and one that adds a
   column must re-create that table's triggers (`--retrigger <table>`), since
   the update trigger lists the columns it watches.
@@ -796,9 +814,10 @@ News threads by `hn_thread`, with nothing but their item ids.)
 - `bun test`: the test suite, including the spec check and sync tracking
 - `cargo test` (in `src-tauri`): the Rust tests, sync's included
 - `bun run test:browser`: drives the editor in Chromium against real SQLite
-  (`tests/browser/`: the database commands, `db_open`, `db_select` and
-  `db_execute`, are stood in for by `fake-tauri.ts`, injected by
-  `fake-tauri-init.js`)
+  (`tests/browser/`: the Tauri side is stood in for by `fake-tauri.ts`,
+  injected by `fake-tauri-init.js`; its `store` requests go to the app's own
+  store, built as the `store-server` program, `cargo build --features
+  store-server --bin store-server`, and run on the checks' database)
 - `bun run tauri icon app-icon.png`: regenerate icons from `app-icon.png`
 
 Dependencies install only once published for two weeks (`bunfig.toml`,

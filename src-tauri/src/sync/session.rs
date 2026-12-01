@@ -29,6 +29,8 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use crate::db::Db;
+use crate::schema::{book_devices, book_revocations, device_settings, sync_epochs, sync_peers, sync_state};
+use diesel::prelude::*;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -134,17 +136,21 @@ pub fn platform() -> &'static str {
 
 /// This device's identity, making its key pair the first time.
 pub async fn identity(pool: &Db) -> Result<Identity> {
-    let (device_id, book_id, secret, public): (String, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>) =
-        pool.one("SELECT device_id, book_id, secret_key, public_key FROM sync_state WHERE id = 1", &[])?;
+    let (device_id, book_id, secret, public): (String, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>) = pool.with(|c| {
+        sync_state::table
+            .find(1)
+            .select((sync_state::device_id, sync_state::book_id, sync_state::secret_key, sync_state::public_key))
+            .first(c)
+    })?;
     let (secret, public) = match (secret, public) {
         (Some(s), Some(p)) => (s, p),
         _ => {
             let (s, p) = wire::generate_keypair();
-            pool.execute("UPDATE sync_state SET secret_key = ?, public_key = ? WHERE id = 1", &[&s, &p])?;
+            pool.with(|c| diesel::update(sync_state::table.find(1)).set((sync_state::secret_key.eq(&s), sync_state::public_key.eq(&p))).execute(c))?;
             (s, p)
         }
     };
-    let name: Option<String> = pool.opt_scalar("SELECT value FROM device_settings WHERE key = 'sync_device_name'", &[])?;
+    let name: Option<String> = pool.with(|c| device_settings::table.find("sync_device_name").select(device_settings::value).first(c).optional())?;
     let name = name
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| if platform() == "android" { "Phone".into() } else { "Computer".into() });
@@ -171,21 +177,30 @@ async fn hello(pool: &Db, me: &Identity) -> Result<Hello> {
 /// back — never had it, and the first peer to meet that copy says so.
 async fn current_epoch(pool: &Db) -> Result<String> {
     let seq = engine::local_state(pool).await?.seq;
-    let latest: Option<(String, i64)> =
-        pool.optional("SELECT epoch, seq FROM sync_epochs ORDER BY rowid DESC LIMIT 1", &[])?;
+    // The newest is the one written last: `rowid` order, which the builder can't name.
+    let latest: Option<(String, i64)> = pool.with(|c| {
+        sync_epochs::table
+            .select((sync_epochs::epoch, sync_epochs::seq))
+            .order(diesel::dsl::sql::<diesel::sql_types::BigInt>("rowid").desc())
+            .first(c)
+            .optional()
+    })?;
     match latest {
         Some((epoch, at)) if at >= seq => Ok(epoch),
         _ => {
             let epoch = super::new_uuid();
-            pool.execute("INSERT INTO sync_epochs (epoch, seq, created_at) VALUES (?, ?, ?)", &[&epoch, &seq, &now_iso()])?;
+            pool.with(|c| {
+                diesel::insert_into(sync_epochs::table)
+                    .values((sync_epochs::epoch.eq(&epoch), sync_epochs::seq.eq(seq), sync_epochs::created_at.eq(now_iso())))
+                    .execute(c)
+            })?;
             Ok(epoch)
         }
     }
 }
 
 async fn last_epoch_of(pool: &Db, peer: &str) -> Result<Option<String>> {
-    Ok(pool.opt_scalar::<Option<String>>("SELECT last_epoch FROM sync_peers WHERE device_id = ?", &[&peer])?
-        .flatten())
+    Ok(pool.with(|c| sync_peers::table.find(peer).select(sync_peers::last_epoch).first::<Option<String>>(c).optional())?.flatten())
 }
 
 // Spec: tandem.SYN-8
@@ -194,8 +209,13 @@ async fn last_epoch_of(pool: &Db, peer: &str) -> Result<Option<String>> {
 /// stranger is turned away before it can send anything of size.
 async fn key_known(pool: &Db, key: &[u8]) -> Result<bool> {
     let k = hex::encode(key);
-    pool.scalar("SELECT EXISTS (SELECT 1 FROM book_devices WHERE public_key = ?1)
-           AND NOT EXISTS (SELECT 1 FROM book_revocations WHERE public_key = ?1)", &[&k])
+    let listed = pool.with(|c| diesel::select(diesel::dsl::exists(book_devices::table.filter(book_devices::public_key.eq(&k)))).get_result::<bool>(c))?;
+    Ok(listed && !revoked(pool, &k)?)
+}
+
+/// Whether the key was taken out of the book.
+fn revoked(pool: &Db, key: &str) -> Result<bool> {
+    pool.with(|c| diesel::select(diesel::dsl::exists(book_revocations::table.find(key))).get_result(c))
 }
 
 /// The refusal when two devices run different versions, which reads right on
@@ -236,11 +256,10 @@ async fn check_peer(pool: &Db, me: &Hello, theirs: &Hello, proven_key: &[u8], vo
         return if k == proven_key { Ok(()) } else { Err("the host's key changed mid-pairing".into()) };
     }
     let key = hex::encode(proven_key);
-    let revoked: bool = pool.scalar("SELECT EXISTS (SELECT 1 FROM book_revocations WHERE public_key = ?)", &[&key])?;
-    if revoked {
+    if revoked(pool, &key)? {
         return Err(format!("{} was removed from this book", theirs.name));
     }
-    let listed: Option<String> = pool.opt_scalar("SELECT public_key FROM book_devices WHERE id = ?", &[&theirs.device_id])?;
+    let listed: Option<String> = pool.with(|c| book_devices::table.find(&theirs.device_id).select(book_devices::public_key).first(c).optional())?;
     match listed {
         Some(k) if k == key => Ok(()),
         Some(_) => Err(format!("{} presented a key the book doesn't know it by", theirs.name)),
@@ -257,7 +276,7 @@ async fn check_peer(pool: &Db, me: &Hello, theirs: &Hello, proven_key: &[u8], vo
 async fn check_not_stale(pool: &Db, pulled_from_me: i64, last_epoch: Option<String>) -> Result<()> {
     let mine = engine::local_state(pool).await?.seq;
     let unknown_epoch = match &last_epoch {
-        Some(e) => !pool.scalar::<bool>("SELECT EXISTS (SELECT 1 FROM sync_epochs WHERE epoch = ?)", &[&e])?,
+        Some(e) => !pool.with(|c| diesel::select(diesel::dsl::exists(sync_epochs::table.find(e))).get_result::<bool>(c))?,
         None => false,
     };
     if pulled_from_me > mine || unknown_epoch {
@@ -307,14 +326,29 @@ use super::now_iso;
 
 async fn record_outcome(pool: &Db, peer: &str, epoch: &str, addr: Option<SocketAddr>, complete: bool) -> Result<()> {
     let now = now_iso();
-    pool.execute("INSERT INTO sync_peers (device_id, last_addr, last_sync_at, complete, last_complete_at, last_epoch)
-         VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 = 1 THEN ?3 END, ?5)
-         ON CONFLICT (device_id) DO UPDATE SET
-           last_addr = coalesce(excluded.last_addr, last_addr),
-           last_sync_at = excluded.last_sync_at,
-           complete = excluded.complete,
-           last_complete_at = CASE WHEN excluded.complete = 1 THEN excluded.last_sync_at ELSE last_complete_at END,
-           last_epoch = excluded.last_epoch", &[&peer, &(addr.map(|a| a.to_string())), &now, &(complete as i64), &epoch])?;
+    pool.with(|c| {
+        c.transaction(|c| {
+            // An address and a completion stand until there's a new one.
+            let before: Option<(Option<String>, Option<String>)> =
+                sync_peers::table.find(peer).select((sync_peers::last_addr, sync_peers::last_complete_at)).first(c).optional()?;
+            let (addr_before, complete_before) = before.unwrap_or_default();
+            let last_addr = addr.map(|a| a.to_string()).or(addr_before);
+            let last_complete_at = if complete { Some(now.clone()) } else { complete_before };
+            let values = (
+                sync_peers::last_addr.eq(&last_addr),
+                sync_peers::last_sync_at.eq(&now),
+                sync_peers::complete.eq(i64::from(complete)),
+                sync_peers::last_complete_at.eq(&last_complete_at),
+                sync_peers::last_epoch.eq(epoch),
+            );
+            diesel::insert_into(sync_peers::table)
+                .values((sync_peers::device_id.eq(peer), values))
+                .on_conflict(sync_peers::device_id)
+                .do_update()
+                .set(values)
+                .execute(c)
+        })
+    })?;
     Ok(())
 }
 
@@ -429,8 +463,7 @@ async fn client_session(
 
 /// Whether the last finished sync with `peer` ended with both identical.
 async fn was_complete(pool: &Db, peer: &str) -> Result<bool> {
-    Ok(pool.opt_scalar::<i64>("SELECT complete FROM sync_peers WHERE device_id = ?", &[&peer])?
-        == Some(1))
+    Ok(pool.with(|c| sync_peers::table.find(peer).select(sync_peers::complete).first::<i64>(c).optional())? == Some(1))
 }
 
 async fn server_session(ch: &mut Channel, pool: &Db, me: &Hello, theirs: Hello) -> Result<Outcome> {
@@ -586,13 +619,30 @@ pub async fn ensure_book(pool: &Db) -> Result<Identity> {
     let me = identity(pool).await?;
     if me.book_id.is_some() {
         // Make sure this device is listed (it would be, unless removed).
-        pool.execute("INSERT INTO book_devices (id, name, public_key, platform, added_at) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (id) DO NOTHING", &[&me.device_id, &me.name, &hex::encode(&me.public), &me.platform, &now_iso()])?;
+        list_device(pool, &me.device_id, &me.name, &hex::encode(&me.public), &me.platform)?;
         return Ok(me);
     }
     let book = super::new_uuid();
-    pool.execute("UPDATE sync_state SET book_id = ? WHERE id = 1", &[&book])?;
+    pool.with(|c| diesel::update(sync_state::table.find(1)).set(sync_state::book_id.eq(&book)).execute(c))?;
     Box::pin(ensure_book(pool)).await
+}
+
+/// Lists a device in the book, unless it's listed already.
+fn list_device(pool: &Db, id: &str, name: &str, key: &str, platform: &str) -> Result<()> {
+    pool.with(|c| {
+        diesel::insert_into(book_devices::table)
+            .values((
+                book_devices::id.eq(id),
+                book_devices::name.eq(name),
+                book_devices::public_key.eq(key),
+                book_devices::platform.eq(platform),
+                book_devices::added_at.eq(now_iso()),
+            ))
+            .on_conflict(book_devices::id)
+            .do_nothing()
+            .execute(c)
+    })?;
+    Ok(())
 }
 
 /// Starts a pairing: a fresh one-time token, and the code to show.
@@ -717,15 +767,13 @@ pub async fn serve(pool: &Db, mut stream: TcpStream, slot: &PairingSlot) -> Resu
             };
             let me = ensure_book(pool).await?;
             let key = hex::encode(&ch.remote_key);
-            let taken: Option<String> = pool.opt_scalar("SELECT public_key FROM book_devices WHERE id = ?", &[&device_id])?;
-            let revoked: bool = pool.scalar("SELECT EXISTS (SELECT 1 FROM book_revocations WHERE public_key = ?)", &[&key])?;
-            if revoked || taken.is_some_and(|k| k != key) {
+            let taken: Option<String> = pool.with(|c| book_devices::table.find(&device_id).select(book_devices::public_key).first(c).optional())?;
+            if revoked(pool, &key)? || taken.is_some_and(|k| k != key) {
                 let _ = ch.send(&Msg::Refused { reason: "that device can't join".into() }).await;
                 return Err("refused a join under another device's id or a revoked key".into());
             }
             // Listed under the key it proved, whatever it claims.
-            pool.execute("INSERT INTO book_devices (id, name, public_key, platform, added_at) VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT (id) DO NOTHING", &[&device_id, &name, &key, &platform, &now_iso()])?;
+            list_device(pool, &device_id, &name, &key, &platform)?;
             ch.send(&Msg::Welcome { book_id: me.book_id.clone().expect("ensured") }).await?;
             let Msg::Hello(theirs) = expect(&mut ch).await? else {
                 return Err("expected a hello".into());

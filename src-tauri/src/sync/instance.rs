@@ -18,7 +18,9 @@
 //! The book still recognises it by its key (see `session::check_peer`).
 
 // Spec: tandem.SYN-16
-use crate::db::Db;
+use crate::db::{catalog, Db, TextError as _};
+use crate::schema::{book_devices, sync_state};
+use diesel::prelude::*;
 use std::path::{Path, PathBuf};
 
 fn sidecar(db: &Path) -> PathBuf {
@@ -44,12 +46,10 @@ pub enum Check {
 /// database a new device id if it was written elsewhere. Run before anything
 /// is written to it.
 pub async fn check(pool: &Db, db_path: &Path) -> Result<Check, String> {
-    let tracked: bool = pool.scalar("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sync_state')", &[])?;
-    if !tracked {
+    if !pool.with(|c| catalog::has_table(c, "sync_state"))? {
         return Ok(Check::NotTracked);
     }
-    let (device_id, instance): (String, Option<String>) =
-        pool.one("SELECT device_id, instance FROM sync_state WHERE id = 1", &[])?;
+    let (device_id, instance): (String, Option<String>) = pool.with(|c| sync_state::table.find(1).select((sync_state::device_id, sync_state::instance)).first(c))?;
     let file = std::fs::read_to_string(sidecar(db_path)).ok().map(|s| s.trim().to_string());
     match (&instance, &file) {
         (Some(i), Some(f)) if i == f => Ok(Check::Same),
@@ -57,13 +57,13 @@ pub async fn check(pool: &Db, db_path: &Path) -> Result<Check, String> {
             // Never checked: a database fresh from migration 0039, which also
             // gave it a fresh device id. Mark it as this copy.
             let marker = super::new_uuid();
-            pool.execute("UPDATE sync_state SET instance = ? WHERE id = 1", &[&marker])?;
+            pool.with(|c| diesel::update(sync_state::table.find(1)).set(sync_state::instance.eq(&marker)).execute(c))?;
             std::fs::write(sidecar(db_path), &marker).map_err(|e| e.to_string())?;
             Ok(Check::Marked)
         }
         _ => {
             let new_id = rotate(pool).await?;
-            let marker: String = pool.scalar("SELECT instance FROM sync_state WHERE id = 1", &[])?;
+            let marker: String = pool.with(|c| sync_state::table.find(1).select(sync_state::instance.assume_not_null()).first(c))?;
             std::fs::write(sidecar(db_path), marker).map_err(|e| e.to_string())?;
             Ok(Check::Rotated { old_id: device_id, new_id })
         }
@@ -79,14 +79,32 @@ pub async fn rotate(pool: &Db) -> Result<String, String> {
     // The write lock up front: a writer slipping in between the read and the
     // update can't make the rotation fail half-way.
     crate::db::immediate(&mut *pool.get()?, |conn| {
-        let (old_id, book): (String, Option<String>) =
-            crate::db::one(conn, "SELECT device_id, book_id FROM sync_state WHERE id = 1", &[])?;
+        let (old_id, book): (String, Option<String>) = sync_state::table.find(1).select((sync_state::device_id, sync_state::book_id)).first(conn).text()?;
         let new_id = super::new_uuid();
-        crate::db::execute(conn, "UPDATE sync_state SET device_id = ?, instance = ? WHERE id = 1", &[&new_id, &super::new_uuid()])?;
+        diesel::update(sync_state::table.find(1))
+            .set((sync_state::device_id.eq(&new_id), sync_state::instance.eq(super::new_uuid())))
+            .execute(conn)
+            .text()?;
         if book.is_some() {
             // Recorded by the triggers under the new id.
-            crate::db::execute(conn, "INSERT INTO book_devices (id, name, public_key, platform, added_at)
-                 SELECT ?, name, public_key, platform, ? FROM book_devices WHERE id = ?", &[&new_id, &super::now_iso(), &old_id])?;
+            let listed: Option<(String, String, String)> = book_devices::table
+                .find(&old_id)
+                .select((book_devices::name, book_devices::public_key, book_devices::platform))
+                .first(conn)
+                .optional()
+                .text()?;
+            if let Some((name, key, platform)) = listed {
+                diesel::insert_into(book_devices::table)
+                    .values((
+                        book_devices::id.eq(&new_id),
+                        book_devices::name.eq(name),
+                        book_devices::public_key.eq(key),
+                        book_devices::platform.eq(platform),
+                        book_devices::added_at.eq(super::now_iso()),
+                    ))
+                    .execute(conn)
+                    .text()?;
+            }
         }
         Ok(new_id)
     })
@@ -96,9 +114,8 @@ pub async fn rotate(pool: &Db) -> Result<String, String> {
 /// copy, so a copy put back in place is noticed by [`check`].
 pub async fn mark_copy(path: &Path) -> Result<(), String> {
     let conn = &mut crate::db::connect(path)?;
-    let tracked: bool = crate::db::scalar(conn, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sync_state')", &[])?;
-    if tracked {
-        crate::db::execute(conn, "UPDATE sync_state SET instance = 'copy:' || ? WHERE id = 1", &[&super::new_uuid()])?;
+    if catalog::has_table(conn, "sync_state").text()? {
+        diesel::update(sync_state::table.find(1)).set(sync_state::instance.eq(format!("copy:{}", super::new_uuid()))).execute(conn).text()?;
     }
     Ok(())
 }

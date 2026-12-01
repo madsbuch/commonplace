@@ -74,7 +74,8 @@ pub async fn run(pool: &Db, dir: &Path, today: &str) -> Result<Option<PathBuf>, 
         let partial = dir.join(format!("{PREFIX}{today}.partial"));
         let _ = std::fs::remove_file(&partial);
         let path = partial.to_string_lossy().replace('\'', "''");
-        pool.execute(&format!("VACUUM INTO '{path}'"), &[])?;
+        // A copy of the whole database: SQL, since diesel's builder has no VACUUM.
+        pool.with(|c| diesel::RunQueryDsl::execute(diesel::sql_query(format!("VACUUM INTO '{path}'")), c))?;
         // Marked as a copy, so putting it back in place is noticed (instance.rs).
         super::instance::mark_copy(&partial).await?;
         std::fs::rename(&partial, &target).map_err(|e| e.to_string())?;

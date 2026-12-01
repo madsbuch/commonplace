@@ -350,9 +350,7 @@ pub async fn run(
     }
     if let Some(book) = me.as_ref().and_then(|m| m.book_id.clone()) {
         let my_id = me.as_ref().map(|m| m.device_id.clone()).unwrap_or_default();
-        let peers: Vec<(String, String, Option<String>)> = pool.all("SELECT d.id, d.name, p.last_addr FROM book_devices d LEFT JOIN sync_peers p ON p.device_id = d.id
-             WHERE d.id <> ? AND d.public_key NOT IN (SELECT public_key FROM book_revocations)", &[&my_id])
-        .unwrap_or_default();
+        let peers: Vec<(String, String, Option<String>)> = super::service::other_devices(pool, &my_id).unwrap_or_default();
         let last: Vec<String> = peers.iter().filter_map(|(_, _, a)| a.clone()).collect();
         let found = discovery::probe(&session::book_tag(&book), &my_id, &discovery::targets(&last, discovery::PORT), SEARCH).await;
         let name_of = |id: &str| peers.iter().find(|(d, _, _)| d == id).map(|(_, n, _)| n.clone()).unwrap_or_else(|| id.to_string());

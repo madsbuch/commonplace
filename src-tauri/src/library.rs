@@ -5,6 +5,8 @@
 
 use base64::Engine as _;
 use crate::db::Db;
+use crate::schema::library_files;
+use diesel::prelude::*;
 
 /// Bytes from the base64 the frontend sends (standard alphabet, padded).
 pub fn decode(data: &str) -> Result<Vec<u8>, String> {
@@ -41,14 +43,18 @@ pub async fn save(pool: &Db, item_id: &str, media_type: &str, bytes: &[u8]) -> R
     if !looks_like_pdf(bytes) {
         return Err("the file isn't a PDF".into());
     }
-    pool.execute("INSERT OR REPLACE INTO library_files (item_id, media_type, data) VALUES (?, ?, ?)", &[&item_id, &media_type, &bytes])?;
+    pool.with(|c| {
+        diesel::replace_into(library_files::table)
+            .values((library_files::item_id.eq(item_id), library_files::media_type.eq(media_type), library_files::data.eq(bytes)))
+            .execute(c)
+    })?;
     Ok(())
 }
 
 // Spec: LIB-6
 /// The stored PDF of item `item_id`; an error when this device doesn't have it.
 pub async fn read(pool: &Db, item_id: &str) -> Result<Vec<u8>, String> {
-    let data: Option<Vec<u8>> = pool.opt_scalar("SELECT data FROM library_files WHERE item_id = ?", &[&item_id])?;
+    let data: Option<Vec<u8>> = pool.with(|c| library_files::table.find(item_id).select(library_files::data).first(c).optional())?;
     data.ok_or_else(|| format!("item {item_id} has no PDF on this device"))
 }
 
