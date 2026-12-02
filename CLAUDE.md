@@ -281,6 +281,11 @@ The book syncs peer to peer over the local network, as Tally does
   ids kept, so the save writes only the new position); HTML drag and drop,
   the editor's own, can't start from a finger in the WebView. The add button
   and the handle stack vertically in a 26px margin there.
+- On a computer blocks drag with HTML drag and drop (BlockNote's handle, a
+  drop on a page in the sidebar; PDFs dropped on the Library too), so the
+  window has `dragDropEnabled: false` (`tauri.conf.json`): Tauri's own drag
+  and drop takes every drag for itself on macOS and the page sees none
+  (`tests/tauri-config.test.ts`).
 - Inline maths is a `math` inline node (`$…$` input rule, KaTeX); links are
   `pageLink` nodes holding the page's (and block's) id, showing live titles
   from `src/lib/pageIndex.ts`, or `libraryLink` nodes holding a library
