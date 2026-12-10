@@ -230,7 +230,7 @@ export function VoiceBlock(props: {
       <>
         <Player blockId={blockId} seconds={props.seconds} onProblem={setProblem} />
         {state.phase === "transcribing" ? (
-          <span className="voice-status busy">Transcribing… {Math.round(state.progress * 100)}%</span>
+          <span className="voice-status busy">Transcribing…{state.progress >= 0.01 ? ` ${Math.round(state.progress * 100)}%` : ""}</span>
         ) : how === "untranscribed" ? (
           model?.present ? (
             <button type="button" className="voice-quiet strong" onClick={() => void transcribe(blockId)}>

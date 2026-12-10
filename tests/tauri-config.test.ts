@@ -6,7 +6,10 @@ import { z } from "zod";
 import { parseJson } from "../src/lib/schemas";
 
 const Config = z.object({
-  app: z.object({ windows: z.array(z.object({ dragDropEnabled: z.boolean().optional() })) }),
+  app: z.object({
+    windows: z.array(z.object({ dragDropEnabled: z.boolean().optional() })),
+    security: z.object({ csp: z.string() }),
+  }),
 });
 
 // Tauri's own drag and drop (on by default) takes every drag over the window
@@ -18,4 +21,16 @@ test("windows leave drag and drop to the page", () => {
   const config = Config.parse(parseJson(readFileSync(join(import.meta.dir, "..", "src-tauri", "tauri.conf.json"), "utf8")));
   expect(config.app.windows.length).toBeGreaterThan(0);
   for (const w of config.app.windows) expect(w.dragDropEnabled).toBe(false);
+});
+
+// A recording plays from a Blob of its bytes (a voice note, and the audio
+// library on a computer). Without `media-src … blob:` the policy's
+// `default-src 'self'` keeps the Android WebView from playing it: "The
+// element has no supported sources."
+// Spec: VOICE-2
+test("the content policy lets recordings play from blobs", () => {
+  const config = Config.parse(parseJson(readFileSync(join(import.meta.dir, "..", "src-tauri", "tauri.conf.json"), "utf8")));
+  const media = config.app.security.csp.split(";").map((d) => d.trim().split(/\s+/)).find((d) => d[0] === "media-src");
+  expect(media).toContain("blob:");
+  expect(media).toContain("'self'");
 });

@@ -367,6 +367,10 @@ the transcript (none until it's transcribed). The settings route is
   (`RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`) are added to the generated
   manifest by `scripts/android-microphone.mjs` (CI runs it), and Tauri's
   activity passes the web view's request on to Android.
+- It plays from a Blob of its bytes (`voice_audio`, base64), on phones too;
+  the CSP's `media-src 'self' blob:` allows that (the Android WebView plays
+  nothing from a blob under `default-src 'self'` alone;
+  `tests/tauri-config.test.ts`).
 - What a note is doing (recording, saving, transcribing, failed) lives in
   `voice.ts`, by block, outside React: the editor re-creates its blocks when
   the page is shown afresh, and a recording or transcription outlives that
