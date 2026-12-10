@@ -51,6 +51,8 @@ futures-util = "0.3"
 base64 = "0.22"
 # Recordings (src/audio/): Opus, in pure Rust, so it builds the same for phones.
 opus-pure = "0.2.3"
+# Spec: VOICE-4 — voice notes transcribed on the device: whisper.cpp, built in (src/voice/).
+whisper-rs = "0.16"
 tauri-plugin-sync-background = { path = "plugins/sync-background" }
 # Spec: AUD-10 — recordings played through Media3 on Android.
 tauri-plugin-audio-player = { path = "plugins/audio-player" }

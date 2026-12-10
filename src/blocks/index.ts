@@ -20,6 +20,7 @@ import { lean, leanBlockSpec } from "./lean";
 import { list } from "./list";
 import { page, pageBlockSpec } from "./page";
 import { paragraph } from "./paragraph";
+import { voice, voiceBlockSpec } from "./voice";
 import { fromUnknown, toUnknown, unknownBlockSpec } from "./unknown";
 import { mathInlineSpec } from "./inline/math";
 import { pageLinkInlineSpec } from "./inline/pageLink";
@@ -27,7 +28,7 @@ import { libraryLinkInlineSpec } from "./inline/libraryLink";
 import { dbId, editorId } from "./ids";
 import type { BlockType } from "./types";
 
-export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, code, lean, page];
+export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, code, lean, voice, page];
 
 export const schema = BlockNoteSchema.create({
   blockSpecs: {
@@ -38,6 +39,7 @@ export const schema = BlockNoteSchema.create({
     codeBlock: codeBlockSpec,
     page: pageBlockSpec(),
     lean: leanBlockSpec(),
+    voice: voiceBlockSpec(),
     unknown: unknownBlockSpec(),
   },
   inlineContentSpecs: {

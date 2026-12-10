@@ -337,6 +337,20 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
             }, 0);
           },
         },
+        // Spec: VOICE-1
+        {
+          title: "Voice note",
+          subtext: "Say it, and it's written down on this device",
+          aliases: ["voice", "record", "recording", "dictate", "transcribe", "audio", "speech", "optag", "tale"],
+          group: "Book",
+          onItemClick: () => {
+            const at = editor.getTextCursorPosition().block;
+            const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;
+            const block = { type: "voice" as const, props: { text: "", seconds: 0, language: "", model: "" } };
+            if (empty) editor.replaceBlocks([at], [block]);
+            else editor.insertBlocks([block], at, "after");
+          },
+        },
         {
           title: "Inline maths",
           subtext: "LaTeX in the text (or type $…$)",

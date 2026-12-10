@@ -55,6 +55,12 @@ export const LeanIcon = () => (
     <path d="M11.4 9.6 6 20" />
   </Icon>
 );
+export const MicIcon = () => (
+  <Icon>
+    <rect x="9" y="3" width="6" height="11" rx="3" />
+    <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+  </Icon>
+);
 export const HeadphonesIcon = () => (
   <Icon>
     <path d="M4 15v-3a8 8 0 0 1 16 0v3" />

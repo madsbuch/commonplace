@@ -6,9 +6,10 @@ import { loadUsageRows } from "../lib/aiUsage";
 import { useTablesVersion } from "../lib/live";
 import { listMemory } from "../lib/memory";
 import { copyLine, copyState, getSyncStatus, onSyncStatus } from "../lib/sync";
-import { ChatIcon, CostIcon, KeyIcon, LeanIcon, PulseIcon, SyncIcon } from "./Icons";
+import { ChatIcon, CostIcon, KeyIcon, LeanIcon, MicIcon, PulseIcon, SyncIcon } from "./Icons";
 import { failuresSince } from "../lib/diagnostics";
 import { leanStatus, leanVersion, runsLean } from "../lib/lean";
+import { useVoiceModel } from "../lib/voice";
 import { ThemeSwitch } from "./ThemeSwitch";
 
 function Row(props: { to: string; icon: React.JSX.Element; title: string; line: string | null }) {
@@ -35,6 +36,9 @@ export function SettingsRows() {
   const [ai, setAi] = useState<string | null>(null);
   const [lean, setLean] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<string | null>(null);
+  // Spec: VOICE-8
+  const { status: speech } = useVoiceModel();
+  const voice = speech === null ? null : speech.present ? "Transcribed on this device" : speech.downloading ? "Downloading the speech model…" : "No speech model on this device yet";
   const version = useTablesVersion(["ai_usage", "assistant_memory", "settings", "diagnostics"]);
 
   useEffect(() => {
@@ -99,6 +103,7 @@ export function SettingsRows() {
     <section className="settings-rows">
       <Row to="/settings/ai" icon={<KeyIcon />} title="AI and models" line={ai} />
       <Row to="/settings/lean" icon={<LeanIcon />} title="Lean" line={lean} />
+      <Row to="/settings/voice" icon={<MicIcon />} title="Voice notes" line={voice} />
       <Row to="/settings/sync" icon={<SyncIcon />} title="Sync" line={sync} />
       <Row to="/settings/costs" icon={<CostIcon />} title="AI costs" line={spend} />
       <Row to="/memory" icon={<ChatIcon />} title="The assistant's memory" line={memory} />

@@ -88,7 +88,8 @@ jobs:
 
       # Until the generated Android project is committed, generate it from
       # Tauri's template, give it release signing, the app's icons and the
-      # share sheet's filters. The scripts change nothing already done.
+      # share sheet's filters, and the microphone for voice notes. The
+      # scripts change nothing already done.
       - name: Generate Android project
         run: |
           if [ ! -d src-tauri/gen/android ]; then
@@ -97,6 +98,7 @@ jobs:
           bun scripts/android-signing.mjs
           bun scripts/android-icons.mjs
           bun scripts/android-share.mjs
+          bun scripts/android-microphone.mjs
 
       - name: Write signing config
         env:
@@ -143,6 +145,19 @@ jobs:
             sleep 30
           done
           exit 1
+
+      # Spec: VOICE-4
+      # whisper.cpp (voice notes) is C++ and loads Android's C++ runtime
+      # beside the app's own library. An APK without it stops as it starts,
+      # so one isn't published.
+      - name: Check the APK carries the C++ runtime
+        run: |
+          apk="$(ls src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk | head -n 1)"
+          if ! unzip -l "$apk" | grep -q 'lib/arm64-v8a/libc++_shared.so'; then
+            echo "$apk has no lib/arm64-v8a/libc++_shared.so, which the app's library needs to load."
+            unzip -l "$apk" | grep 'lib/' || true
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v6
         with:

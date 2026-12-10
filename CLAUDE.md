@@ -19,7 +19,7 @@ before editing the spec).
   idea; don't bring one back without asking.
 - What isn't decided stays out of the spec. Ask instead of guessing.
 - Requirement id prefixes: `BOOK-` (book), `PAGE-` (pages), `BLK-` (blocks),
-  `PAR-`/`HEAD-`/`LIST-`/`CODE-`/`LEAN-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
+  `PAR-`/`HEAD-`/`LIST-`/`CODE-`/`LEAN-`/`VOICE-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
   (assistant), `CHAT-` (chats), `ATL-` (assistant tools), `MEM-` (memory), `AI-` (models and costs), `APP-` (app), `STO-` (storage),
   `SYN-` (what syncing a book adds), `ENG-` (engineering), `DEV-` (development builds), `ID-` (row ids), `DIAG-` (diagnostics), `WORK-` (work in
   the background). Stories use `US-`. Requirements keep their
@@ -346,6 +346,62 @@ read and show verdicts.
   `execCommand("insertText")`, so undo takes them back.
 - `tests/browser/fake-tauri.ts` fakes the Lean commands (`sorry`, `#eval`,
   `type_mismatch` in a line), so the browser checks cover the block.
+
+## Voice notes
+
+A voice note (`src/blocks/voice.tsx`, `src/components/VoiceBlock.tsx`) is a
+block the author speaks: its recording is a row of `voice_audio` (synced,
+keyed by the block's id: Opus in WebM, as the audio library's), its
+transcript the block's content (a string), and its props the recording's
+`seconds`, the `language` it was spoken in and the speech `model` that wrote
+the transcript (none until it's transcribed). The settings route is
+`/settings/voice`.
+
+- The web view hears (`src/lib/voice.ts`): `getUserMedia`, an AudioWorklet
+  (`public/voice-worklet.js`, a plain file so the CSP's `script-src 'self'`
+  serves it) handing over mono samples, sent to Rust every half second as
+  16-bit PCM in base64 (`voice_begin`, `voice_push` in order, `voice_finish`,
+  `voice_cancel`), at whatever rate the microphone has. A screen wake lock is
+  held meanwhile: the web view stops hearing when the app leaves the front.
+  `Info.plist` has the microphone's description; Android's permissions
+  (`RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`) are added to the generated
+  manifest by `scripts/android-microphone.mjs` (CI runs it), and Tauri's
+  activity passes the web view's request on to Android.
+- What a note is doing (recording, saving, transcribing, failed) lives in
+  `voice.ts`, by block, outside React: the editor re-creates its blocks when
+  the page is shown afresh, and a recording or transcription outlives that
+  and the page being left. What it yields (the length, the transcript) goes
+  to the block's component when one is up (`takeVoice`, which writes through
+  the editor, so the save is the editor's own); with none up, to the block's
+  row with a revision (`writeVoiceNote` in `book.ts`), kept until then if the
+  row isn't there yet. `voiceModel.ts` is the pure part.
+- Rust (`src-tauri/src/voice/`): `service.rs` takes the samples into an
+  `OpusStream` (the audio library's encoder) and writes the row; `sound.rs`
+  reads it back for the speech model (our WebM's packets, decoded by
+  `opus-pure` straight to 16 kHz, in stretches of five minutes cut at a quiet
+  moment, so an hour is never held as samples) and joins what was heard into
+  paragraphs (a new one after 2 s of silence); `model.rs` is the model file.
+- Transcribing is whisper.cpp through `whisper-rs` (the one C++ dependency;
+  CMake and clang build it, for Android with the NDK), one recording at a
+  time, as `Work`. The language is found from the first stretch and held for
+  the rest. Computers decode with a beam of 5, phones greedily on at most 4
+  threads. `voice-progress` says how far it is. `voice_transcribe` answers
+  with the transcript; the frontend writes it.
+- The model is `voice.model` (`ggml-large-v3-turbo-q5_0.bin`, 574 MB), fetched
+  from Hugging Face into `<app data>/whisper/` when the author asks
+  (Settings → Voice notes), checked against its SHA-256, carried on from
+  where it stopped (`Range`), with `work.network-patience`; `voice-model`
+  says how far. Nothing but the request for the file goes out.
+- `.cargo/config.toml` sets `GGML_NATIVE=OFF`: whisper.cpp otherwise builds
+  for the CPU of the machine that builds it, and CI's builds would stop with
+  an illegal instruction elsewhere.
+- With a model and a WAV at hand, `VOICE_TEST_MODEL=… VOICE_TEST_WAV=…
+  [VOICE_TEST_SAYS=…] cargo test speech_recorded -- --nocapture` records the
+  WAV through the encoder and transcribes it; without them it does nothing.
+- The fake Tauri layer counts what the recorder is handed (`/fake-voice`),
+  keeps `speech.webm` as every recording, has no model until the checks
+  "download" it, and hears the same two paragraphs in everything; the
+  browser checks record from Chromium's stand-in microphone.
 
 ## The library
 
@@ -753,7 +809,9 @@ completions, streamed, with the author's own key, through the HTTP plugin
 arXiv's, for fetching papers, where nothing but an identifier goes).
 Book content leaves the device only that way. (Blog posts are fetched by
 Rust, `web_get` and `web_render`, with nothing but their address; Hacker
-News threads by `hn_thread`, with nothing but their item ids.)
+News threads by `hn_thread`, with nothing but their item ids; the speech
+model for voice notes by `voice_model_download`, with nothing at all: what's
+said is transcribed on the device.)
 
 - The key and the assistant's model are synced `settings`
   (`src/lib/aiSettings.ts`); the model list is fetched live and cached per
@@ -843,8 +901,9 @@ Dependencies install only once published for two weeks (`bunfig.toml`,
   (`tools/sqlite-android-compat`).
 - Android: `src-tauri/gen/android` isn't committed yet. CI generates it with
   `tauri android init --ci`, adds release signing with
-  `scripts/android-signing.mjs`, the icons with `scripts/android-icons.mjs`
-  and the share sheet's filters with `scripts/android-share.mjs`. Once
+  `scripts/android-signing.mjs`, the icons with `scripts/android-icons.mjs`,
+  the share sheet's filters with `scripts/android-share.mjs` and the
+  microphone's permissions with `scripts/android-microphone.mjs`. Once
   generated locally (needs the Android SDK and NDK), commit it and run the
   scripts once; CI then uses it as is.
 - Release signing for Android reads the secrets `ANDROID_KEYSTORE` (base64),

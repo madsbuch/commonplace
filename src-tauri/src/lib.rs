@@ -15,6 +15,7 @@ mod schema;
 mod store;
 mod sync;
 mod type_id;
+mod voice;
 mod web;
 mod work;
 #[cfg(test)]
@@ -51,6 +52,7 @@ pub(crate) fn migrations() -> Vec<db::Migration> {
         db::Migration { version: 12, description: "piece_speech_key", sql: include_str!("../migrations/0011_piece_speech_key.sql") },
         db::Migration { version: 13, description: "recording_provenance", sql: include_str!("../migrations/0012_recording_provenance.sql") },
         db::Migration { version: 14, description: "threads", sql: include_str!("../migrations/0013_threads.sql") },
+        db::Migration { version: 15, description: "voice_audio", sql: include_str!("../migrations/0014_voice_audio.sql") },
     ]
 }
 
@@ -234,6 +236,76 @@ async fn audio_read(app: tauri::AppHandle, id: String) -> Result<String, String>
 #[tauri::command]
 async fn audio_native_play(app: tauri::AppHandle, id: String, piece: Option<String>, position: f64, play: bool, speed: f64) -> Result<(), String> {
     audio_service(&app).play_native(&app, &id, piece.as_deref(), position, play, speed).await
+}
+
+// ---------------------------------------------------------------------------
+// Voice notes (src/voice/): recorded, kept, and transcribed on the device
+// ---------------------------------------------------------------------------
+
+fn voice_service(app: &tauri::AppHandle) -> std::sync::Arc<voice::service::VoiceService> {
+    app.state::<std::sync::Arc<voice::service::VoiceService>>().inner().clone()
+}
+
+// Spec: VOICE-1
+/// A voice note's recording begins.
+#[tauri::command]
+async fn voice_begin(app: tauri::AppHandle, block_id: String) -> Result<(), String> {
+    voice_service(&app).begin(&block_id)
+}
+
+// Spec: VOICE-1
+/// What the microphone heard since: mono 16-bit little-endian samples at `rate`, as base64.
+#[tauri::command]
+async fn voice_push(app: tauri::AppHandle, block_id: String, rate: u32, data: String) -> Result<(), String> {
+    let bytes = library::decode(&data)?;
+    voice_service(&app).push(&block_id, rate, &voice::sound::samples(&bytes))
+}
+
+// Spec: VOICE-2
+/// The recording ends and is kept; its length in seconds.
+#[tauri::command]
+async fn voice_finish(app: tauri::AppHandle, block_id: String) -> Result<f64, String> {
+    voice_service(&app).finish(&app, &block_id).await
+}
+
+/// The recording is dropped.
+#[tauri::command]
+async fn voice_cancel(app: tauri::AppHandle, block_id: String) {
+    voice_service(&app).cancel(&block_id);
+}
+
+// Spec: VOICE-2
+/// A voice note's recording, as base64, to play.
+#[tauri::command]
+async fn voice_audio(app: tauri::AppHandle, block_id: String) -> Result<String, String> {
+    Ok(library::encode(&voice_service(&app).audio(&app, &block_id).await?))
+}
+
+// Spec: VOICE-3, VOICE-7
+/// Transcribes a voice note on this device.
+#[tauri::command]
+async fn voice_transcribe(app: tauri::AppHandle, block_id: String) -> Result<voice::service::Transcript, String> {
+    voice_service(&app).transcribe(&app, &block_id).await
+}
+
+// Spec: VOICE-8
+/// Whether the speech model is on this device.
+#[tauri::command]
+async fn voice_model_status(app: tauri::AppHandle) -> Result<voice::model::Status, String> {
+    voice_service(&app).model_status(&app)
+}
+
+// Spec: VOICE-4
+/// Downloads the speech model (`voice-model` says how it goes).
+#[tauri::command]
+async fn voice_model_download(app: tauri::AppHandle) -> Result<(), String> {
+    voice_service(&app).download_model(app.clone())
+}
+
+/// Removes the speech model from this device.
+#[tauri::command]
+async fn voice_model_remove(app: tauri::AppHandle) -> Result<(), String> {
+    voice_service(&app).remove_model(&app)
 }
 
 // ---------------------------------------------------------------------------
@@ -482,7 +554,8 @@ pub fn run() {
         .manage(Database::default())
         .manage(work::Work::default())
         .manage(std::sync::Arc::new(sync::service::SyncService::default()))
-        .manage(std::sync::Arc::new(audio::render::AudioService::default()));
+        .manage(std::sync::Arc::new(audio::render::AudioService::default()))
+        .manage(std::sync::Arc::new(voice::service::VoiceService::default()));
 
     // Scanning the pairing QR code.
     #[cfg(mobile)]
@@ -569,6 +642,15 @@ pub fn run() {
             audio_piece,
             audio_read,
             audio_native_play,
+            voice_begin,
+            voice_push,
+            voice_finish,
+            voice_cancel,
+            voice_audio,
+            voice_transcribe,
+            voice_model_status,
+            voice_model_download,
+            voice_model_remove,
             lean_status,
             lean_set_up,
             lean_check,

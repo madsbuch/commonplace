@@ -47,7 +47,8 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     spawn("bun", ["tests/browser/fake-tauri.ts", join(dir, "book.db")], { cwd: ROOT, stdio: "ignore" }),
     spawn("bun", ["run", "dev"], { cwd: ROOT, stdio: "ignore" }),
   ];
-  const browser = await chromium.launch();
+  // A microphone that isn't one, allowed without asking: voice notes record from it.
+  const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
   try {
     await waitFor(FAKE + "/query").catch(() => {});
     await waitFor(APP);
@@ -735,6 +736,79 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.getByRole("heading", { name: "Lean" }).waitFor({ timeout: 5000 });
     await page.locator(".ai-screen", { hasText: "Ready: Lean" }).waitFor({ timeout: 5000 }).catch(() => undefined);
     check("and Settings → Lean says how it stands", (await page.locator(".ai-screen").innerText()).includes("Ready: Lean v4.99.0, with Mathlib."));
+
+    // Spec: VOICE-1, VOICE-2, VOICE-3, VOICE-4, VOICE-6, VOICE-7, VOICE-8
+    await page.goto(APP);
+    await page.getByRole("button", { name: "New page" }).first().click();
+    await page.waitForURL(/\/page\//);
+    const voiceUrl = page.url();
+    await page.locator(".page-title").fill("Spoken");
+    await page.waitForTimeout(600);
+    await page.locator(".bn-editor").click();
+    await page.keyboard.type("/voice");
+    await page.waitForTimeout(500);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    check("/voice makes a voice note, ready to record", (await page.locator(".voice-block").count()) === 1 && (await page.locator(".voice-record").innerText()).includes("Record"));
+    await page.locator(".voice-record").click();
+    await page.getByLabel("Stop recording").waitFor({ timeout: 5000 });
+    await page.waitForTimeout(1700);
+    check("while it records, it says for how long", /0:0[1-3]/.test(await page.locator(".voice-head .voice-time").innerText()), await page.locator(".voice-head").innerText());
+    await page.getByLabel("Stop recording").click();
+    await page.getByLabel("Play").waitFor({ timeout: 5000 });
+    const heard = await (await fetch(FAKE + "/fake-voice")).json();
+    check("what the microphone heard went to Rust, in order, as it came", heard.length === 1 && heard[0].pushes >= 2 && heard[0].samples >= heard[0].rate, JSON.stringify(heard));
+    await page.waitForTimeout(900);
+    const voiceRow = async () => (await q("SELECT b.id, b.props, b.content, a.seconds FROM blocks b LEFT JOIN voice_audio a ON a.block_id = b.id WHERE b.type = 'voice' AND b.deleted_at IS NULL"))[0];
+    let vr = await voiceRow();
+    check("the recording is kept with its block, which holds its length", vr?.seconds >= 1 && Math.abs(JSON.parse(vr?.props ?? "{}").seconds - vr?.seconds) < 0.01, JSON.stringify(vr));
+    check("without the speech model it says so, and still plays", (await page.locator(".voice-head").innerText()).includes("no speech model here") && (await page.locator(".voice-input").getAttribute("placeholder")) === "No transcript yet");
+    await page.locator(".voice-head .voice-quiet").click();
+    await page.getByRole("heading", { name: "Voice notes" }).waitFor({ timeout: 5000 });
+    await page.locator(".ai-screen", { hasText: "isn't on this device yet" }).waitFor({ timeout: 5000 }).catch(() => undefined);
+    check("it leads to Settings → Voice notes, which says the model isn't here", page.url().endsWith("/settings/voice") && (await page.locator(".ai-screen").innerText()).includes("The speech model isn't on this device yet."));
+    await page.getByRole("button", { name: /Download the speech model/ }).click();
+    await page.locator(".ai-screen", { hasText: "is on this device" }).waitFor({ timeout: 5000 }).catch(() => undefined);
+    check("downloaded, it says the model is on this device", (await page.locator(".ai-screen").innerText()).includes("The speech model is on this device"));
+    await page.goto(APP + "/settings");
+    await page.waitForTimeout(800);
+    check("and Settings says voice notes are transcribed here", (await page.locator(".settings-row", { hasText: "Voice notes" }).innerText()).includes("Transcribed on this device"));
+    await page.goto(voiceUrl);
+    await page.locator(".voice-block").waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+    await page.locator(".voice-head", { hasText: "Danish" }).waitFor({ timeout: 5000 }).catch(() => undefined);
+    check("asked, the device transcribes it: the transcript is the note's text, in its language", (await page.locator(".voice-input").inputValue()).startsWith("Det her er en tanke, sagt højt.") && (await page.locator(".voice-head").innerText()).includes("Danish"), await page.locator(".voice-block").innerText());
+    await page.waitForTimeout(900);
+    vr = await voiceRow();
+    check("the transcript is the block's content, with the model that wrote it", JSON.parse(vr?.content ?? '""').includes("And then a second one") && JSON.parse(vr?.props ?? "{}").model === "whisper-fake" && JSON.parse(vr?.props ?? "{}").language === "da", JSON.stringify(vr));
+    await page.locator(".voice-input").click();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type(" Rettet.");
+    await page.waitForTimeout(900);
+    vr = await voiceRow();
+    const voiceRevisions = (await q(`SELECT id FROM revisions WHERE block_id = '${vr?.id}'`)).length;
+    check("the author corrects it, and its changes are kept as any block's", JSON.parse(vr?.content ?? '""').endsWith("in English. Rettet.") && voiceRevisions >= 3, `${vr?.content} · ${voiceRevisions} revisions`);
+    await page.getByLabel("Play").click();
+    await page.getByLabel("Pause").waitFor({ timeout: 5000 }).catch(() => undefined);
+    check("the recording plays", (await page.getByLabel("Pause").count()) === 1, errors.join(" | "));
+    await page.getByLabel("Pause").click().catch(() => undefined);
+    // A second note, recorded with the model here: transcribed by itself when the recording ends.
+    await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+    await page.locator(".bn-editor").click({ position: { x: 60, y: 2 } });
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/voice");
+    await page.waitForTimeout(500);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    await page.locator(".voice-record").click();
+    await page.getByLabel("Stop recording").waitFor({ timeout: 5000 });
+    await page.waitForTimeout(1200);
+    await page.getByLabel("Stop recording").click();
+    await page.locator(".voice-block").last().locator(".voice-head", { hasText: "Danish" }).waitFor({ timeout: 6000 }).catch(() => undefined);
+    check("with the model here, a recording is transcribed by itself when it ends", (await page.locator(".voice-input").last().inputValue()).startsWith("Det her er en tanke"), await page.locator(".voice-block").last().innerText());
+    await page.waitForTimeout(900);
+    check("both voice notes are blocks of their own, each with its recording", (await q("SELECT b.id FROM blocks b JOIN voice_audio a ON a.block_id = b.id WHERE b.type = 'voice' AND b.deleted_at IS NULL")).length === 2);
 
     // Spec: LIB-23, LIB-24, LIB-27
     await page.setViewportSize({ width: 1200, height: 800 });

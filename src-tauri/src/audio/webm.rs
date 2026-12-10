@@ -207,9 +207,10 @@ pub fn webm_opus(track: &OpusTrack, title: &str, chapters: &[Chapter]) -> Vec<u8
     concat([header, elem(SEGMENT, &body)])
 }
 
-#[cfg(test)]
 pub mod read {
-    //! Just enough EBML reading to check what's written.
+    //! Just enough EBML reading to take back what's written: the tests
+    //! check a file with it, and a voice note's recording is read with it
+    //! to be transcribed (src/voice/sound.rs).
 
     /// The element at `at`: its id, where its data starts, and how long it is.
     pub fn element(b: &[u8], at: usize) -> Option<(u32, usize, usize)> {

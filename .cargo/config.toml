@@ -1,0 +1,6 @@
+[env]
+# whisper.cpp (voice notes, src-tauri/src/voice/) otherwise builds for the
+# very CPU it's built on (-march=native): an app built in CI would then stop
+# with an illegal instruction on a computer whose CPU lacks what the runner's
+# has. Off, it builds for x86-64 with AVX2 and plain ARMv8.
+GGML_NATIVE = "OFF"

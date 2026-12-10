@@ -10,6 +10,7 @@ const DiagnosticsPage = lazy(() => import("./screens/DiagnosticsPage"));
 const SettingsPage = lazy(() => import("./screens/SettingsPage"));
 const AiSettingsPage = lazy(() => import("./screens/AiSettingsPage"));
 const LeanSettingsPage = lazy(() => import("./screens/LeanSettingsPage"));
+const VoiceSettingsPage = lazy(() => import("./screens/VoiceSettingsPage"));
 const SyncPage = lazy(() => import("./screens/SyncPage"));
 const CostsPage = lazy(() => import("./screens/CostsPage"));
 const LibraryPage = lazy(() => import("./screens/LibraryPage"));
@@ -36,7 +37,7 @@ function screen(node: ReactNode) {
  * - `/chats`, `/chats/:id`, `/memory`: the assistant's chats, one chat, its memory
  * - `/audio`, `/audio/:id`: the audio library, and one recording in the player
  * - `/settings`, and nested in it `/settings/ai`, `/settings/lean`,
- *   `/settings/sync`, `/settings/costs` and `/settings/diagnostics`
+ *   `/settings/voice`, `/settings/sync`, `/settings/costs` and `/settings/diagnostics`
  *   (`/sync` and `/costs` lead there)
  */
 export const router = createBrowserRouter([
@@ -60,6 +61,8 @@ export const router = createBrowserRouter([
       // Spec: APP-8
       { path: "/settings/ai", element: screen(<AiSettingsPage />) },
       { path: "/settings/lean", element: screen(<LeanSettingsPage />) },
+      // Spec: VOICE-4
+      { path: "/settings/voice", element: screen(<VoiceSettingsPage />) },
       { path: "/settings/sync", element: screen(<SyncPage />) },
       { path: "/settings/costs", element: screen(<CostsPage />) },
       // Spec: DIAG-3

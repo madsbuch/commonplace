@@ -616,3 +616,21 @@ export const threadCommentVersions = sqliteTable(
   },
   (t) => [index("thread_comment_versions_comment").on(t.commentId), index("thread_comment_versions_item").on(t.itemId)],
 );
+
+// ---------------------------------------------------------------------------
+// Voice notes (src/blocks/voice.tsx, src-tauri/src/voice/)
+// ---------------------------------------------------------------------------
+
+// Spec: VOICE-2
+/**
+ * A voice note's recording: Opus in WebM, one row per block, keyed by the
+ * block's id. Kept apart from `blocks`, so a page never reads its sound to
+ * show its text. Written by Rust (src-tauri/src/voice/). The transcript is
+ * the block's own content.
+ */
+export const voiceAudio = sqliteTable("voice_audio", {
+  blockId: text("block_id").primaryKey(),
+  data: blob("data", { mode: "buffer" }).notNull(),
+  seconds: real("seconds").notNull(),
+  createdAt: text("created_at").notNull(),
+});

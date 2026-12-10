@@ -1,0 +1,84 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Voice note",
+  "summary": "A block the author speaks: its recording, and the transcript the device writes from it.",
+  "order": 6,
+  "description": "A thought said aloud becomes part of the book. The block keeps what was said, as sound, and what it says, as text the author can correct. The transcript is written on the device, after the recording ends, not while it runs.",
+  "stories": [
+    {
+      "id": "US-29",
+      "as": "an author with a thought and no keyboard at hand",
+      "want": "to say it into a page and have it written down",
+      "soThat": "the thought is in the book, in my words, before it's gone",
+      "requirements": [
+        "#VOICE-1",
+        "#VOICE-2",
+        "#VOICE-3",
+        "#VOICE-5",
+        "#VOICE-6"
+      ]
+    },
+    {
+      "id": "US-30",
+      "as": "an author who thinks aloud about what isn't settled yet",
+      "want": "what I say to stay on my own devices",
+      "soThat": "I can speak freely",
+      "requirements": [
+        "#VOICE-4",
+        "#VOICE-7",
+        "#VOICE-8"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "VOICE-1",
+      "text": "A voice note is a block the author records by speaking into the device. It holds the recording and its transcript."
+    },
+    {
+      "id": "VOICE-2",
+      "text": "A voice note's recording is kept, as Opus at `audio.bitrate`, and syncs: every device of the book plays it.",
+      "related": [
+        "#AUD-7"
+      ]
+    },
+    {
+      "id": "VOICE-3",
+      "text": "When a recording ends, the device that made it transcribes it by itself, as work in the background. Nothing is transcribed while the recording runs.",
+      "related": [
+        "#WORK-1"
+      ]
+    },
+    {
+      "id": "VOICE-4",
+      "text": "A voice note is transcribed on the device, by the speech model `voice.model`: neither the recording nor the transcript leaves the device other than by sync. Each device downloads the model once, when the author asks it to in Settings."
+    },
+    {
+      "id": "VOICE-5",
+      "text": "A voice note is transcribed in the language it's spoken in, found from the recording itself. Danish and English are among the languages."
+    },
+    {
+      "id": "VOICE-6",
+      "text": "The transcript is the block's text: the author can correct it, its changes are kept as any block's are, and the assistant reads it as it reads the rest of the page.",
+      "related": [
+        "#BOOK-5"
+      ]
+    },
+    {
+      "id": "VOICE-7",
+      "text": "A voice note without a transcript says so, and any device that has the model transcribes it when the author asks. The author can also have a voice note transcribed again, which replaces its transcript."
+    },
+    {
+      "id": "VOICE-8",
+      "text": "A device without the model still records and plays voice notes, and says where the model is downloaded."
+    }
+  ],
+  "values": [
+    {
+      "id": "voice.model",
+      "type": "text",
+      "value": "Whisper large-v3-turbo, quantized (q5_0)",
+      "description": "The speech model that transcribes voice notes, about 570 MB to download: the best of its size at Danish."
+    }
+  ]
+}

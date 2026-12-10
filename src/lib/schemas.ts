@@ -356,6 +356,34 @@ export const LeanSetupEventSchema = z.object({
 });
 
 // ---------------------------------------------------------------------------
+// Voice notes (src/lib/voice.ts): what Rust answers and says.
+// ---------------------------------------------------------------------------
+
+// Spec: VOICE-3, VOICE-5
+export const VoiceTranscriptSchema = z.object({ text: z.string(), language: z.string(), model: z.string(), seconds: z.number() });
+export type VoiceTranscript = z.infer<typeof VoiceTranscriptSchema>;
+
+// Spec: VOICE-4, VOICE-8
+export const VoiceModelStatusSchema = z.object({
+  name: z.string(),
+  present: z.boolean(),
+  bytes: z.number(),
+  received: z.number(),
+  downloading: z.boolean(),
+});
+export type VoiceModelStatus = z.infer<typeof VoiceModelStatusSchema>;
+
+export const VoiceModelEventSchema = z.object({
+  received: z.number(),
+  bytes: z.number(),
+  downloading: z.boolean(),
+  present: z.boolean().optional(),
+  error: z.string().nullable().optional(),
+});
+
+export const VoiceProgressSchema = z.object({ blockId: z.string(), progress: z.number() });
+
+// ---------------------------------------------------------------------------
 // The audio library (src/lib/audio.ts): recordings as stored (strict).
 // ---------------------------------------------------------------------------
 

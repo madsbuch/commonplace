@@ -291,6 +291,36 @@ export async function applySave(
   return next;
 }
 
+// Spec: VOICE-6
+/**
+ * Writes what a voice note yielded (its recording's length, its transcript)
+ * to its block's row, with a revision, when no editor holds the block to
+ * write it through. False when the block isn't there (not saved yet, or gone).
+ */
+export async function writeVoiceNote(
+  blockId: string,
+  change: { seconds?: number; text?: string; language?: string; model?: string },
+): Promise<boolean> {
+  const row = await loadBlock(blockId);
+  if (!row || row.type !== "voice" || row.deletedAt) return false;
+  const props = { ...parseProps(row.props) };
+  if (change.seconds !== undefined) props["seconds"] = change.seconds;
+  if (change.language !== undefined) props["language"] = change.language;
+  if (change.model !== undefined) props["model"] = change.model;
+  const s: Snapshot = {
+    type: row.type,
+    parentId: row.parentId,
+    position: row.position,
+    props: canonical(props),
+    content: change.text !== undefined ? canonical(change.text) : row.content,
+  };
+  if (s.props === row.props && s.content === row.content) return true;
+  const at = nowIso();
+  await upsertBlock({ ...s, id: blockId, isNew: false }, at);
+  await writeRevision(blockId, await pageOfBlock(blockId), s, false, at);
+  return true;
+}
+
 /** The position after the last live child of `parentId`. */
 async function endPosition(parentId: string | null): Promise<string> {
   const rows = z

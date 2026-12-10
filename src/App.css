@@ -2929,3 +2929,156 @@ html.phone-scanning body > *:not(.phone-scan-overlay) {
     margin-left: 20px;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Voice notes (VOICE-1 to VOICE-8): the recording's controls over its
+   transcript, which reads as the page's text does.
+   --------------------------------------------------------------------------- */
+.voice-block {
+  width: 100%;
+  margin: 6px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--sidebar) 55%, var(--bg));
+  font-family: var(--font-ui);
+}
+.voice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.voice-fill {
+  flex: 1;
+}
+.voice-record {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px 6px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--bg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.voice-record:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.voice-round {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+}
+.voice-round.recording {
+  border-color: var(--lean-error);
+  color: var(--lean-error);
+}
+.voice-live {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--lean-error);
+  animation: lean-pulse 1.2s ease-in-out infinite;
+}
+.voice-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.voice-level {
+  flex: 1;
+  min-width: 40px;
+  max-width: 220px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.voice-level > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 90ms linear;
+}
+.voice-seek {
+  flex: 1;
+  min-width: 60px;
+  accent-color: var(--accent);
+}
+.voice-status {
+  white-space: nowrap;
+}
+.voice-status.busy {
+  animation: lean-pulse 1.2s ease-in-out infinite;
+}
+.voice-quiet {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--muted);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.voice-quiet.strong {
+  color: var(--accent);
+}
+.voice-problem {
+  margin: 0;
+  padding: 0 12px 8px;
+  font-size: 13px;
+  color: var(--lean-error);
+}
+/* The transcript: a textarea over its own text in one grid cell, so it's as
+   tall as what it holds. */
+.voice-text {
+  display: grid;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.voice-text::after,
+.voice-input {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  font-family: var(--font-book);
+  font-size: inherit;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.voice-text::after {
+  content: attr(data-value) " ";
+  visibility: hidden;
+}
+.voice-input {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  overflow: hidden;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+}
+.voice-input::placeholder {
+  color: var(--muted);
+}

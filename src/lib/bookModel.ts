@@ -524,6 +524,14 @@ export function toMarkdown(blocks: readonly DocBlock[], pageTitle: (id: string) 
         lines.push(`${indent}\`\`\`lean\n${name ? `-- Book.${name}\n` : ""}${str(b.content)}\n${indent}\`\`\``);
         break;
       }
+      // Spec: VOICE-6
+      case "voice": {
+        const said = str(b.content).trim();
+        const seconds = typeof b.props["seconds"] === "number" ? Math.round(b.props["seconds"]) : 0;
+        const what = seconds > 0 ? `Voice note, ${seconds} s` : "Voice note";
+        lines.push(said ? `${indent}> (${what}) ${said.replace(/\n+/g, `\n${indent}> `)}` : `${indent}> (${what}, ${seconds > 0 ? "not transcribed yet" : "nothing recorded yet"})`);
+        break;
+      }
       case PAGE_TYPE:
         lines.push(`${indent}[[${pageTitle(b.id)}]]`);
         break;

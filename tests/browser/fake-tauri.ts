@@ -150,6 +150,15 @@ const lanStarts: unknown[] = [];
 // What the checks shared to the app, until it takes it (`plugin:share-target|take`).
 const sharesWaiting: unknown[] = [];
 let offerShown = false;
+// Spec: VOICE-1, VOICE-4
+// Voice notes as Rust keeps them: what each recording under way has been
+// handed, and whether the speech model is "here" (the checks download it).
+const voiceRecording = new Map<string, { rate: number; samples: number; pushes: number }>();
+const voiceLog: { blockId: string; rate: number; samples: number; pushes: number }[] = [];
+let voiceModelHere = false;
+const VOICE_MODEL_BYTES = 574_041_195;
+/** What the stand-in speech model "hears" in every recording. */
+const VOICE_HEARD = "Det her er en tanke, sagt højt.\n\nAnd then a second one, in English.";
 let running: { id: string; title: string; since: number }[] = [];
 
 // Spec: LIB-23
@@ -402,6 +411,7 @@ if (import.meta.main) {
       if (url.pathname === "/fake-joins") return Response.json(joins, { headers: cors });
       if (url.pathname === "/fake-work") return Response.json({ log: workLog, running }, { headers: cors });
       if (url.pathname === "/fake-lan") return Response.json(lanStarts, { headers: cors });
+      if (url.pathname === "/fake-voice") return Response.json(voiceLog, { headers: cors });
       if (url.pathname === "/fake-share") {
         sharesWaiting.push(await req.json());
         return Response.json({ ok: true }, { headers: cors });
@@ -673,6 +683,62 @@ if (import.meta.main) {
           const row = z.object({ data: z.instanceof(Uint8Array) }).optional().parse(db.query("SELECT data FROM recording_files WHERE recording_id = ?").get(String(args["id"])) ?? undefined);
           if (!row) return Response.json({ err: "this recording hasn't reached this device yet" }, { headers: cors });
           return Response.json({ ok: Buffer.from(row.data).toString("base64") }, { headers: cors });
+        }
+        // Spec: VOICE-1, VOICE-2
+        // A recording as Rust takes it in: the samples counted, and at the end
+        // our encoder's own output kept as its sound.
+        if (cmd === "voice_begin") {
+          voiceRecording.set(String(args["blockId"]), { rate: 0, samples: 0, pushes: 0 });
+          return Response.json({ ok: null }, { headers: cors });
+        }
+        if (cmd === "voice_push") {
+          const r = voiceRecording.get(String(args["blockId"]));
+          if (!r) return Response.json({ err: "this voice note isn't being recorded" }, { headers: cors });
+          r.rate = Number(args["rate"]);
+          r.samples += Buffer.from(String(args["data"]), "base64").length / 2;
+          r.pushes += 1;
+          return Response.json({ ok: null }, { headers: cors });
+        }
+        if (cmd === "voice_cancel") {
+          voiceRecording.delete(String(args["blockId"]));
+          return Response.json({ ok: null }, { headers: cors });
+        }
+        if (cmd === "voice_finish") {
+          const blockId = String(args["blockId"]);
+          const r = voiceRecording.get(blockId);
+          voiceRecording.delete(blockId);
+          const seconds = r && r.rate > 0 ? r.samples / r.rate : 0;
+          if (!r || seconds < 0.3) return Response.json({ err: "nothing was recorded" }, { headers: cors });
+          voiceLog.push({ blockId, ...r });
+          db.query("INSERT OR REPLACE INTO voice_audio (block_id, data, seconds, created_at) VALUES (?, ?, ?, ?)").run(
+            blockId,
+            readFileSync(new URL("fixtures/speech.webm", import.meta.url)),
+            seconds,
+            new Date().toISOString(),
+          );
+          return Response.json({ ok: seconds }, { headers: cors });
+        }
+        if (cmd === "voice_audio") {
+          const row = z.object({ data: z.instanceof(Uint8Array) }).optional().parse(db.query("SELECT data FROM voice_audio WHERE block_id = ?").get(String(args["blockId"])) ?? undefined);
+          if (!row) return Response.json({ err: "this voice note's recording hasn't reached this device yet" }, { headers: cors });
+          return Response.json({ ok: Buffer.from(row.data).toString("base64") }, { headers: cors });
+        }
+        // Spec: VOICE-3, VOICE-4
+        if (cmd === "voice_transcribe") {
+          if (!voiceModelHere) return Response.json({ err: "the speech model isn't on this device yet" }, { headers: cors });
+          const row = z.object({ seconds: z.number() }).optional().parse(db.query("SELECT seconds FROM voice_audio WHERE block_id = ?").get(String(args["blockId"])) ?? undefined);
+          if (!row) return Response.json({ err: "this voice note's recording hasn't reached this device yet" }, { headers: cors });
+          return Response.json({ ok: { text: VOICE_HEARD, language: "da", model: "whisper-fake", seconds: row.seconds } }, { headers: cors });
+        }
+        if (cmd === "voice_model_status") {
+          return Response.json(
+            { ok: { name: "whisper-fake", present: voiceModelHere, bytes: VOICE_MODEL_BYTES, received: voiceModelHere ? VOICE_MODEL_BYTES : 0, downloading: false } },
+            { headers: cors },
+          );
+        }
+        if (cmd === "voice_model_download" || cmd === "voice_model_remove") {
+          voiceModelHere = cmd === "voice_model_download";
+          return Response.json({ ok: null }, { headers: cors });
         }
         if (cmd === "lean_status") {
           return Response.json({ ok: { lake: "/home/fake/.elan/bin/lake", ready: true, toolchain: "leanprover/lean4:v4.99.0", settingUp: false, workspace: "/fake/lean" } }, { headers: cors });

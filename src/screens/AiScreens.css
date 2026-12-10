@@ -331,3 +331,11 @@
   border-radius: 6px;
   user-select: text;
 }
+
+/* Settings → Voice notes: the speech model arriving. */
+.voice-download {
+  width: 100%;
+  max-width: 420px;
+  height: 6px;
+  accent-color: var(--accent);
+}

@@ -352,6 +352,15 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    voice_audio (block_id) {
+        block_id -> Text,
+        data -> Binary,
+        seconds -> Double,
+        created_at -> Text,
+    }
+}
+
 diesel::allow_tables_to_appear_in_same_query!(
     affiliations,
     ai_usage,
@@ -384,4 +393,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     thread_comment_versions,
     thread_comments,
     threads,
+    voice_audio,
 );
