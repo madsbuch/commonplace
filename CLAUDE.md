@@ -389,7 +389,11 @@ the transcript (none until it's transcribed). The settings route is
   CMake and clang build it, for Android with the NDK), one recording at a
   time, as `Work`. The language is found from the first stretch and held for
   the rest. Computers decode with a beam of 5, phones greedily on at most 4
-  threads. `voice-progress` says how far it is. `voice_transcribe` answers
+  threads. A stretch under 30 s is heard through a narrower window
+  (`audio_ctx`, `window`: its length and a little more; the work is the
+  window's, not the speech's), and the language is found through it too
+  (`narrow`: whisper.cpp finds it through the window its state last used, so
+  a second of silence goes first). `voice-progress` says how far it is. `voice_transcribe` answers
   with the transcript; the frontend writes it.
 - The model is `voice.model` (`ggml-large-v3-turbo-q5_0.bin`, 574 MB), fetched
   from Hugging Face into `<app data>/whisper/` when the author asks
@@ -398,7 +402,12 @@ the transcript (none until it's transcribed). The settings route is
   says how far. Nothing but the request for the file goes out.
 - `.cargo/config.toml` sets `GGML_NATIVE=OFF`: whisper.cpp otherwise builds
   for the CPU of the machine that builds it, and CI's builds would stop with
-  an illegal instruction elsewhere.
+  an illegal instruction elsewhere. It also sets `GGML_CPU_ARM_ARCH`
+  (ARMv8.2 with dot product and half floats: phones since 2018, Apple's
+  chips), without which a phone transcribes several times slower. The build
+  script doesn't see these change: clean `whisper-rs-sys`, and give CI's
+  Rust cache a new `shared-key`. whisper.cpp needs macOS 10.15
+  (`bundle.macOS.minimumSystemVersion`).
 - With a model and a WAV at hand, `VOICE_TEST_MODEL=… VOICE_TEST_WAV=…
   [VOICE_TEST_SAYS=…] cargo test speech_recorded -- --nocapture` records the
   WAV through the encoder and transcribes it; without them it does nothing.

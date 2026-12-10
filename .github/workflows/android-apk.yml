@@ -66,7 +66,10 @@ jobs:
           workspaces: |
             src-tauri
             tools/sqlite-android-compat
-          shared-key: android
+          # Named for how whisper.cpp is built (.cargo/config.toml): its build
+          # script doesn't see that change, so a cache from before would keep
+          # the old build.
+          shared-key: android-armv82
           # Keep what compiled even when a later step fails.
           cache-on-failure: true
 

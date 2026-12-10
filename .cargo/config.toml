@@ -2,5 +2,11 @@
 # whisper.cpp (voice notes, src-tauri/src/voice/) otherwise builds for the
 # very CPU it's built on (-march=native): an app built in CI would then stop
 # with an illegal instruction on a computer whose CPU lacks what the runner's
-# has. Off, it builds for x86-64 with AVX2 and plain ARMv8.
+# has. Off, it builds for x86-64 with AVX2, and for ARM as said below.
 GGML_NATIVE = "OFF"
+# ARM (phones, Apple's chips): ARMv8.2 with its dot product and half-float
+# instructions, which the model's arithmetic is several times slower without.
+# Every phone chip since 2018 has them; an older one stops when it transcribes.
+# The build script doesn't notice this changing: clean whisper-rs-sys (in CI,
+# a new `shared-key` for the cache) when it does.
+GGML_CPU_ARM_ARCH = "armv8.2-a+dotprod+fp16"

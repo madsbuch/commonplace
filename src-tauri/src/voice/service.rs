@@ -58,6 +58,39 @@ fn threads() -> i32 {
     n.clamp(1, most) as i32
 }
 
+/// The model listens through a window of 30 s (this many steps, 50 a second),
+/// and the work is the window's, however little is said in it.
+const WINDOW_WHOLE: i32 = 1500;
+/// A narrower window than this hears worse.
+const WINDOW_LEAST: i32 = 384;
+
+/// The window for a stretch of `seconds`: its length and a little more, so a
+/// short note isn't listened to as if it were 30 s. A 4 s note is heard in a
+/// quarter of the window, at well under a quarter of the work.
+fn window(seconds: f64) -> i32 {
+    let steps = (seconds * 50.0).ceil() as i32 + 128;
+    ((steps + 63) / 64 * 64).clamp(WINDOW_LEAST, WINDOW_WHOLE)
+}
+
+/// Has the model find the language through `window` too. whisper.cpp finds it
+/// with a pass through the window its state last transcribed with (the whole
+/// one, the first time), before it takes up the one asked for; a second of
+/// silence transcribed first leaves the narrow one behind, for a fraction of
+/// what the whole pass costs. If that fails, the language is found the slow way.
+fn narrow(state: &mut whisper_rs::WhisperState, window: i32) {
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_n_threads(threads());
+    params.set_language(Some("en"));
+    params.set_audio_ctx(window);
+    params.set_single_segment(true);
+    params.set_no_context(true);
+    params.set_print_special(false);
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    params.set_print_timestamps(false);
+    let _ = state.full(params, &vec![0.0; MODEL_SHORTEST]);
+}
+
 // Spec: VOICE-4, VOICE-5
 /// Transcribes a stored recording with the model at `model`, telling how far it is (0 to 1).
 pub fn hear(model: &Path, webm: &[u8], tell: Arc<dyn Fn(f64) + Send + Sync>) -> Result<(String, String)> {
@@ -72,6 +105,10 @@ pub fn hear(model: &Path, webm: &[u8], tell: Arc<dyn Fn(f64) + Send + Sync>) -> 
     let mut heard: Vec<Heard> = Vec::new();
     while let Some((start, mut pcm)) = stretches.next_stretch()? {
         let length = pcm.len() as f64 / MODEL_RATE as f64;
+        let window = window(length);
+        if language.is_none() && window < WINDOW_WHOLE {
+            narrow(&mut state, window);
+        }
         if pcm.len() < MODEL_SHORTEST {
             pcm.resize(MODEL_SHORTEST, 0.0);
         }
@@ -88,6 +125,7 @@ pub fn hear(model: &Path, webm: &[u8], tell: Arc<dyn Fn(f64) + Send + Sync>) -> 
         params.set_print_timestamps(false);
         params.set_suppress_blank(true);
         params.set_suppress_nst(true);
+        params.set_audio_ctx(window);
         let telling = tell.clone();
         params.set_progress_callback_safe(move |percent: i32| {
             telling(((start + length * f64::from(percent.clamp(0, 100)) / 100.0) / total).min(1.0));
@@ -270,11 +308,25 @@ mod tests {
         let (webm, seconds, _) = stream.finish("Voice note").unwrap();
         let furthest = Arc::new(Mutex::new(0.0f64));
         let seen = furthest.clone();
+        let began = std::time::Instant::now();
         let (text, language) = hear(Path::new(&model), &webm, Arc::new(move |p| *seen.lock().unwrap() = p)).unwrap();
-        eprintln!("{seconds:.1} s, {language}: {text}");
+        eprintln!("{seconds:.1} s, heard in {:.0} s, {language}: {text}", began.elapsed().as_secs_f64());
         assert_eq!(*furthest.lock().unwrap(), 1.0);
         if let Ok(says) = std::env::var("VOICE_TEST_SAYS") {
             assert!(text.to_lowercase().contains(&says.to_lowercase()), "heard: {text}");
+        }
+    }
+
+    // Spec: VOICE-3
+    #[test]
+    fn a_short_note_is_heard_through_a_narrow_window() {
+        assert_eq!(window(4.0), 384);
+        assert_eq!(window(8.2), 576);
+        assert_eq!(window(20.0), 1152);
+        assert_eq!(window(29.0), WINDOW_WHOLE);
+        assert_eq!(window(300.0), WINDOW_WHOLE);
+        for seconds in [0.5, 4.0, 11.0, 27.4] {
+            assert!(f64::from(window(seconds)) / 50.0 >= seconds + 2.0, "{seconds} s fits its window with room to spare");
         }
     }
 
