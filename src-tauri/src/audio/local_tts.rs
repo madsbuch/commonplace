@@ -212,9 +212,17 @@ fn part_of(dir: &Path, file: &str) -> PathBuf {
     dir.join(format!("{file}.part"))
 }
 
-/// Locates a bundled worker binary in Tauri resources, beside the running executable, or in dev `binaries/`.
+/// Locates a bundled worker binary (or its zipped Linux resource archive) in
+/// Tauri resources, beside the running executable, or in dev `binaries/`.
 fn find_bundled_binary(app: &AppHandle, base: &str) -> Option<PathBuf> {
     if let Ok(res_dir) = app.path().resource_dir() {
+        #[cfg(target_os = "linux")]
+        {
+            let zipped = res_dir.join("tts").join(format!("{base}.zip"));
+            if zipped.is_file() {
+                return Some(zipped);
+            }
+        }
         let in_res = res_dir.join("tts").join(base);
         if in_res.is_file() {
             return Some(in_res);
@@ -253,10 +261,44 @@ fn find_bundled_binary(app: &AppHandle, base: &str) -> Option<PathBuf> {
     None
 }
 
-/// Ensures `src` is executable; when a Linux `.deb` package installs a bundled
-/// resource as `0o644`, stages a `0o755` copy inside `root/bin` and keeps it
-/// in sync across app upgrades.
+#[cfg(target_os = "linux")]
+fn extract_zipped_worker(zip_path: &Path, root: &Path, base: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let (hasher, _) = hash_so_far(zip_path)?;
+    let zip_hash = hex_of(hasher);
+    let bin_dir = root.join("bin");
+    let dest = bin_dir.join(base);
+    let stamp = bin_dir.join(format!("{base}.sha256"));
+    let ready = std::fs::metadata(&dest)
+        .ok()
+        .is_some_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        && std::fs::read_to_string(&stamp).ok().as_deref().map(str::trim) == Some(zip_hash.as_str());
+    if ready {
+        return Ok(dest);
+    }
+    std::fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(zip_path).map_err(|e| format!("couldn't open bundled worker archive: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("invalid bundled worker archive: {e}"))?;
+    let mut entry = archive.by_index(0).map_err(|e| format!("empty bundled worker archive: {e}"))?;
+    let tmp = bin_dir.join(format!("{base}.tmp"));
+    {
+        let mut out = std::fs::File::create(&tmp).map_err(|e| format!("couldn't write worker binary: {e}"))?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| format!("couldn't extract worker binary: {e}"))?;
+    }
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("couldn't mark worker executable: {e}"))?;
+    std::fs::rename(&tmp, &dest).map_err(|e| format!("couldn't place worker binary: {e}"))?;
+    let _ = std::fs::write(&stamp, format!("{zip_hash}\n"));
+    Ok(dest)
+}
+
+/// Ensures `src` is executable: extracts zipped Linux worker archives or stages
+/// a `0o755` copy inside `root/bin` when a package installs resources as `0o644`.
 fn prepare_executable(src: &Path, root: &Path, base: &str) -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if src.extension().is_some_and(|e| e == "zip") {
+        return extract_zipped_worker(src, root, base);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -873,7 +915,12 @@ impl LocalTtsService {
                 (bin, "commonplace-tts", false)
             }
         };
-        let bin = prepare_executable(&raw_bin, &root, bin_name)?;
+        let bin = {
+            let root_clone = root.clone();
+            tauri::async_runtime::spawn_blocking(move || prepare_executable(&raw_bin, &root_clone, bin_name))
+                .await
+                .map_err(|e| e.to_string())??
+        };
 
         let mut cmd = Command::new(&bin);
         cmd.arg("--model-dir")

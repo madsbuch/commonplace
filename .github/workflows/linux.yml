@@ -30,7 +30,7 @@ jobs:
       - name: Install system dependencies and CUDA 12.4 build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf zip
           wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
           rm -f cuda-keyring_1.1-1_all.deb
@@ -66,9 +66,14 @@ jobs:
           mkdir -p src-tauri/binaries
           cargo build --release --manifest-path tools/commonplace-tts/Cargo.toml
           cp tools/commonplace-tts/target/release/commonplace-tts src-tauri/binaries/commonplace-tts
+          chmod +x src-tauri/binaries/commonplace-tts
+          rm -f src-tauri/binaries/commonplace-tts.zip
+          zip -j -9 src-tauri/binaries/commonplace-tts.zip src-tauri/binaries/commonplace-tts
           cargo build --release --manifest-path tools/commonplace-tts/Cargo.toml --features cuda
           cp tools/commonplace-tts/target/release/commonplace-tts src-tauri/binaries/commonplace-tts-cuda
-          chmod +x src-tauri/binaries/commonplace-tts src-tauri/binaries/commonplace-tts-cuda
+          chmod +x src-tauri/binaries/commonplace-tts-cuda
+          rm -f src-tauri/binaries/commonplace-tts-cuda.zip
+          zip -j -9 src-tauri/binaries/commonplace-tts-cuda.zip src-tauri/binaries/commonplace-tts-cuda
 
       - name: Build app
         env:
@@ -77,7 +82,7 @@ jobs:
           VITE_BUILD_COMMIT: ${{ github.sha }}
         run: |
           export VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          bun run --bun tauri build --config src-tauri/tauri.linux-tts.conf.json --bundles deb,appimage
+          bun run --bun tauri build --verbose --config src-tauri/tauri.linux-tts.conf.json --bundles deb,appimage
 
       - uses: actions/upload-artifact@v6
         with:
