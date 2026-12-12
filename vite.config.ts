@@ -63,8 +63,10 @@ function pdfjsResources(): Plugin {
 // Spec: SRCH-4, SRCH-6
 function ortResources(): Plugin {
   const require = createRequire(import.meta.url);
-  const distDir = join(dirname(require.resolve("onnxruntime-web/package.json")), "dist");
-  const files = ["ort-wasm-simd-threaded.wasm", "ort-wasm-simd-threaded.mjs"];
+  const files = ["ort-wasm-simd-threaded.wasm", "ort-wasm-simd-threaded.mjs"] as const;
+  const resolved = new Map<string, string>(
+    files.map((name) => [name, require.resolve(`onnxruntime-web/${name}`)]),
+  );
   const base = "/ort/";
   return {
     name: "commonplace-ort-resources",
@@ -73,12 +75,12 @@ function ortResources(): Plugin {
         const url = (req.url ?? "").split("?")[0] ?? "";
         if (!url.startsWith(base)) return next();
         const name = decodeURIComponent(url.slice(base.length));
-        if (!files.includes(name)) {
+        const file = resolved.get(name);
+        if (!file) {
           res.statusCode = 404;
           res.end();
           return;
         }
-        const file = resolve(distDir, name);
         void readFile(file).then(
           (buf) => {
             res.setHeader("Content-Type", name.endsWith(".wasm") ? "application/wasm" : "text/javascript");
@@ -95,8 +97,8 @@ function ortResources(): Plugin {
       // Spec: SRCH-6
       // The Android APK carries no embedding runtime.
       if (process.env.TAURI_ENV_PLATFORM === "android") return;
-      for (const name of files) {
-        this.emitFile({ type: "asset", fileName: `ort/${name}`, source: await readFile(join(distDir, name)) });
+      for (const [name, file] of resolved) {
+        this.emitFile({ type: "asset", fileName: `ort/${name}`, source: await readFile(file) });
       }
     },
   };
