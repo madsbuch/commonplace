@@ -268,12 +268,13 @@ fn prepare_executable(src: &Path, root: &Path, base: &str) -> Result<PathBuf> {
         std::fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
         let dest = bin_dir.join(base);
         let up_to_date = std::fs::metadata(&dest).ok().is_some_and(|dm| {
-            dm.len() == meta.len()
-                && dm.permissions().mode() & 0o111 != 0
-                && matches!(
-                    (hash_so_far(src), hash_so_far(&dest)),
-                    (Ok((a, _)), Ok((b, _))) if hex_of(a) == hex_of(b)
-                )
+            if dm.len() != meta.len() || dm.permissions().mode() & 0o111 == 0 {
+                return false;
+            }
+            match (hash_so_far(src), hash_so_far(&dest)) {
+                (Ok((a, _)), Ok((b, _))) => hex_of(a) == hex_of(b),
+                _ => false,
+            }
         });
         if !up_to_date {
             let tmp = bin_dir.join(format!("{base}.tmp"));
@@ -826,12 +827,12 @@ impl LocalTtsService {
                 let Some(svc) = weak.upgrade() else {
                     break;
                 };
-                if let Ok(mut guard) = svc.worker.try_lock() {
-                    if guard.as_ref().is_some_and(|w| w.last_used.elapsed() >= IDLE_UNLOAD) {
-                        if let Some(worker) = guard.take() {
-                            worker.stop().await;
-                        }
-                    }
+                let expired = match svc.worker.try_lock() {
+                    Ok(mut guard) if guard.as_ref().is_some_and(|w| w.last_used.elapsed() >= IDLE_UNLOAD) => guard.take(),
+                    _ => None,
+                };
+                if let Some(worker) = expired {
+                    worker.stop().await;
                 }
             }
         });
