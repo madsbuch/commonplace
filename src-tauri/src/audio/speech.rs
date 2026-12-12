@@ -30,11 +30,64 @@ pub fn transient_status(status: u16) -> bool {
 
 pub const SPEECH_URL: &str = "https://openrouter.ai/api/v1/audio/speech";
 
+/// Where a passage is spoken: OpenRouter cloud TTS (Gemini prompt wrapper + API key)
+/// or a device-local OpenAI-compatible TTS server (e.g. Qwen3-TTS, Kokoro).
+#[derive(Debug, Clone, Copy)]
+pub enum SpeechTarget<'a> {
+    OpenRouter { key: &'a str },
+    Local { url: &'a str, instructions: Option<&'a str> },
+}
+
 /// Speech as it came: mono 16-bit samples at `rate`.
 #[derive(Debug, PartialEq)]
 pub struct Speech {
     pub rate: u32,
     pub pcm: Vec<i16>,
+}
+
+/// Encodes mono 16-bit PCM [`Speech`] as a RIFF/WAVE buffer (for local voice previews).
+pub fn encode_wav(speech: &Speech) -> Vec<u8> {
+    let data_bytes = (speech.pcm.len() * 2) as u32;
+    let byte_rate = speech.rate * 2;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36u32.saturating_add(data_bytes)).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&speech.rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for s in &speech.pcm {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+/// JSON request body for either OpenRouter (with Gemini's narrator prompt) or a
+/// local OpenAI-compatible TTS server (raw passage text + optional `instructions`).
+pub fn request_body(target: SpeechTarget<'_>, model: &str, voice: &str, text: &str) -> Value {
+    match target {
+        SpeechTarget::OpenRouter { .. } => {
+            json!({ "model": model, "input": speech_input(text), "voice": voice, "response_format": "pcm" })
+        }
+        SpeechTarget::Local { instructions, .. } => {
+            let mut map = serde_json::Map::new();
+            map.insert("model".into(), json!(model));
+            map.insert("input".into(), json!(text));
+            map.insert("voice".into(), json!(voice));
+            map.insert("response_format".into(), json!("wav"));
+            if let Some(instr) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
+                map.insert("instructions".into(), json!(instr));
+            }
+            Value::Object(map)
+        }
+    }
 }
 
 // Spec: AUD-3, AUD-5
@@ -101,21 +154,38 @@ pub fn parse_audio(content_type: &str, body: &[u8]) -> Result<Speech> {
 }
 
 // Spec: AUD-5
-/// One passage, spoken.
-pub async fn speak(client: &reqwest::Client, key: &str, model: &str, voice: &str, text: &str) -> std::result::Result<Speech, SpeakError> {
-    let body = json!({ "model": model, "input": speech_input(text), "voice": voice, "response_format": "pcm" });
-    let res = client
-        .post(SPEECH_URL)
-        .bearer_auth(key)
-        .header("Content-Type", "application/json")
-        .header("HTTP-Referer", "https://github.com/madsbuch/commonplace")
-        .header("X-Title", "Commonplace")
+/// One passage, spoken through either OpenRouter or a local OpenAI-compatible TTS server.
+pub async fn speak_at(
+    client: &reqwest::Client,
+    target: SpeechTarget<'_>,
+    model: &str,
+    voice: &str,
+    text: &str,
+) -> std::result::Result<Speech, SpeakError> {
+    let (url, label) = match target {
+        SpeechTarget::OpenRouter { .. } => (SPEECH_URL, "OpenRouter"),
+        SpeechTarget::Local { url, .. } => {
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(SpeakError::lasting("the local speech server URL must start with http:// or https://".into()));
+            }
+            (url, "the local speech server")
+        }
+    };
+    let body = request_body(target, model, voice, text);
+    let mut req = client.post(url).header("Content-Type", "application/json");
+    if let SpeechTarget::OpenRouter { key } = target {
+        req = req
+            .bearer_auth(key)
+            .header("HTTP-Referer", "https://github.com/madsbuch/commonplace")
+            .header("X-Title", "Commonplace");
+    }
+    let res = req
         .body(body.to_string())
         .send()
         .await
         // Spec: WORK-4
         // What the network said, all of it: "error sending request" alone doesn't say why.
-        .map_err(|e| SpeakError { message: format!("couldn't reach OpenRouter: {}", crate::diagnostics::chain(&e)), transient: true })?;
+        .map_err(|e| SpeakError { message: format!("couldn't reach {label}: {}", crate::diagnostics::chain(&e)), transient: true })?;
     let status = res.status();
     let content_type = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let bytes = res
@@ -127,9 +197,16 @@ pub async fn speak(client: &reqwest::Client, key: &str, model: &str, voice: &str
             .ok()
             .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| String::from_utf8_lossy(&bytes).chars().take(300).collect());
-        return Err(SpeakError { message: format!("OpenRouter said {status}: {message}"), transient: transient_status(status.as_u16()) });
+        return Err(SpeakError { message: format!("{label} said {status}: {message}"), transient: transient_status(status.as_u16()) });
     }
     parse_audio(&content_type, &bytes).map_err(SpeakError::lasting)
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+/// Convenience wrapper for OpenRouter speech calls.
+pub async fn speak(client: &reqwest::Client, key: &str, model: &str, voice: &str, text: &str) -> std::result::Result<Speech, SpeakError> {
+    speak_at(client, SpeechTarget::OpenRouter { key }, model, voice, text).await
 }
 
 #[cfg(test)]
@@ -179,5 +256,34 @@ mod tests {
         let input = speech_input("Attention is all you need.");
         assert!(input.ends_with("\n\nAttention is all you need."));
         assert!(input.contains("Say exactly this and nothing else"));
+    }
+
+    #[test]
+    fn local_speech_sends_raw_text_and_optional_instructions() {
+        let with_instr = request_body(
+            SpeechTarget::Local { url: "http://127.0.0.1:8880/v1/audio/speech", instructions: Some("Calm narrator.") },
+            "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+            "Ryan",
+            "Attention is all you need.",
+        );
+        assert_eq!(with_instr["input"], "Attention is all you need.");
+        assert_eq!(with_instr["voice"], "Ryan");
+        assert_eq!(with_instr["response_format"], "wav");
+        assert_eq!(with_instr["instructions"], "Calm narrator.");
+
+        let plain = request_body(
+            SpeechTarget::Local { url: "http://127.0.0.1:8880/v1/audio/speech", instructions: Some("   ") },
+            "kokoro",
+            "af_heart",
+            "Hello world.",
+        );
+        assert!(plain.get("instructions").is_none());
+    }
+
+    #[test]
+    fn encoded_wav_round_trips_through_parse_audio() {
+        let speech = Speech { rate: 24_000, pcm: vec![0, 1200, -1200, 32767, -32768] };
+        let wav = encode_wav(&speech);
+        assert_eq!(parse_audio("audio/wav", &wav).unwrap(), speech);
     }
 }

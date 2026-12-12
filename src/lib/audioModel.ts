@@ -15,6 +15,29 @@ export const DEFAULT_VOICE = "Charon";
 /** `audio.script-model` in the spec. */
 export const DEFAULT_SCRIPT_MODEL = "anthropic/claude-haiku-5.5";
 
+/** Recommended preset for a local Qwen3-TTS 1.7B server on a desktop GPU (AUD-5). */
+export const QWEN3_TTS_DEFAULTS = {
+  url: "http://127.0.0.1:8880/v1/audio/speech",
+  model: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+  voice: "narrator",
+  instruct:
+    "A warm, natural American male narrator in his mid-30s, speaking like an engaging, thoughtful science podcast host. Gently upbeat, clear, and conversational at a steady brisk pace, relaxed and never theatrical.",
+} as const;
+
+/** Preset voices supported by `scripts/qwen3-tts-server.py` (VoiceDesign, Base, and CustomVoice). */
+export const LOCAL_VOICE_SUGGESTIONS: readonly { name: string; note: string }[] = [
+  { name: "narrator", note: "Qwen3-TTS · VoiceDesign / cloned Base voice" },
+  { name: "Ryan", note: "Qwen3-TTS CustomVoice · English" },
+  { name: "Aiden", note: "Qwen3-TTS CustomVoice · English" },
+  { name: "Vivian", note: "Qwen3-TTS CustomVoice · bright" },
+  { name: "Serena", note: "Qwen3-TTS CustomVoice · warm" },
+  { name: "Dylan", note: "Qwen3-TTS CustomVoice · expressive" },
+  { name: "Eric", note: "Qwen3-TTS CustomVoice · lively" },
+  { name: "Uncle_Fu", note: "Qwen3-TTS CustomVoice · deep" },
+  { name: "Ono_Anna", note: "Qwen3-TTS CustomVoice · playful" },
+  { name: "Sohee", note: "Qwen3-TTS CustomVoice · warm" },
+];
+
 /** The speech model's voices, and what each sounds like. */
 export const VOICES: readonly { name: string; character: string }[] = [
   { name: "Charon", character: "informative" },

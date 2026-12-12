@@ -28,12 +28,13 @@ import {
   timeline,
   titleWords,
 } from "./audioModel";
-import { getSetting, nowIso, setSetting, store } from "./db";
+import { deleteSetting, getSetting, nowIso, setSetting, store } from "./db";
 import { derivedId, newId } from "./ids";
 import { bytesOf, getItem, hasHtml, LIBRARY_TABLES, readFile, readHtml, removeItem, saveHtml, type LibraryItem } from "./library";
 import { notifyTablesChanged } from "./live";
 import { chatJson, errorMessage } from "./openrouter";
-import { AudioEventSchema, ListeningRowSchema, parseCommandFlag, parseRecording, parseSqlRow, parseSqlRows, PieceRowSchema, type Provenance, type Recording, type Script, type TocEntry } from "./schemas";
+import { AudioEventSchema, ListeningRowSchema, LocalSpeechTestResultSchema, parseCommandFlag, parseRecording, parseSqlRow, parseSqlRows, PieceRowSchema, type LocalSpeechTestResult, type Provenance, type Recording, type Script, type TocEntry } from "./schemas";
+import { SETTING_KEYS } from "./settings";
 import { summaryItemId, summaryRecordingId, summaryToc, summaryToHtml, withSummaryChapterKeys } from "./summaryHtml";
 import { getSyncStatus } from "./sync";
 
@@ -56,6 +57,48 @@ export async function getScriptModel(): Promise<string> {
 export async function saveAudioSetting(key: string, value: string): Promise<void> {
   await setSetting(key, value);
   notifyTablesChanged(["settings"]);
+}
+
+export interface LocalSpeechConfig {
+  url: string;
+  model: string;
+  voice: string;
+  instruct: string;
+}
+
+// Spec: AUD-5
+/** Reads this computer's local OpenAI-compatible TTS server settings (never synced). */
+export async function getLocalSpeechConfig(): Promise<LocalSpeechConfig> {
+  const [url, model, voice, instruct] = await Promise.all([
+    getSetting(SETTING_KEYS.localSpeechUrl),
+    getSetting(SETTING_KEYS.localSpeechModel),
+    getSetting(SETTING_KEYS.localSpeechVoice),
+    getSetting(SETTING_KEYS.localSpeechInstruct),
+  ]);
+  return {
+    url: url ?? "",
+    model: model ?? "",
+    voice: voice ?? "",
+    instruct: instruct ?? "",
+  };
+}
+
+// Spec: AUD-5
+/** Saves this computer's local speech server settings (device-local; empty URL disables it). */
+export async function saveLocalSpeechConfig(cfg: LocalSpeechConfig): Promise<void> {
+  const pairs: [string, string][] = [
+    [SETTING_KEYS.localSpeechUrl, cfg.url.trim()],
+    [SETTING_KEYS.localSpeechModel, cfg.model.trim()],
+    [SETTING_KEYS.localSpeechVoice, cfg.voice.trim()],
+    [SETTING_KEYS.localSpeechInstruct, cfg.instruct.trim()],
+  ];
+  await Promise.all(pairs.map(([k, v]) => (v ? setSetting(k, v) : deleteSetting(k))));
+}
+
+// Spec: AUD-5
+/** Speaks a short sample through this computer's local speech server and returns playable WAV audio. */
+export async function testLocalSpeech(sample?: string): Promise<LocalSpeechTestResult> {
+  return LocalSpeechTestResultSchema.parse(await invoke("audio_test_local_speech", { sample: sample?.trim() || null }));
 }
 
 // Spec: AUD-1

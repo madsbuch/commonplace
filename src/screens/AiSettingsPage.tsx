@@ -4,8 +4,21 @@ import { ModelPicker, modelSub } from "../components/ModelPicker";
 import { InfoButton } from "../components/InfoButton";
 import { BackToSettings } from "../components/SettingsRows";
 import { getDetailsModel, saveDetailsModel } from "../lib/libraryDetails";
-import { getScriptModel, getSpeechModel, getVoice, saveAudioSetting, SCRIPT_MODEL_KEY, SPEECH_MODEL_KEY, VOICE_KEY } from "../lib/audio";
-import { DEFAULT_SPEECH_MODEL, DEFAULT_VOICE, VOICES } from "../lib/audioModel";
+import {
+  getLocalSpeechConfig,
+  getScriptModel,
+  getSpeechModel,
+  getVoice,
+  saveAudioSetting,
+  saveLocalSpeechConfig,
+  SCRIPT_MODEL_KEY,
+  SPEECH_MODEL_KEY,
+  testLocalSpeech,
+  VOICE_KEY,
+  type LocalSpeechConfig,
+} from "../lib/audio";
+import { DEFAULT_SPEECH_MODEL, DEFAULT_VOICE, LOCAL_VOICE_SUGGESTIONS, QWEN3_TTS_DEFAULTS, VOICES } from "../lib/audioModel";
+import { isAndroid } from "../lib/sync";
 import {
   getApiKey,
   getAssistantModel,
@@ -16,7 +29,7 @@ import {
   saveAssistantModel,
 } from "../lib/aiSettings";
 import { chat, errorMessage } from "../lib/openrouter";
-import type { ORModel } from "../lib/schemas";
+import type { LocalSpeechTestResult, ORModel } from "../lib/schemas";
 import { useTablesVersion } from "../lib/live";
 import "./AiScreens.css";
 
@@ -56,18 +69,28 @@ export default function AiSettingsPage() {
   const [speechModel, setSpeechModel] = useState(DEFAULT_SPEECH_MODEL);
   const [scriptModel, setScriptModel] = useState<string | null>(null);
   const [pickingScript, setPickingScript] = useState(false);
+  const desktop = !isAndroid();
+  const [localSpeech, setLocalSpeech] = useState<LocalSpeechConfig>({ url: "", model: "", voice: "", instruct: "" });
+  const [localSaved, setLocalSaved] = useState(false);
+  const [localTest, setLocalTest] = useState<
+    | { status: "idle" }
+    | { status: "testing" }
+    | { status: "ok"; result: LocalSpeechTestResult }
+    | { status: "error"; message: string }
+  >({ status: "idle" });
   useEffect(() => {
     let live = true;
-    void Promise.all([getVoice(), getSpeechModel(), getScriptModel()]).then(([v, s, m]) => {
+    void Promise.all([getVoice(), getSpeechModel(), getScriptModel(), desktop ? getLocalSpeechConfig() : null]).then(([v, s, m, loc]) => {
       if (!live) return;
       setVoice(v);
       setSpeechModel(s);
       setScriptModel(m);
+      if (loc) setLocalSpeech(loc);
     });
     return () => {
       live = false;
     };
-  }, [settingsVersion]);
+  }, [settingsVersion, desktop]);
   const booted = useRef(false);
 
   useEffect(() => {
@@ -335,6 +358,159 @@ export default function AiSettingsPage() {
           />
         )}
       </section>
+
+      {/* Spec: AUD-5 */}
+      {desktop ? (
+        <section className="ai-section">
+          <div className="with-info">
+            <h2>Local speech server (this computer)</h2>
+            <InfoButton title="Local speech server">
+              <p>
+                Generate audio for free on this computer&apos;s GPU using any OpenAI-compatible speech server (such as Qwen3-TTS via{" "}
+                <code>scripts/qwen3-tts-server.py</code>).
+              </p>
+              <p>
+                This setting stays only on this computer and never syncs. Finished Opus audio syncs to your phone automatically over LAN,
+                while your phone keeps using OpenRouter when generating on the go.
+              </p>
+            </InfoButton>
+          </div>
+          <p className="muted ai-small">
+            {localSpeech.url.trim()
+              ? "Active on this computer — new audio pieces are synthesized locally instead of through OpenRouter."
+              : "Off — this computer uses OpenRouter for speech. Set a local URL (or click Use Qwen3-TTS defaults) to generate audio locally."}
+          </p>
+          <div className="ai-row">
+            <button
+              type="button"
+              className="ai-button ghost"
+              onClick={() => {
+                const preset: LocalSpeechConfig = { ...QWEN3_TTS_DEFAULTS };
+                setLocalSpeech(preset);
+                setLocalTest({ status: "idle" });
+                void saveLocalSpeechConfig(preset).then(() => setLocalSaved(true));
+              }}
+            >
+              Use Qwen3-TTS defaults
+            </button>
+            {localSpeech.url.trim() ? (
+              <button
+                type="button"
+                className="ai-button ghost"
+                onClick={() => {
+                  const empty: LocalSpeechConfig = { url: "", model: "", voice: "", instruct: "" };
+                  setLocalSpeech(empty);
+                  setLocalTest({ status: "idle" });
+                  void saveLocalSpeechConfig(empty).then(() => setLocalSaved(false));
+                }}
+              >
+                Disable local speech
+              </button>
+            ) : null}
+          </div>
+          <label className="ai-row ai-field">
+            <span>Server URL</span>
+            <input
+              className="ai-input"
+              value={localSpeech.url}
+              spellCheck={false}
+              autoCapitalize="off"
+              placeholder={QWEN3_TTS_DEFAULTS.url}
+              onChange={(e) => {
+                setLocalSaved(false);
+                setLocalSpeech((prev) => ({ ...prev, url: e.target.value }));
+              }}
+              onBlur={() => void saveLocalSpeechConfig(localSpeech).then(() => setLocalSaved(true))}
+            />
+          </label>
+          <label className="ai-row ai-field">
+            <span>Local voice</span>
+            <input
+              className="ai-input"
+              list="local-speech-voices"
+              value={localSpeech.voice}
+              spellCheck={false}
+              autoCapitalize="off"
+              placeholder={QWEN3_TTS_DEFAULTS.voice}
+              onChange={(e) => {
+                setLocalSaved(false);
+                setLocalSpeech((prev) => ({ ...prev, voice: e.target.value }));
+              }}
+              onBlur={() => void saveLocalSpeechConfig(localSpeech).then(() => setLocalSaved(true))}
+            />
+            <datalist id="local-speech-voices">
+              {LOCAL_VOICE_SUGGESTIONS.map((v) => (
+                <option key={v.name} value={v.name}>
+                  {v.note}
+                </option>
+              ))}
+            </datalist>
+          </label>
+          <label className="ai-row ai-field">
+            <span>Style instruction</span>
+            <input
+              className="ai-input"
+              value={localSpeech.instruct}
+              placeholder={QWEN3_TTS_DEFAULTS.instruct}
+              onChange={(e) => {
+                setLocalSaved(false);
+                setLocalSpeech((prev) => ({ ...prev, instruct: e.target.value }));
+              }}
+              onBlur={() => void saveLocalSpeechConfig(localSpeech).then(() => setLocalSaved(true))}
+            />
+          </label>
+          <label className="ai-row ai-field">
+            <span>Local model</span>
+            <input
+              className="ai-input"
+              value={localSpeech.model}
+              spellCheck={false}
+              autoCapitalize="off"
+              placeholder={QWEN3_TTS_DEFAULTS.model}
+              onChange={(e) => {
+                setLocalSaved(false);
+                setLocalSpeech((prev) => ({ ...prev, model: e.target.value }));
+              }}
+              onBlur={() => void saveLocalSpeechConfig(localSpeech).then(() => setLocalSaved(true))}
+            />
+          </label>
+          <div className="ai-row">
+            <button
+              type="button"
+              className="ai-button"
+              disabled={!localSpeech.url.trim() || localTest.status === "testing"}
+              onClick={() => {
+                setLocalTest({ status: "testing" });
+                void saveLocalSpeechConfig(localSpeech)
+                  .then(() => testLocalSpeech())
+                  .then((result) => {
+                    setLocalSaved(true);
+                    setLocalTest({ status: "ok", result });
+                  })
+                  .catch((e: unknown) => {
+                    setLocalTest({ status: "error", message: errorMessage(e) });
+                  });
+              }}
+            >
+              {localTest.status === "testing" ? "Generating sample…" : "Test voice"}
+            </button>
+            {localSaved && localTest.status === "idle" ? <span className="muted ai-small">Saved on this computer.</span> : null}
+          </div>
+          {localTest.status === "ok" ? (
+            <div className="ai-section" style={{ marginTop: 8 }}>
+              <p className="ai-ok">
+                Generated {localTest.result.seconds.toFixed(1)} s of audio in {(localTest.result.elapsedMs / 1000).toFixed(1)} s (
+                {localTest.result.elapsedMs > 0
+                  ? `${(localTest.result.seconds / (localTest.result.elapsedMs / 1000)).toFixed(1)}× real-time`
+                  : "instant"}
+                ) with {localTest.result.voice}.
+              </p>
+              <audio controls autoPlay src={`data:audio/wav;base64,${localTest.result.wavBase64}`} style={{ width: "100%", marginTop: 6 }} />
+            </div>
+          ) : null}
+          {localTest.status === "error" ? <p className="ai-error">{localTest.message}</p> : null}
+        </section>
+      ) : null}
     </div>
   );
 }

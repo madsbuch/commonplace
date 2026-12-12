@@ -15,13 +15,13 @@
 use super::encode::{resample, OpusStream};
 use super::plan::{self, Next, PieceKey, Script, Slot};
 use super::script as writer;
-use super::speech::speak;
+use super::speech::{encode_wav, speak_at, SpeechTarget};
 use crate::diagnostics::{self, Level};
 use futures_util::StreamExt;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use crate::db::Db;
-use crate::schema::{ai_usage, listening, recording_files, recording_pieces, recordings, settings, speech_clips};
+use crate::schema::{ai_usage, device_settings, listening, recording_files, recording_pieces, recordings, settings, speech_clips};
 use diesel::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -130,6 +130,68 @@ async fn setting(pool: &Db, key: &str) -> Option<String> {
     pool.with(|c| settings::table.find(key).select(settings::value).first::<String>(c).optional()).ok().flatten().filter(|v| !v.trim().is_empty())
 }
 
+async fn device_setting(pool: &Db, key: &str) -> Option<String> {
+    pool.with(|c| device_settings::table.find(key).select(device_settings::value).first::<String>(c).optional())
+        .ok()
+        .flatten()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Device-local OpenAI-compatible TTS server configuration (computers only; never synced).
+#[derive(Clone, Debug)]
+pub struct LocalSpeech {
+    pub url: String,
+    pub model: String,
+    pub voice: Option<String>,
+    pub instructions: Option<String>,
+}
+
+/// Reads this device's local speech server settings when a server URL is configured.
+pub async fn local_speech(pool: &Db) -> Option<LocalSpeech> {
+    let url = device_setting(pool, "local_speech_url").await?;
+    let model = device_setting(pool, "local_speech_model")
+        .await
+        .unwrap_or_else(|| "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign".to_string());
+    let voice = device_setting(pool, "local_speech_voice").await;
+    let instructions = device_setting(pool, "local_speech_instruct").await;
+    Some(LocalSpeech { url, model, voice, instructions })
+}
+
+/// Speaks one short sample sentence via the configured local speech server for Settings preview.
+pub async fn test_local_speech(pool: &Db, sample: &str) -> Result<serde_json::Value> {
+    let loc = local_speech(pool)
+        .await
+        .ok_or_else(|| "Set a local speech server URL first.".to_string())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let voice = loc.voice.as_deref().unwrap_or("narrator");
+    let target = SpeechTarget::Local {
+        url: loc.url.as_str(),
+        instructions: loc.instructions.as_deref(),
+    };
+    let started = Instant::now();
+    let speech = speak_at(&client, target, &loc.model, voice, sample)
+        .await
+        .map_err(|e| e.message)?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let seconds = if speech.rate > 0 {
+        speech.pcm.len() as f64 / f64::from(speech.rate)
+    } else {
+        0.0
+    };
+    let wav = encode_wav(&speech);
+    Ok(json!({
+        "wavBase64": crate::library::encode(&wav),
+        "seconds": seconds,
+        "elapsedMs": elapsed_ms,
+        "voice": voice,
+        "model": loc.model,
+    }))
+}
+
 async fn api_key(pool: &Db) -> Result<String> {
     setting(pool, "openrouter_api_key").await.ok_or_else(|| "There's no OpenRouter key (Settings → AI and models).".to_string())
 }
@@ -229,7 +291,7 @@ async fn spoken(
     app: &AppHandle,
     pool: &Db,
     client: &reqwest::Client,
-    key: &str,
+    target: SpeechTarget<'_>,
     model: &str,
     voice: &str,
     text: &str,
@@ -239,7 +301,7 @@ async fn spoken(
     let mut attempt = 0;
     loop {
         attempt += 1;
-        match speak(client, key, model, voice, text).await {
+        match speak_at(client, target, model, voice, text).await {
             Ok(speech) => {
                 // Spec: AUD-5
                 // OpenRouter doesn't price speech: the ledger counts its characters.
@@ -344,7 +406,7 @@ async fn make_piece(
     app: &AppHandle,
     pool: &Db,
     client: &reqwest::Client,
-    key: &str,
+    target: SpeechTarget<'_>,
     (model, voice, id, title): (&str, &str, &str, &str),
     job: PieceJob,
     service: &AudioService,
@@ -358,7 +420,7 @@ async fn make_piece(
     let kept: Option<Vec<u8>> = pool.with(|c| speech_clips::table.find(&clip).select(speech_clips::pcm).first(c).optional())?;
     let pcm: Vec<i16> = match kept {
         Some(bytes) => bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect(),
-        None => spoken(app, pool, client, key, model, voice, &job.text, service, id).await?,
+        None => spoken(app, pool, client, target, model, voice, &job.text, service, id).await?,
     };
     let named = title.to_string();
     let pause = plan::pause_after(&job.text);
@@ -674,7 +736,7 @@ impl AudioService {
         let pool = crate::db_pool(app).await?;
         // Connections left idle go stale when the phone sleeps: they're not reused for long.
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(180))
+            .timeout(Duration::from_secs(300))
             .pool_idle_timeout(Duration::from_secs(20))
             .build()
             .map_err(|e| e.to_string())?;
@@ -704,16 +766,19 @@ impl AudioService {
                 pool.with(|c| diesel::update(recordings::table.find(&id)).set(recordings::progress.eq(progress)).execute(c))?;
                 let _ = app.emit("audio-progress", json!({ "id": id, "progress": progress }));
             }
+            let local = local_speech(&pool).await;
+            // Local GPU TTS runs one passage at a time to avoid CUDA OOM/contention.
+            let parallel = if local.is_some() { 1 } else { PARALLEL };
             let lead = (!target.all).then(|| plan::lead_for_speed(target.speed));
             let from = if target.all { None } else { target.from };
-            let mut next = plan::next(&slots, &made, from.as_ref(), lead, PARALLEL);
+            let mut next = plan::next(&slots, &made, from.as_ref(), lead, parallel);
             // Spec: AUD-18
             // Then the chapters asked for, each until it's made.
             for &c in &target.chapters {
                 if !matches!(next, Next::Nothing) {
                     break;
                 }
-                next = plan::next_in_chapter(&slots, &made, c, PARALLEL);
+                next = plan::next_in_chapter(&slots, &made, c, parallel);
                 if matches!(next, Next::Nothing) {
                     if let Ok(mut t) = self.targets.lock() {
                         if let Some(t) = t.get_mut(id) {
@@ -740,7 +805,26 @@ impl AudioService {
             match next {
                 Next::Write { chapter, chunk } => self.write_chunk(app, &pool, &client, id, chapter, chunk).await?,
                 Next::Speak(keys) => {
-                    let key = api_key(&pool).await?;
+                    let cloud_key = match local {
+                        Some(_) => None,
+                        None => Some(api_key(&pool).await?),
+                    };
+                    let (speech_target, effective_model, effective_voice) = match (&local, &cloud_key) {
+                        (Some(loc), _) => (
+                            SpeechTarget::Local {
+                                url: loc.url.as_str(),
+                                instructions: loc.instructions.as_deref(),
+                            },
+                            loc.model.as_str(),
+                            loc.voice.as_deref().unwrap_or(rec.voice.as_str()),
+                        ),
+                        (None, Some(k)) => (
+                            SpeechTarget::OpenRouter { key: k.as_str() },
+                            rec.model.as_str(),
+                            rec.voice.as_str(),
+                        ),
+                        (None, None) => unreachable!(),
+                    };
                     let jobs: Vec<PieceJob> = slots
                         .iter()
                         .filter_map(|s| match s {
@@ -748,13 +832,13 @@ impl AudioService {
                             _ => None,
                         })
                         .collect();
-                    let (pool_ref, client_ref, key_ref) = (&pool, &client, key.as_str());
-                    let names = (rec.model.as_str(), rec.voice.as_str(), id, rec.title.as_str());
+                    let (pool_ref, client_ref) = (&pool, &client);
+                    let names = (effective_model, effective_voice, id, rec.title.as_str());
                     let me_ref: &AudioService = self;
                     let results: Vec<Result<()>> = futures_util::stream::iter(
-                        jobs.into_iter().map(|job| make_piece(app, pool_ref, client_ref, key_ref, names, job, me_ref)),
+                        jobs.into_iter().map(|job| make_piece(app, pool_ref, client_ref, speech_target, names, job, me_ref)),
                     )
-                    .buffer_unordered(PARALLEL)
+                    .buffer_unordered(parallel)
                     .collect()
                     .await;
                     for k in &keys {

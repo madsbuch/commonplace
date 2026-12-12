@@ -240,6 +240,19 @@ fn audio_forget(app: tauri::AppHandle, id: String) {
     audio_service(&app).forget(&app, &id);
 }
 
+// Spec: AUD-5
+/// Speaks a short sample through this computer's configured local speech server.
+#[tauri::command]
+async fn audio_test_local_speech(app: tauri::AppHandle, sample: Option<String>) -> Result<serde_json::Value, String> {
+    let text = sample
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Attention mechanisms allow neural networks to relate distant positions in a single step, unlocking parallel training across long sequences.");
+    let pool = db_pool(&app).await?;
+    audio::render::test_local_speech(&pool, text).await
+}
+
 // Spec: AUD-7
 /// A piece of a recording's audio, as base64, for the player.
 #[tauri::command]
@@ -741,6 +754,7 @@ pub fn run() {
             audio_forget,
             audio_piece,
             audio_read,
+            audio_test_local_speech,
             audio_native_play,
             voice_begin,
             voice_push,

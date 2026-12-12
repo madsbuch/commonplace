@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { TocEntry } from "../src/lib/schemas";
+import { LocalSpeechTestResultSchema, type TocEntry } from "../src/lib/schemas";
+import { DEVICE_SETTING_KEYS, SETTING_KEYS } from "../src/lib/settings";
 import {
   lastListenedLabel,
   pieceSuffixOf,
@@ -24,6 +25,7 @@ import {
   parseSummary,
   passages,
   pieceId,
+  QWEN3_TTS_DEFAULTS,
   slotAt,
   startOf,
   summaryPrompt,
@@ -287,5 +289,24 @@ describe("AI Summary library documents", () => {
     const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
     expect(css).not.toMatch(/\.recording-chapters\s+li\s*>\s*button\s*,/);
     expect(css).toContain(".recording-chapters li > button:first-child");
+  });
+
+  // Spec: AUD-5, tandem.SYN-15
+  test("local speech server settings are strictly device-local and Qwen3-TTS preset is valid", () => {
+    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localSpeechUrl)).toBe(true);
+    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localSpeechModel)).toBe(true);
+    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localSpeechVoice)).toBe(true);
+    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localSpeechInstruct)).toBe(true);
+    expect(QWEN3_TTS_DEFAULTS.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1\/audio\/speech$/);
+    expect(QWEN3_TTS_DEFAULTS.model).toContain("Qwen3-TTS");
+    expect(
+      LocalSpeechTestResultSchema.parse({
+        wavBase64: "UklGRg==",
+        seconds: 4.2,
+        elapsedMs: 1100,
+        voice: "Ryan",
+        model: QWEN3_TTS_DEFAULTS.model,
+      }).voice,
+    ).toBe("Ryan");
   });
 });

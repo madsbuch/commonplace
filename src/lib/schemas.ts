@@ -853,3 +853,13 @@ export function parseTableDataJson(raw: string): ParsedTableData | null {
     return null;
   }
 }
+
+// Spec: AUD-5
+export const LocalSpeechTestResultSchema = z.object({
+  wavBase64: z.string(),
+  seconds: z.number(),
+  elapsedMs: z.number(),
+  voice: z.string(),
+  model: z.string(),
+});
+export type LocalSpeechTestResult = z.infer<typeof LocalSpeechTestResultSchema>;
