@@ -726,7 +726,7 @@ pub(crate) fn fts_query(raw: &str) -> Option<String> {
             format!("(\"{escaped}\" OR \"{escaped}\"*)")
         })
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" AND ");
     Some(expr)
 }
 

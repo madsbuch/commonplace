@@ -5,6 +5,7 @@
 use super::models::*;
 use crate::schema::*;
 use diesel::prelude::*;
+use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
 // Items
@@ -282,8 +283,37 @@ pub fn institution_counts(c: &mut SqliteConnection) -> QueryResult<Vec<Instituti
 // Recordings
 // ---------------------------------------------------------------------------
 
-pub fn recordings_all(c: &mut SqliteConnection) -> QueryResult<Vec<Recording>> {
-    recordings::table.order(recordings::created_at.desc()).select(Recording::as_select()).load(c)
+// Spec: AUD-1
+/// Every recording, ordered by most recently listened (falling back to most recently updated/created).
+pub fn recordings_all(c: &mut SqliteConnection) -> QueryResult<Vec<RecordingListed>> {
+    let recs: Vec<Recording> = recordings::table.select(Recording::as_select()).load(c)?;
+    let heard: HashMap<String, (f64, Option<String>, String)> = listening::table
+        .select((listening::recording_id, listening::position, listening::piece, listening::updated_at))
+        .load::<(String, f64, Option<String>, String)>(c)?
+        .into_iter()
+        .map(|(id, pos, piece, at)| (id, (pos, piece, at)))
+        .collect();
+    let mut out: Vec<RecordingListed> = recs
+        .into_iter()
+        .map(|recording| {
+            let (listening_position, listening_piece, last_listened_at) = match heard.get(&recording.id) {
+                Some((pos, piece, at)) => (Some(*pos), piece.clone(), Some(at.clone())),
+                None => (None, None, None),
+            };
+            RecordingListed {
+                recording,
+                last_listened_at,
+                listening_position,
+                listening_piece,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let ka = a.last_listened_at.as_deref().unwrap_or(&a.recording.updated_at);
+        let kb = b.last_listened_at.as_deref().unwrap_or(&b.recording.updated_at);
+        kb.cmp(ka).then_with(|| b.recording.created_at.cmp(&a.recording.created_at))
+    });
+    Ok(out)
 }
 
 pub fn recording(c: &mut SqliteConnection, id: &str) -> QueryResult<Option<Recording>> {

@@ -43,16 +43,29 @@ pub struct Queue {
 
 /// Where the player is: the item playing (its id) and how far into it.
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct State {
     pub id: String,
     pub playing: bool,
+    pub play_when_ready: bool,
     pub position: f64,
+    pub speed: f64,
+    pub ended: bool,
+    pub network_epoch: u64,
+    pub chapter_skip: i32,
 }
 
 #[derive(Serialize)]
 struct Items<'a> {
     items: &'a [QueueItem],
+}
+
+#[allow(dead_code)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeepAwake {
+    active: bool,
+    waiting_for_more: bool,
 }
 
 #[cfg(target_os = "android")]
@@ -75,6 +88,14 @@ mod android {
 
         pub fn state(&self) -> Result<State> {
             self.0.run_mobile_plugin::<State>("getState", ()).map_err(|e| e.to_string())
+        }
+
+        /// Holds or releases `PlaybackService`'s wake lock while audio generates ahead.
+        pub fn set_keep_awake(&self, active: bool, waiting_for_more: bool) -> Result<()> {
+            self.0
+                .run_mobile_plugin::<serde_json::Value>("setKeepAwake", KeepAwake { active, waiting_for_more })
+                .map(|_| ())
+                .map_err(|e| e.to_string())
         }
     }
 }
@@ -99,6 +120,11 @@ mod other {
 
         pub fn state(&self) -> Result<State> {
             Err(ELSEWHERE.into())
+        }
+
+        pub fn set_keep_awake(&self, active: bool, waiting_for_more: bool) -> Result<()> {
+            let _ = KeepAwake { active, waiting_for_more };
+            Ok(())
         }
     }
 }

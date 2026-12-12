@@ -15,12 +15,19 @@ import { newId } from "./ids";
 import { parseCommandFlag, parseOptionalId, parseToc, type TocEntry } from "./schemas";
 import { notifyTablesChanged } from "./live";
 import { removeItemAuthors } from "./people";
+import { summaryRecordingId } from "./summaryHtml";
 
 // Spec: LIB-3
 /** `library.kinds` in the spec, as stored. */
-export const KINDS = ["paper", "book", "post", "thread"] as const;
+export const KINDS = ["paper", "book", "post", "thread", "summary"] as const;
 export type Kind = (typeof KINDS)[number];
-export const KIND_NAMES: Record<Kind, string> = { paper: "Paper", book: "Book", post: "Blog post", thread: "Thread" };
+export const KIND_NAMES: Record<Kind, string> = {
+  paper: "Paper",
+  book: "Book",
+  post: "Blog post",
+  thread: "Thread",
+  summary: "AI Summary",
+};
 
 export function isKind(x: unknown): x is Kind {
   return KINDS.some((k) => k === x);
@@ -294,12 +301,17 @@ export async function saveToc(id: string, toc: readonly TocEntry[]): Promise<voi
 }
 
 // Spec: LIB-8
-/** Removes an item and its PDF (or a thread's comments) from the library, on every device. */
+/** Removes an item and its PDF (or a thread's comments, or an AI summary's recording) from the library, on every device. */
 export async function removeItem(id: string): Promise<void> {
+  const existing = await getItem(id);
+  const summaryRecId = existing ? summaryRecordingId(existing) : null;
   await removeItemAuthors(id);
   // Spec: LIB-31
   // A thread's comments go with it.
   await store({ op: "remove_item", id });
+  if (summaryRecId) {
+    await import("./audio").then(({ removeRecordingOnly }) => removeRecordingOnly(summaryRecId));
+  }
 }
 
 /** A file's bytes as base64, encoded by the browser rather than in a JS loop. */

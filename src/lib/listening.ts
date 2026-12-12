@@ -7,7 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import { useEffect, useState } from "react";
-import { AUDIO_TABLES, getReading, getRecording, makeChapter, recordingPieces, sectionStart, startReading } from "./audio";
+import { AUDIO_TABLES, getReading, getRecording, makeChapter, pieceStart, recordingPieces, sectionStart, startReading } from "./audio";
 import { timeline } from "./audioModel";
 import { getItem, readHtml } from "./library";
 import { useTablesVersion } from "./live";
@@ -28,6 +28,16 @@ export async function listenFrom(itemId: string, from: { key: string; title?: st
   if (from === "start") at = 0;
   else if (from) at = from.key === "front" ? 0 : await sectionStart(id, from.key, from.title);
   await load(rec, { at, play: true });
+}
+
+// Spec: AUD-4
+/** Plays an AI Summary (or reading) straight from a clicked paragraph (`"C.K.P"`). */
+export async function listenFromPiece(itemId: string, pieceSuffix: string): Promise<void> {
+  const id = await startReading(itemId);
+  const rec = await getRecording(id);
+  if (!rec) return;
+  const at = await pieceStart(id, pieceSuffix);
+  await load(rec, { at: at ?? 0, play: true });
 }
 
 // Spec: AUD-18

@@ -43,6 +43,8 @@ export interface PlayerState {
   made: number | null;
   /** For each of `chapters`: the script's chapter it is, and how much of it is made (AUD-18); null for one file. */
   chapterMade: Timeline["made"] | null;
+  /** The full piece id currently active (`<recording>.<chapter>.<chunk>.<passage>`), or null. */
+  currentPiece: string | null;
   error: string | null;
 }
 
@@ -73,6 +75,7 @@ let state: PlayerState = {
   waiting: false,
   made: null,
   chapterMade: null,
+  currentPiece: null,
   error: null,
 };
 const listeners = new Set<() => void>();
@@ -238,8 +241,8 @@ async function onEnded(): Promise<void> {
   // The next part isn't made yet: wait for it.
   want = { id: next.id, offset: 0, play: true };
   current += 1;
-  listenAt(r.id, next.id);
-  set({ waiting: true, playing: false, position: next.start });
+  listenAt(r.id, next.id, state.speed);
+  set({ waiting: true, playing: false, position: next.start, currentPiece: next.id });
 }
 
 // ---------------------------------------------------------------------------
@@ -267,9 +270,9 @@ function followNative(): void {
       // Spec: AUD-6
       // Played to the end of what's made: it waits, and Rust adds the next piece when it's made.
       const waiting = s.data.ended && next !== undefined && !next.made;
-      set({ playing: s.data.playing, waiting, position: (slot?.start ?? 0) + s.data.position });
+      set({ playing: s.data.playing, waiting, position: (slot?.start ?? 0) + s.data.position, currentPiece: slot?.id ?? null });
     } else {
-      set({ playing: s.data.playing, position: s.data.position, ...(s.data.duration > 0 ? { duration: s.data.duration } : {}) });
+      set({ playing: s.data.playing, position: s.data.position, currentPiece: null, ...(s.data.duration > 0 ? { duration: s.data.duration } : {}) });
     }
     save(wasPlaying && !s.data.playing);
   }).catch(() => {
@@ -314,7 +317,7 @@ function askAhead(force = false): void {
   const now = Date.now();
   if (!force && now - lastAsked < ASK_EVERY_MS) return;
   lastAsked = now;
-  listenAt(id, slot.id);
+  listenAt(id, slot.id, state.speed);
 }
 
 /** Plays the slot at `index` from `offset` seconds into it (it's made). */
@@ -324,7 +327,7 @@ async function start(index: number, offset: number, play: boolean): Promise<void
   if (!r || !slot) return;
   current = index;
   want = null;
-  set({ waiting: false, position: slot.start + offset, error: null });
+  set({ waiting: false, position: slot.start + offset, currentPiece: slot.id, error: null });
   if (native) {
     nativeAt = offset;
     await invoke("audio_native_play", { id: r.id, piece: slot.id, position: offset, play, speed: state.speed }).catch((e: unknown) => set({ error: message(e) }));
@@ -363,7 +366,7 @@ async function goTo(t: number, play: boolean): Promise<void> {
   const at = slotAt(tl, t);
   const slot = at ? tl.slots[at.index] : undefined;
   if (!at || !slot) return;
-  listenAt(r.id, slot.id);
+  listenAt(r.id, slot.id, state.speed);
   lastAsked = Date.now();
   if (slot.made) {
     await start(at.index, at.offset, play);
@@ -373,7 +376,7 @@ async function goTo(t: number, play: boolean): Promise<void> {
   want = { id: slot.id, offset: slot.passage === null ? 0 : at.offset, play };
   if (native) void nativeCall("pause");
   else audio?.pause();
-  set({ waiting: true, playing: false, position: slot.start + want.offset });
+  set({ waiting: true, playing: false, position: slot.start + want.offset, currentPiece: slot.id });
 }
 
 /** What's made of the recording, again: its timeline, and the part it waits for if that's made now. */
@@ -445,7 +448,7 @@ export async function load(r: Recording, opts: { at?: number | null; play?: bool
   want = null;
   // A recording made before, at once, is one file: only those have a length of their own.
   const oneFile = r.durationSeconds !== null;
-  set({ recordingId: r.id, title: r.title, chapters: r.chapters, duration: r.durationSeconds ?? 0, position: 0, playing: false, loading: true, waiting: false, made: null, chapterMade: null, error: null });
+  set({ recordingId: r.id, title: r.title, chapters: r.chapters, duration: r.durationSeconds ?? 0, position: 0, playing: false, loading: true, waiting: false, made: null, chapterMade: null, currentPiece: null, error: null });
   try {
     if (oneFile) {
       const saved = await getListening(r.id);
@@ -482,7 +485,7 @@ export async function play(): Promise<void> {
   if (want) {
     want = { ...want, play: true };
     set({ error: null, waiting: true });
-    if (rec) listenAt(rec.id, want.id);
+    if (rec) listenAt(rec.id, want.id, state.speed);
     return;
   }
   if (native) {
@@ -562,6 +565,7 @@ export function setSpeed(speed: number): void {
   if (audio) audio.playbackRate = speed;
   if (spare) spare.playbackRate = speed;
   set({ speed });
+  if (state.playing) askAhead(true);
   try {
     localStorage.setItem(SPEED_KEY, String(speed));
   } catch {
@@ -590,5 +594,5 @@ export function unload(id: string): void {
   tl = null;
   current = -1;
   want = null;
-  set({ recordingId: null, title: "", chapters: [], duration: 0, position: 0, playing: false, waiting: false, made: null, chapterMade: null });
+  set({ recordingId: null, title: "", chapters: [], duration: 0, position: 0, playing: false, waiting: false, made: null, chapterMade: null, currentPiece: null });
 }

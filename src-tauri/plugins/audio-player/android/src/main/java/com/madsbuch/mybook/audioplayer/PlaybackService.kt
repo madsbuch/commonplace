@@ -1,8 +1,12 @@
 package com.madsbuch.mybook.audioplayer
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Bundle
+import android.os.PowerManager
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -17,6 +21,8 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * A recording's chapters on the lock screen (AUD-10): its next and previous
@@ -30,6 +36,13 @@ class ChapterPlayer(player: Player) : ForwardingPlayer(player) {
     /** A recording made before as one file: where each chapter starts, in milliseconds. */
     @Volatile
     var starts: List<Long> = emptyList()
+
+    /** True while more pieces of this recording remain to be generated ahead. */
+    @Volatile
+    var waitingForMore: Boolean = false
+
+    /** Pending headphone/lock-screen skip to a chapter not yet queued (+1 next, 0 none). */
+    val pendingChapterSkip = AtomicInteger(0)
 
     private val skips = listOf(
         Player.COMMAND_SEEK_TO_NEXT,
@@ -75,13 +88,18 @@ class ChapterPlayer(player: Player) : ForwardingPlayer(player) {
         (skipping && command in skips) || super.isCommandAvailable(command)
 
     override fun hasNextMediaItem(): Boolean =
-        if (pieces) nextChapter() != null else starts.any { it > currentPosition + 500 }
+        if (pieces) (nextChapter() != null || waitingForMore) else starts.any { it > currentPosition + 500 }
 
     override fun hasPreviousMediaItem(): Boolean = if (pieces) true else starts.isNotEmpty()
 
     override fun seekToNext() {
         if (pieces) {
-            nextChapter()?.let { seekTo(it, 0) }
+            val next = nextChapter()
+            if (next != null) {
+                seekTo(next, 0)
+            } else if (waitingForMore) {
+                pendingChapterSkip.set(1)
+            }
             return
         }
         starts.firstOrNull { it > currentPosition + 500 }?.let { seekTo(it) }
@@ -134,9 +152,26 @@ class PlaybackService : MediaSessionService() {
     lateinit var player: ChapterPlayer
         private set
     private var session: MediaSession? = null
+    private var genWakeLock: PowerManager.WakeLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    /** Incremented whenever Android reports default network connectivity available. */
+    val networkEpoch = AtomicLong(0L)
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    networkEpoch.incrementAndGet()
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+            // Continue without reactive callback; periodic retry still runs.
+        }
         exo = ExoPlayer.Builder(this)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -194,7 +229,44 @@ class PlaybackService : MediaSessionService() {
         if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
     }
 
+    /**
+     * Holds a partial wake lock directly inside this `mediaPlayback` foreground
+     * service while audio is playing or generating ahead (including through brief
+     * buffer underruns), avoiding Android 12+ background-start limits on `dataSync`.
+     */
+    @Synchronized
+    fun setKeepAwake(active: Boolean, waitingForMore: Boolean) {
+        if (::player.isInitialized) {
+            player.waitingForMore = waitingForMore
+        }
+        if (active) {
+            val lock = genWakeLock ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "commonplace:audio-ahead")
+                .apply { setReferenceCounted(false) }
+                .also { genWakeLock = it }
+            // Bounded 4-hour safety timeout, refreshed while playback continues.
+            lock.acquire(4L * 60L * 60L * 1000L)
+        } else {
+            releaseGenWakeLock()
+        }
+    }
+
+    @Synchronized
+    private fun releaseGenWakeLock() {
+        genWakeLock?.let { if (it.isHeld) it.release() }
+        genWakeLock = null
+    }
+
     override fun onDestroy() {
+        networkCallback?.let { cb ->
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        networkCallback = null
+        releaseGenWakeLock()
         instance = null
         session?.release()
         session = null
@@ -219,6 +291,7 @@ class PlaybackService : MediaSessionService() {
             args: Bundle,
         ): ListenableFuture<SessionResult> {
             if (customCommand.customAction == CLOSE.customAction) {
+                setKeepAwake(false, false)
                 session.player.stop()
                 session.player.clearMediaItems()
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))

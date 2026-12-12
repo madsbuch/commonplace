@@ -134,7 +134,7 @@ export function readablePaper(html: string): string {
 export function sanitizePaper(html: string): string {
   return DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true, mathMl: true, svg: true },
-    ADD_ATTR: ["alttext", "display"],
+    ADD_ATTR: ["alttext", "display", "data-piece"],
     FORBID_TAGS: ["style", "form", "input", "button", "iframe"],
   });
 }

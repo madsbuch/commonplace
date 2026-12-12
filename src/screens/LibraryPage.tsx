@@ -15,6 +15,7 @@ import { parseHnId } from "../lib/threadModel";
 import { nextShare, onShares } from "../lib/share";
 import { hostOf, webAddress } from "../lib/webModel";
 import { detailsOf, messageOf, note } from "../lib/diagnostics";
+import { SummarizeDialog } from "../components/SummarizeDialog";
 
 type Filter = "all" | Kind;
 type Tab = "items" | "people" | "institutions";
@@ -89,6 +90,7 @@ export default function LibraryPage() {
   const [problems, setProblems] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [summarizing, setSummarizing] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const addBoxRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
@@ -342,17 +344,30 @@ export default function LibraryPage() {
               <div className="library-add-divider" aria-hidden>
                 <span>or</span>
               </div>
-              <button
-                type="button"
-                className="library-add-file"
-                disabled={busy !== null}
-                onClick={() => {
-                  setAddOpen(false);
-                  input.current?.click();
-                }}
-              >
-                Add PDF or HTML file…
-              </button>
+              <div className="library-add-actions">
+                <button
+                  type="button"
+                  className="library-add-file"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setAddOpen(false);
+                    input.current?.click();
+                  }}
+                >
+                  Add PDF or HTML file…
+                </button>
+                <button
+                  type="button"
+                  className="library-add-file"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setAddOpen(false);
+                    setSummarizing(true);
+                  }}
+                >
+                  Summarize papers…
+                </button>
+              </div>
               <p className="library-add-hint muted">Or drop files anywhere on this screen.</p>
             </div>
           ) : null}
@@ -393,9 +408,9 @@ export default function LibraryPage() {
           />
           {tab === "items" ? (
             <div className="segmented" role="tablist">
-              {(["all", "paper", "book", "post", "thread"] as const).map((f) => (
+              {(["all", "paper", "book", "post", "thread", "summary"] as const).map((f) => (
                 <button key={f} type="button" role="tab" aria-selected={filter === f} onClick={() => setKind(f === "all" ? null : f)}>
-                  {f === "all" ? "All" : `${KIND_NAMES[f]}s`}
+                  {f === "all" ? "All" : f === "summary" ? "AI Summaries" : `${KIND_NAMES[f]}s`}
                 </button>
               ))}
             </div>
@@ -417,7 +432,17 @@ export default function LibraryPage() {
                 <Link to={match ? itemHitUrl(i.id, match.loc) : `/library/${i.id}`} className="library-row">
                   <span className="library-title">{i.title}</span>
                   <span className="library-meta muted">
-                    {[i.authors || null, i.year, KIND_NAMES[i.kind], i.pages ? `${i.pages} pages` : null, i.kind === "post" || i.kind === "thread" ? hostOf(i.filename) : sizeText(i.fileSize)]
+                    {[
+                      i.authors || null,
+                      i.year,
+                      KIND_NAMES[i.kind],
+                      i.pages ? `${i.pages} pages` : null,
+                      i.kind === "summary"
+                        ? null
+                        : i.kind === "post" || i.kind === "thread"
+                          ? hostOf(i.filename)
+                          : sizeText(i.fileSize),
+                    ]
                       .filter((x) => x !== null && x !== "")
                       .join(" · ")}
                   </span>
@@ -428,6 +453,7 @@ export default function LibraryPage() {
           </ul>
         </>
       )}
+      {summarizing ? <SummarizeDialog onClose={() => setSummarizing(false)} /> : null}
     </div>
   );
 }

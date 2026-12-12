@@ -43,6 +43,9 @@ const PARALLEL: usize = 3;
 const NETWORK_WAITS: [u64; 7] = [2, 5, 10, 20, 30, 45, 68];
 const REFUSED_WAITS: [u64; 1] = [2];
 const UNUSABLE_WAITS: [u64; 2] = [1, 2];
+/// Retry interval (seconds) after `NETWORK_WAITS` when actively playing on mobile
+/// through a longer signal dead zone; woken immediately when connectivity returns.
+const DEAD_ZONE_RETRY_SECS: u64 = 30;
 /// With nothing to make, a worker waits this long for the listener to move on, then stops.
 const IDLE: Duration = Duration::from_secs(10 * 60);
 /// How often, while the native player has a recording, Rust asks it where it is.
@@ -57,6 +60,11 @@ struct Target {
     from: Option<PieceKey>,
     /// All of it at once (AUD-13), not just ahead of the listener.
     all: bool,
+    /// Current playback speed (scales rolling lead so listener keeps 5 min real time ahead).
+    speed: f64,
+    /// True while Android's `PlaybackService` is actively playing or recovering from underrun:
+    /// holds wake lock in `PlaybackService` instead of restarting `WorkService` from background.
+    native_active: bool,
     /// Chapters asked to be made now, all of each (AUD-18), after what's ahead of the listener.
     chapters: std::collections::BTreeSet<usize>,
     /// When it last changed.
@@ -64,10 +72,12 @@ struct Target {
     wake: Arc<Notify>,
 }
 
-/// What the native player has: a recording's pieces up to `last`.
+/// What the native player has: a recording's pieces up to `last`, plus any pending chapter skip.
 struct Native {
     recording: String,
     last: Option<PieceKey>,
+    speed: f64,
+    jump_to_chapter: Option<usize>,
 }
 
 #[derive(Default)]
@@ -76,6 +86,8 @@ pub struct AudioService {
     running: Mutex<HashSet<String>>,
     native: Mutex<Option<Native>>,
     polling: Mutex<bool>,
+    /// Notified when Android reports network connectivity returned (wakes retry sleeps).
+    network_wake: Arc<Notify>,
     /// Held while a recording's script is written back.
     scripts: tokio::sync::Mutex<()>,
 }
@@ -212,7 +224,18 @@ async fn piece_files(app: &AppHandle, pool: &Db, id: &str, keys: &[PieceKey]) ->
 }
 
 /// A passage spoken (tried again while the network fails), as PCM at `SAMPLE_RATE`; logged in the ledger.
-async fn spoken(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &str, model: &str, voice: &str, text: &str) -> Result<Vec<i16>> {
+#[allow(clippy::too_many_arguments)]
+async fn spoken(
+    app: &AppHandle,
+    pool: &Db,
+    client: &reqwest::Client,
+    key: &str,
+    model: &str,
+    voice: &str,
+    text: &str,
+    service: &AudioService,
+    recording_id: &str,
+) -> Result<Vec<i16>> {
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -236,8 +259,17 @@ async fn spoken(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &str,
                 return Ok(resample(&speech.pcm, speech.rate));
             }
             Err(e) => {
-                let waits: &[u64] = if e.transient { &NETWORK_WAITS } else { &REFUSED_WAITS };
-                let Some(wait) = waits.get(attempt - 1) else { return Err(e.message) };
+                let target = service.target(recording_id);
+                if target.is_none() {
+                    return Err("recording stopped".into());
+                }
+                let keep_trying = target.is_some_and(|t| t.native_active);
+                let wait = if e.transient {
+                    NETWORK_WAITS.get(attempt - 1).copied().or_else(|| keep_trying.then_some(DEAD_ZONE_RETRY_SECS))
+                } else {
+                    REFUSED_WAITS.get(attempt - 1).copied()
+                };
+                let Some(wait) = wait else { return Err(e.message) };
                 // Spec: DIAG-1
                 let preview: String = text.chars().take(80).collect();
                 diagnostics::report_with(
@@ -247,7 +279,10 @@ async fn spoken(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &str,
                     &format!("Speaking a passage failed (try {attempt}); trying again in {wait} s: {}", e.message),
                     Some(&format!("model {model}, voice {voice}, {} characters: \"{preview}…\"", text.chars().count())),
                 );
-                tokio::time::sleep(Duration::from_secs(*wait)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                    _ = service.network_wake.notified() => {}
+                }
             }
         }
     }
@@ -304,7 +339,16 @@ async fn spoken_before(pool: &Db, speech: &str) -> Result<Option<(Vec<u8>, f64)>
 
 // Spec: AUD-7, AUD-14
 /// Speaks a passage and keeps it as a piece: Opus in WebM, its pause included. One spoken before is used again.
-async fn make_piece(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &str, (model, voice, id, title): (&str, &str, &str, &str), job: PieceJob) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+async fn make_piece(
+    app: &AppHandle,
+    pool: &Db,
+    client: &reqwest::Client,
+    key: &str,
+    (model, voice, id, title): (&str, &str, &str, &str),
+    job: PieceJob,
+    service: &AudioService,
+) -> Result<()> {
     let speech = speech_key(model, voice, &job.text);
     if let Some((webm, seconds)) = spoken_before(pool, &speech).await? {
         return keep_piece(pool, id, &job.key, seconds, webm, &speech).await;
@@ -314,7 +358,7 @@ async fn make_piece(app: &AppHandle, pool: &Db, client: &reqwest::Client, key: &
     let kept: Option<Vec<u8>> = pool.with(|c| speech_clips::table.find(&clip).select(speech_clips::pcm).first(c).optional())?;
     let pcm: Vec<i16> = match kept {
         Some(bytes) => bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect(),
-        None => spoken(app, pool, client, key, model, voice, &job.text).await?,
+        None => spoken(app, pool, client, key, model, voice, &job.text, service, id).await?,
     };
     let named = title.to_string();
     let pause = plan::pause_after(&job.text);
@@ -459,11 +503,25 @@ impl AudioService {
     }
 
     /// Sets what `id`'s worker is to make, keeping what isn't said; wakes it.
-    fn aim(&self, id: &str, from: Option<Option<PieceKey>>, all: Option<bool>, chapter: Option<usize>) {
+    fn aim(
+        &self,
+        id: &str,
+        from: Option<Option<PieceKey>>,
+        all: Option<bool>,
+        chapter: Option<usize>,
+        speed: Option<f64>,
+        native_active: Option<bool>,
+    ) {
         let Ok(mut targets) = self.targets.lock() else { return };
-        let t = targets
-            .entry(id.to_string())
-            .or_insert_with(|| Target { from: None, all: false, chapters: Default::default(), at: Instant::now(), wake: Arc::new(Notify::new()) });
+        let t = targets.entry(id.to_string()).or_insert_with(|| Target {
+            from: None,
+            all: false,
+            speed: 1.0,
+            native_active: false,
+            chapters: Default::default(),
+            at: Instant::now(),
+            wake: Arc::new(Notify::new()),
+        });
         if let Some(f) = from {
             t.from = f;
         }
@@ -473,8 +531,19 @@ impl AudioService {
         if let Some(c) = chapter {
             t.chapters.insert(c);
         }
+        if let Some(s) = speed.filter(|s| s.is_finite() && *s > 0.0) {
+            t.speed = s;
+        }
+        if let Some(na) = native_active {
+            t.native_active = na;
+        }
         t.at = Instant::now();
         t.wake.notify_one();
+    }
+
+    async fn set_native_keep_awake(&self, app: &AppHandle, active: bool, waiting_for_more: bool) {
+        let player = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || player.audio_player().set_keep_awake(active, waiting_for_more)).await;
     }
 
     fn spawn(self: &Arc<Self>, app: &AppHandle, id: &str) {
@@ -491,12 +560,16 @@ impl AudioService {
                 Ok(None) => {}
                 Err(e) => {
                     diagnostics::report_with(&app, Level::Error, "audio", &format!("Failed: Making a recording: {e}"), Some(&format!("recording {id}")));
+                    let was_native = me.target(&id).is_some_and(|t| t.native_active);
                     if let Ok(pool) = crate::db_pool(&app).await {
                         let all = me.target(&id).is_some_and(|t| t.all);
                         let status: Option<String> = pool.with(|c| recordings::table.find(&id).select(recordings::status).first(c).optional()).ok().flatten();
                         // Made at once, it failed; made as it's listened to, it says why and plays what's made.
                         let next = if all { "failed" } else { status.as_deref().unwrap_or("listening") };
                         let _ = set_status(&pool, &id, next, Some(e)).await;
+                    }
+                    if was_native {
+                        me.set_native_keep_awake(&app, false, false).await;
                     }
                     if let Ok(mut t) = me.targets.lock() {
                         t.remove(&id);
@@ -512,16 +585,24 @@ impl AudioService {
 
     // Spec: AUD-6
     /// The listener is at `piece` of `id` (its start when not known): make ahead of there.
-    pub fn listen(self: &Arc<Self>, app: &AppHandle, id: &str, piece: Option<&str>) {
+    pub fn listen(self: &Arc<Self>, app: &AppHandle, id: &str, piece: Option<&str>, speed: Option<f64>) {
         let from = piece.and_then(|p| PieceKey::parse(p, id));
-        self.aim(id, Some(from), None, None);
+        self.aim(id, Some(from), None, None, speed, None);
+        self.spawn(app, id);
+    }
+
+    // Spec: AUD-6, AUD-10
+    /// Called by Android's `poll_native` while playback is active or recovering from underrun.
+    fn listen_native(self: &Arc<Self>, app: &AppHandle, id: &str, piece: Option<&str>, speed: f64) {
+        let from = piece.and_then(|p| PieceKey::parse(p, id));
+        self.aim(id, Some(from), None, None, Some(speed), Some(true));
         self.spawn(app, id);
     }
 
     // Spec: AUD-18
     /// Makes a chapter of `id`, all of it, now (after what's ahead of the listener).
     pub fn make_chapter(self: &Arc<Self>, app: &AppHandle, id: &str, chapter: usize) {
-        self.aim(id, None, None, Some(chapter));
+        self.aim(id, None, None, Some(chapter), None, None);
         self.spawn(app, id);
     }
 
@@ -540,7 +621,7 @@ impl AudioService {
                 ))
                 .execute(c)
         })?;
-        self.aim(id, None, Some(true), None);
+        self.aim(id, None, Some(true), None, None, None);
         self.spawn(app, id);
         let _ = app.emit("audio-changed", json!({ "id": id }));
         Ok(())
@@ -623,7 +704,7 @@ impl AudioService {
                 pool.with(|c| diesel::update(recordings::table.find(&id)).set(recordings::progress.eq(progress)).execute(c))?;
                 let _ = app.emit("audio-progress", json!({ "id": id, "progress": progress }));
             }
-            let lead = (!target.all).then_some(plan::LEAD_SECONDS);
+            let lead = (!target.all).then(|| plan::lead_for_speed(target.speed));
             let from = if target.all { None } else { target.from };
             let mut next = plan::next(&slots, &made, from.as_ref(), lead, PARALLEL);
             // Spec: AUD-18
@@ -641,10 +722,17 @@ impl AudioService {
                     }
                 }
             }
-            if !matches!(next, Next::Nothing) && !working {
-                working = true;
-                let what = if target.all { "Making" } else { "Making ahead" };
-                app.state::<crate::work::Work>().begin(app, &work_id(id), &format!("{what}: “{}”", rec.title));
+            if !matches!(next, Next::Nothing) {
+                if target.native_active {
+                    // Spec: AUD-10
+                    // PlaybackService already runs as a `mediaPlayback` foreground service;
+                    // hold its wake lock directly instead of restarting `WorkService` from background.
+                    self.set_native_keep_awake(app, true, true).await;
+                } else if !working {
+                    working = true;
+                    let what = if target.all { "Making" } else { "Making ahead" };
+                    app.state::<crate::work::Work>().begin(app, &work_id(id), &format!("{what}: “{}”", rec.title));
+                }
                 if rec.status == "failed" {
                     set_status(&pool, id, if target.all { "making" } else { "listening" }, None).await?;
                 }
@@ -662,8 +750,13 @@ impl AudioService {
                         .collect();
                     let (pool_ref, client_ref, key_ref) = (&pool, &client, key.as_str());
                     let names = (rec.model.as_str(), rec.voice.as_str(), id, rec.title.as_str());
-                    let results: Vec<Result<()>> =
-                        futures_util::stream::iter(jobs.into_iter().map(|job| make_piece(app, pool_ref, client_ref, key_ref, names, job))).buffer_unordered(PARALLEL).collect().await;
+                    let me_ref: &AudioService = self;
+                    let results: Vec<Result<()>> = futures_util::stream::iter(
+                        jobs.into_iter().map(|job| make_piece(app, pool_ref, client_ref, key_ref, names, job, me_ref)),
+                    )
+                    .buffer_unordered(PARALLEL)
+                    .collect()
+                    .await;
                     for k in &keys {
                         let _ = app.emit("audio-piece", json!({ "id": id, "piece": k.id(id) }));
                     }
@@ -677,6 +770,9 @@ impl AudioService {
                 }
                 Next::Nothing => {
                     if plan::complete(&slots, &made) {
+                        if target.native_active {
+                            self.set_native_keep_awake(app, false, false).await;
+                        }
                         // Listened to again once all of it is made: nothing to say.
                         if rec.status == "ready" {
                             return Ok(None);
@@ -736,19 +832,27 @@ impl AudioService {
             match writer::write(client, &key, &model, &source).await {
                 Ok(w) => break w,
                 Err(e) => {
+                    let target = self.target(id);
+                    if target.is_none() {
+                        return Err("recording stopped".into());
+                    }
+                    let keep_trying = target.is_some_and(|t| t.native_active);
                     let wait = if e.transient {
                         network += 1;
-                        NETWORK_WAITS.get(network - 1)
+                        NETWORK_WAITS.get(network - 1).copied().or_else(|| keep_trying.then_some(DEAD_ZONE_RETRY_SECS))
                     } else if e.unusable {
                         unusable += 1;
-                        UNUSABLE_WAITS.get(unusable - 1)
+                        UNUSABLE_WAITS.get(unusable - 1).copied()
                     } else {
                         None
                     };
                     let Some(wait) = wait else { return Err(e.message) };
                     // Spec: DIAG-1
                     diagnostics::report(app, Level::Warning, "audio", &format!("Writing a passage of a recording's script failed; trying again in {wait} s: {}", e.message));
-                    tokio::time::sleep(Duration::from_secs(*wait)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                        _ = self.network_wake.notified() => {}
+                    }
                 }
             }
         };
@@ -853,8 +957,12 @@ impl AudioService {
                     return Err("that part isn't made yet".into());
                 }
                 let items = piece_files(app, &pool, id, &keys).await?;
+                let more_left = !plan::complete(&slots, &made);
                 if let Ok(mut n) = self.native.lock() {
-                    *n = Some(Native { recording: id.to_string(), last: keys.last().copied() });
+                    *n = Some(Native { recording: id.to_string(), last: keys.last().copied(), speed, jump_to_chapter: None });
+                }
+                if play && more_left {
+                    self.set_native_keep_awake(app, true, true).await;
                 }
                 Queue { items, index, position, play, speed, title, starts: Vec::new() }
             }
@@ -863,7 +971,12 @@ impl AudioService {
         tauri::async_runtime::spawn_blocking(move || player.audio_player().set_queue(&queue)).await.map_err(|e| e.to_string())??;
         if piece.is_none() {
             if let Ok(mut n) = self.native.lock() {
-                *n = Some(Native { recording: id.to_string(), last: None });
+                *n = Some(Native { recording: id.to_string(), last: None, speed, jump_to_chapter: None });
+            }
+        }
+        if play {
+            if let Some(p) = piece {
+                self.listen_native(app, id, Some(p), speed);
             }
         }
         self.poll_native(app);
@@ -871,17 +984,35 @@ impl AudioService {
     }
 
     /// Adds `id`'s pieces made since to Android's player, if it has `id`.
-    async fn extend_native(&self, app: &AppHandle, pool: &Db, id: &str) {
-        let last = match self.native.lock() {
+    async fn extend_native(self: &Arc<Self>, app: &AppHandle, pool: &Db, id: &str) {
+        let (last, jump_ch, speed) = match self.native.lock() {
             Ok(n) => match n.as_ref() {
-                Some(Native { recording, last: Some(last) }) if recording == id => *last,
+                Some(Native { recording, last: Some(last), jump_to_chapter, speed }) if recording == id => (*last, *jump_to_chapter, *speed),
                 _ => return,
             },
             Err(_) => return,
         };
         let Ok(Some(script)) = row(pool, id).await.map(|r| r.and_then(|r| r.script)) else { return };
         let Ok(made) = made(pool, id).await else { return };
-        let keys = plan::run_after(&plan::slots(&script), &made, &last);
+        let slots = plan::slots(&script);
+        // Spec: AUD-10
+        // If headphones requested skipping to a chapter that wasn't generated yet, jump once its first piece lands.
+        if let Some(ch) = jump_ch {
+            let first = slots.iter().find_map(|s| match s {
+                Slot::Piece { key, .. } if key.chapter == ch && made.contains_key(key) => Some(*key),
+                _ => None,
+            });
+            if let Some(first_key) = first {
+                if let Ok(mut n) = self.native.lock() {
+                    if let Some(n) = n.as_mut().filter(|n| n.recording == id) {
+                        n.jump_to_chapter = None;
+                    }
+                }
+                let _ = self.play_native(app, id, Some(&first_key.id(id)), 0.0, true, speed).await;
+                return;
+            }
+        }
+        let keys = plan::run_after(&slots, &made, &last);
         if keys.is_empty() {
             return;
         }
@@ -897,8 +1028,10 @@ impl AudioService {
         }
     }
 
-    // Spec: AUD-6, AUD-9
-    /// While Android's player has a recording, asks it where it is: to make ahead of there, and to keep where it was left.
+    // Spec: AUD-6, AUD-9, AUD-10
+    /// While Android's player has a recording, asks it where it is: to make ahead of there,
+    /// keep `PlaybackService`'s wake lock held through buffer underruns, react to network
+    /// recovery, handle headphone chapter skips, and keep where it was left.
     fn poll_native(self: &Arc<Self>, app: &AppHandle) {
         {
             let Ok(mut p) = self.polling.lock() else { return };
@@ -910,6 +1043,8 @@ impl AudioService {
         let (me, app) = (self.clone(), app.clone());
         tauri::async_runtime::spawn(async move {
             let mut saved: Option<(String, f64, Instant)> = None;
+            let mut last_net_epoch: u64 = 0;
+            let mut last_awake: Option<(bool, bool)> = None;
             loop {
                 tokio::time::sleep(POLL).await;
                 let Some(recording) = me.native.lock().ok().and_then(|n| n.as_ref().map(|n| n.recording.clone())) else { break };
@@ -919,14 +1054,80 @@ impl AudioService {
                     if let Ok(mut n) = me.native.lock() {
                         *n = None;
                     }
+                    me.set_native_keep_awake(&app, false, false).await;
                     break;
+                }
+                if state.network_epoch != last_net_epoch {
+                    last_net_epoch = state.network_epoch;
+                    me.network_wake.notify_waiters();
                 }
                 let piece = (plan::recording_of(&state.id) == Some(recording.as_str())).then(|| state.id.clone());
                 if piece.is_none() && state.id != recording {
                     continue;
                 }
-                if let Some(p) = &piece {
-                    me.listen(&app, &recording, Some(p));
+                let speed = if state.speed.is_finite() && state.speed > 0.0 { state.speed } else { 1.0 };
+                if let Ok(mut n) = me.native.lock() {
+                    if let Some(n) = n.as_mut().filter(|n| n.recording == recording) {
+                        n.speed = speed;
+                    }
+                }
+                let active = state.playing || (state.play_when_ready && state.ended);
+                if active {
+                    let rec_state: Option<(String, Option<String>)> = match crate::db_pool(&app).await {
+                        Ok(pool) => pool
+                            .with(|c| recordings::table.find(&recording).select((recordings::status, recordings::error)).first(c).optional())
+                            .ok()
+                            .flatten(),
+                        Err(_) => None,
+                    };
+                    let has_error = rec_state.as_ref().is_some_and(|(_, err)| err.is_some());
+                    let more_left = rec_state.as_ref().is_some_and(|(status, err)| status != "ready" && err.is_none());
+                    if let Some(p) = &piece {
+                        // Handle headphone/lock-screen Next Chapter when the next chapter isn't queued yet.
+                        if state.chapter_skip > 0 {
+                            if let (Ok(pool), Some(cur_key)) = (crate::db_pool(&app).await, PieceKey::parse(p, &recording)) {
+                                if let Ok(Some(script)) = row(&pool, &recording).await.map(|r| r.and_then(|r| r.script)) {
+                                    let slots = plan::slots(&script);
+                                    if let Some(next_ch) = plan::next_chapter_after(&slots, &cur_key) {
+                                        let made_map = made(&pool, &recording).await.unwrap_or_default();
+                                        let ready_first = slots.iter().find_map(|s| match s {
+                                            Slot::Piece { key, .. } if key.chapter == next_ch && made_map.contains_key(key) => Some(*key),
+                                            _ => None,
+                                        });
+                                        if let Some(first_key) = ready_first {
+                                            let _ = me.play_native(&app, &recording, Some(&first_key.id(&recording)), 0.0, true, speed).await;
+                                        } else {
+                                            if let Ok(mut n) = me.native.lock() {
+                                                if let Some(n) = n.as_mut().filter(|n| n.recording == recording) {
+                                                    n.jump_to_chapter = Some(next_ch);
+                                                }
+                                            }
+                                            me.aim(&recording, Some(Some(PieceKey { chapter: next_ch, chunk: 0, passage: 0 })), None, None, Some(speed), Some(true));
+                                            me.spawn(&app, &recording);
+                                        }
+                                    }
+                                }
+                            }
+                        } else if !has_error {
+                            me.listen_native(&app, &recording, Some(p), speed);
+                        }
+                    }
+                    let want_awake = (more_left, more_left);
+                    if last_awake != Some(want_awake) {
+                        me.set_native_keep_awake(&app, want_awake.0, want_awake.1).await;
+                        last_awake = Some(want_awake);
+                    }
+                } else {
+                    // Paused: stop extending past the existing lead and release the generation wake lock.
+                    if let Ok(mut t) = me.targets.lock() {
+                        if let Some(t) = t.get_mut(&recording) {
+                            t.native_active = false;
+                        }
+                    }
+                    if last_awake != Some((false, false)) {
+                        me.set_native_keep_awake(&app, false, false).await;
+                        last_awake = Some((false, false));
+                    }
                 }
                 // Spec: AUD-9
                 let due = saved.as_ref().is_none_or(|(id, pos, at)| *id != state.id || ((pos - state.position).abs() > 0.5 && (at.elapsed() >= SAVE_EVERY || !state.playing)));

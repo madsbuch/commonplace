@@ -2,6 +2,17 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { TocEntry } from "../src/lib/schemas";
 import {
+  lastListenedLabel,
+  pieceSuffixOf,
+  summaryChapterAnchor,
+  summaryChapterKey,
+  summaryItemId,
+  summaryRecordingId,
+  summaryToc,
+  summaryToHtml,
+  withSummaryChapterKeys,
+} from "../src/lib/summaryHtml";
+import {
   beginningEntry,
   chapterAt,
   CHARS_PER_SECOND,
@@ -208,5 +219,73 @@ describe("listening from an item's contents", () => {
     expect(titleWords("IV. Results")).toBe("results");
     expect(titleWords("A short note")).toBe("a short note");
     expect(titleWords("Hybrid KV Cache (Global Sharing)")).toBe("hybrid kv cache global sharing");
+  });
+});
+
+// Spec: AUD-1, AUD-4, AUD-16, LIB-1
+describe("AI Summary library documents", () => {
+  const script = {
+    chapters: [
+      { title: "What This Recording Covers", chunks: [{ passages: ["Opening overview.", "Second paragraph with <math> & symbols."] }] },
+      { title: "Results on Self-Improvement", chunks: [{ passages: ["Key result one."] }] },
+    ],
+  };
+
+  test("adds stable html:ch-N chapter keys and generates ToC + paragraph-tagged HTML", () => {
+    const first = withSummaryChapterKeys(script);
+    expect(first.changed).toBe(true);
+    expect(first.script.chapters.map((c) => c.key)).toEqual([summaryChapterKey(0), summaryChapterKey(1)]);
+    expect(withSummaryChapterKeys(first.script).changed).toBe(false);
+
+    const html = summaryToHtml(first.script);
+    expect(html).toContain(`<section id="${summaryChapterAnchor(0)}">`);
+    expect(html).toContain("<h2>What This Recording Covers</h2>");
+    expect(html).toContain('<p data-piece="0.0.0">Opening overview.</p>');
+    expect(html).toContain('<p data-piece="0.0.1">Second paragraph with &lt;math&gt; &amp; symbols.</p>');
+    expect(html).toContain('<section id="ch-1">');
+    expect(html).toContain('<p data-piece="1.0.0">Key result one.</p>');
+
+    const toc = summaryToc(first.script);
+    expect(toc).toEqual([
+      { title: "What This Recording Covers", page: null, anchor: "ch-0", children: [] },
+      { title: "Results on Self-Improvement", page: null, anchor: "ch-1", children: [] },
+    ]);
+
+    // Contents matching connects every summary chapter directly via html:ch-N.
+    const entries = listenEntries(toc, first.script, new Map([[0, 1], [1, 0.4]]));
+    expect(entries).toEqual([
+      { key: "html:ch-0", made: 1 },
+      { key: "html:ch-1", made: 0.4 },
+    ]);
+  });
+
+  test("derives a deterministic Library item id per summary recording and parses back", async () => {
+    const recId = "recording_01h455vb4pex5vsknk084sn02q";
+    const a = await summaryItemId(recId);
+    const b = await summaryItemId(recId);
+    expect(a).toBe(b);
+    expect(a.startsWith("lib_")).toBe(true);
+    expect(summaryRecordingId({ kind: "summary", filename: recId })).toBe(recId);
+    expect(summaryRecordingId({ kind: "paper", filename: recId })).toBeNull();
+    expect(summaryRecordingId({ kind: "summary", filename: "not-a-recording" })).toBeNull();
+  });
+
+  test("extracts passage suffixes and formats last-listened labels", () => {
+    expect(pieceSuffixOf("recording_abc", "recording_abc.2.0.5")).toBe("2.0.5");
+    expect(pieceSuffixOf("recording_abc", "recording_other.2.0.5")).toBeNull();
+    expect(pieceSuffixOf("recording_abc", null)).toBeNull();
+
+    const now = Date.parse("2026-12-12T16:00:00Z");
+    expect(lastListenedLabel("2026-12-12T15:59:30Z", now)).toBe("Just listened");
+    expect(lastListenedLabel("2026-12-12T15:45:00Z", now)).toBe("Listened 15 min ago");
+    expect(lastListenedLabel("2026-12-12T13:00:00Z", now)).toBe("Listened 3 h ago");
+    expect(lastListenedLabel("2026-12-11T12:00:00Z", now)).toBe("Listened yesterday");
+    expect(lastListenedLabel(null, now)).toBeNull();
+  });
+
+  test("chapter row CSS scopes full-width flex rule to first button so MadeRing never squishes titles", () => {
+    const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+    expect(css).not.toMatch(/\.recording-chapters\s+li\s*>\s*button\s*,/);
+    expect(css).toContain(".recording-chapters li > button:first-child");
   });
 });

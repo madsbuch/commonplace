@@ -200,8 +200,8 @@ fn audio_service(app: &tauri::AppHandle) -> std::sync::Arc<audio::render::AudioS
 // Spec: AUD-6
 /// The listener is at `piece` of recording `id` (its start when None): it's made ahead of there (`audio-piece`, `audio-changed`).
 #[tauri::command]
-fn audio_listen(app: tauri::AppHandle, id: String, piece: Option<String>) {
-    audio_service(&app).listen(&app, &id, piece.as_deref());
+fn audio_listen(app: tauri::AppHandle, id: String, piece: Option<String>, speed: Option<f64>) {
+    audio_service(&app).listen(&app, &id, piece.as_deref(), speed);
 }
 
 // Spec: AUD-13

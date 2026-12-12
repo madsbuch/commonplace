@@ -55,6 +55,12 @@ class SpeedArgs {
     var speed: Double = 1.0
 }
 
+@InvokeArg
+class KeepAwakeArgs {
+    var active: Boolean = false
+    var waitingForMore: Boolean = false
+}
+
 /**
  * The app's side of [PlaybackService] (AUD-10). What plays is pushed to the
  * app as "state" events: on every change, and every second while playing.
@@ -127,15 +133,24 @@ class AudioPlayerPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private fun stateObject(c: MediaController): JSObject {
+    private fun stateObject(c: MediaController, consumeSkip: Boolean = false): JSObject {
+        val svc = PlaybackService.instance
         val state = JSObject()
         state.put("id", c.currentMediaItem?.mediaId ?: "")
         state.put("playing", c.isPlaying || (c.playWhenReady && c.playbackState == Player.STATE_BUFFERING))
+        state.put("playWhenReady", c.playWhenReady)
         state.put("position", c.currentPosition / 1000.0)
         val duration = c.duration
         state.put("duration", if (duration == C.TIME_UNSET) 0.0 else duration / 1000.0)
         state.put("speed", c.playbackParameters.speed.toDouble())
         state.put("ended", c.playbackState == Player.STATE_ENDED)
+        state.put("networkEpoch", svc?.networkEpoch?.get() ?: 0L)
+        val skip = if (consumeSkip) {
+            svc?.player?.pendingChapterSkip?.getAndSet(0) ?: 0
+        } else {
+            svc?.player?.pendingChapterSkip?.get() ?: 0
+        }
+        state.put("chapterSkip", skip)
         return state
     }
 
@@ -196,7 +211,8 @@ class AudioPlayerPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun play(invoke: Invoke) = withController(invoke) { c ->
-        if (c.playbackState == Player.STATE_ENDED) c.seekTo(0)
+        val waiting = PlaybackService.instance?.player?.waitingForMore == true
+        if (c.playbackState == Player.STATE_ENDED && !waiting) c.seekTo(0)
         c.play()
     }
 
@@ -206,7 +222,8 @@ class AudioPlayerPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun toggle(invoke: Invoke) = withController(invoke) { c ->
         if (c.isPlaying) c.pause() else {
-            if (c.playbackState == Player.STATE_ENDED) c.seekTo(0)
+            val waiting = PlaybackService.instance?.player?.waitingForMore == true
+            if (c.playbackState == Player.STATE_ENDED && !waiting) c.seekTo(0)
             c.play()
         }
     }
@@ -225,10 +242,20 @@ class AudioPlayerPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun stop(invoke: Invoke) = withController(invoke) { c ->
+        PlaybackService.instance?.setKeepAwake(false, false)
         c.stop()
         c.clearMediaItems()
     }
 
     @Command
-    fun getState(invoke: Invoke) = withController(invoke) { stateObject(it) }
+    fun setKeepAwake(invoke: Invoke) {
+        val args = invoke.parseArgs(KeepAwakeArgs::class.java)
+        main.post {
+            PlaybackService.instance?.setKeepAwake(args.active, args.waitingForMore)
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun getState(invoke: Invoke) = withController(invoke) { stateObject(it, consumeSkip = true) }
 }

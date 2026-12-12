@@ -6,6 +6,7 @@ import { InfoButton } from "../components/InfoButton";
 import { LinkedFrom } from "../components/LinkedFrom";
 import { Contents } from "../components/Contents";
 import { HtmlReader } from "../components/HtmlReader";
+import { SummaryProvenance } from "../components/SummaryProvenance";
 import { ThreadScreen } from "../components/ThreadView";
 import { MoreMenu } from "../components/MoreMenu";
 import { refetchArxivHtml } from "../lib/arxiv";
@@ -15,15 +16,17 @@ import { readDetails, useDetailsStatus } from "../lib/libraryDetails";
 import { getItem, hasFile, hasHtml, isKind, KIND_NAMES, KINDS, LIBRARY_TABLES, readFile, readHtml, removeItem, saveToc, updateItem, type LibraryItem } from "../lib/library";
 import type { TocEntry } from "../lib/schemas";
 import { useTablesVersion } from "../lib/live";
+import { AUDIO_TABLES, summariesForItem } from "../lib/audio";
 import { beginningEntry, chapterAt, flatContents, listenEntries } from "../lib/audioModel";
 import { createNoteWithChatForItem } from "../lib/chatMigration";
 import { useAppLayout } from "../lib/chatPane";
 import { computeLayout, getViewportWidth } from "../lib/layout";
-import { listenFrom, makeSection, useReading } from "../lib/listening";
+import { listenFrom, listenFromPiece, makeSection, useReading } from "../lib/listening";
 import { pagePath } from "../lib/navigation";
 import { usePlayer } from "../lib/player";
 import { errorMessage } from "../lib/openrouter";
 import { note } from "../lib/diagnostics";
+import { pieceSuffixOf } from "../lib/summaryHtml";
 import { hostOf } from "../lib/webModel";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -73,8 +76,8 @@ function Details(props: { item: LibraryItem }) {
               if (isKind(kind)) void updateItem(item.id, { kind });
             }}
           >
-            {/* A thread is a thread; nothing else becomes one. */}
-            {KINDS.filter((k) => k !== "thread" || item.kind === "thread").map((k) => (
+            {/* Threads and AI summaries keep their kind; nothing else becomes one. */}
+            {KINDS.filter((k) => (k !== "thread" || item.kind === "thread") && (k !== "summary" || item.kind === "summary")).map((k) => (
               <option key={k} value={k}>
                 {KIND_NAMES[k]}
               </option>
@@ -82,7 +85,7 @@ function Details(props: { item: LibraryItem }) {
           </select>
         </label>
       </div>
-      <AuthorsEditor itemId={item.id} editing />
+      {item.kind !== "summary" ? <AuthorsEditor itemId={item.id} editing /> : null}
     </div>
   );
 }
@@ -143,9 +146,11 @@ export default function LibraryItemPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const version = useTablesVersion(LIBRARY_TABLES);
+  const audioVersion = useTablesVersion(AUDIO_TABLES);
   const [item, setItem] = useState<LibraryItem | null | "missing">(null);
   const [fileHere, setFileHere] = useState<boolean | null>(null);
   const [htmlHere, setHtmlHere] = useState<boolean | null>(null);
+  const [relatedSummaries, setRelatedSummaries] = useState<{ recordingId: string; itemId: string; title: string }[]>([]);
   const layout = useAppLayout();
   const [showDetails, setShowDetails] = useState(false);
   const [discussing, setDiscussing] = useState(false);
@@ -186,6 +191,20 @@ export default function LibraryItemPage() {
       live = false;
     };
   }, [id, version]);
+
+  useEffect(() => {
+    let live = true;
+    if (!item || item === "missing" || item.kind === "summary") {
+      setRelatedSummaries([]);
+      return;
+    }
+    void summariesForItem(item.id).then((list) => {
+      if (live) setRelatedSummaries(list);
+    });
+    return () => {
+      live = false;
+    };
+  }, [item, audioVersion]);
 
   // Spec: LIB-25, LIB-26
   // Text or PDF: the address says; otherwise a phone reads text, a computer the PDF.
@@ -372,6 +391,12 @@ export default function LibraryItemPage() {
       </button>
     ) : null;
 
+  const isSummary = item.kind === "summary";
+  const activePiece =
+    isSummary && reading.rec && player.recordingId === reading.rec.id
+      ? pieceSuffixOf(reading.rec.id, player.currentPiece)
+      : null;
+
   return (
     <div className="library-item">
       <div className="library-item-bar">
@@ -382,6 +407,11 @@ export default function LibraryItemPage() {
           {item.title}
         </span>
         <div className="page-actions">
+          {isSummary && reading.rec ? (
+            <Link to={`/audio/${reading.rec.id}`} className="recording-doc-link">
+              Open player
+            </Link>
+          ) : null}
           {/* Spec: CHAT-3 */}
           <button
             type="button"
@@ -421,10 +451,18 @@ export default function LibraryItemPage() {
         </div>
       </div>
       <div className="item-head">
-        <AuthorsEditor itemId={item.id} editing={false} />
+        {!isSummary ? <AuthorsEditor itemId={item.id} editing={false} /> : null}
         <p className="item-meta muted with-info">
           <span>
-            {[item.year, KIND_NAMES[item.kind], item.pages ? `${item.pages} pages` : null].filter(Boolean).join(" · ")}
+            {[
+              item.year,
+              KIND_NAMES[item.kind],
+              isSummary && reading.rec?.minutes ? `${reading.rec.minutes} min` : null,
+              isSummary && reading.rec ? `read by ${reading.rec.voice}` : null,
+              item.pages ? `${item.pages} pages` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
             {/* Spec: LIB-28 */}
             {item.kind === "post" ? (
               <>
@@ -441,18 +479,31 @@ export default function LibraryItemPage() {
               </>
             ) : null}
           </span>
-          <DetailsInfo itemId={item.id} />
+          {!isSummary ? <DetailsInfo itemId={item.id} /> : null}
         </p>
         <LinkedFrom itemId={item.id} />
+        {relatedSummaries.length > 0 ? (
+          <p className="summarized-in muted">
+            Summarized in{" "}
+            {relatedSummaries.map((s, i) => (
+              <span key={s.recordingId}>
+                {i > 0 ? ", " : ""}
+                <Link to={`/library/${s.itemId}`}>{s.title}</Link>
+              </span>
+            ))}
+          </p>
+        ) : null}
       </div>
       {showDetails ? (
         <>
           <Details item={item} />
-          <div className="details-actions">
-            <button type="button" onClick={() => void readDetails(item.id)}>
-              Read details again
-            </button>
-          </div>
+          {!isSummary ? (
+            <div className="details-actions">
+              <button type="button" onClick={() => void readDetails(item.id)}>
+                Read details again
+              </button>
+            </div>
+          ) : null}
         </>
       ) : null}
       {view === "text" ? (
@@ -474,6 +525,20 @@ export default function LibraryItemPage() {
                 jump={htmlJump?.itemId === id ? htmlJump : null}
                 onContents={setHtmlToc}
                 onSection={setSection}
+                {...(isSummary
+                  ? {
+                      activePiece,
+                      followPiece: following,
+                      onPickPiece: (piece: string) =>
+                        void listenFromPiece(item.id, piece).catch((e: unknown) =>
+                          note("error", "audio", `Listening to “${item.title}” failed: ${errorMessage(e)}`),
+                        ),
+                      beforeArticle:
+                        reading.rec?.provenance ? (
+                          <SummaryProvenance rec={reading.rec} provenance={reading.rec.provenance} />
+                        ) : undefined,
+                    }
+                  : {})}
               />
             </div>
           </div>

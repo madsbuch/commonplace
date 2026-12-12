@@ -4,15 +4,17 @@ import { MoreMenu } from "../components/MoreMenu";
 import { PauseIcon, PlayIcon } from "../components/Icons";
 import { Contents } from "../components/Contents";
 import { MadeRing } from "../components/MadeRing";
+import { SummaryProvenance } from "../components/SummaryProvenance";
 import { listenEntries } from "../lib/audioModel";
 import { useContents } from "../lib/listening";
 import { replaceFragment } from "../lib/address";
-import { AUDIO_TABLES, getRecording, hasAudio, makeAll, makeChapter, readInVoice, removeRecording, retryRecording } from "../lib/audio";
-import { chapterAt, chunksOf, clock, SPEEDS, timeOfFragment, VOICES } from "../lib/audioModel";
+import { AUDIO_TABLES, ensureSummaryLibraryItem, getRecording, hasAudio, makeAll, makeChapter, readInVoice, removeRecording, retryRecording } from "../lib/audio";
+import { chapterAt, clock, SPEEDS, timeOfFragment, VOICES } from "../lib/audioModel";
 import { getItem } from "../lib/library";
 import { useTablesVersion } from "../lib/live";
 import { chapterStep, load, seek, setSpeed, skip, toggle, unload, usePlayer } from "../lib/player";
-import type { Provenance, Recording, TocEntry } from "../lib/schemas";
+import type { Recording, TocEntry } from "../lib/schemas";
+import { summaryItemId } from "../lib/summaryHtml";
 import { recordingState } from "./AudioPage";
 
 // Spec: AUD-15
@@ -57,46 +59,6 @@ function VoiceDialog(props: { rec: Recording; onClose: () => void }) {
         </div>
       </div>
     </div>
-  );
-}
-
-// Spec: AUD-16
-/** Where a summary came from, and its script. */
-function WhereItCameFrom(props: { rec: Recording; provenance: Provenance }) {
-  const p = props.provenance;
-  return (
-    <details className="recording-provenance">
-      <summary>Where it came from</summary>
-      <ul>
-        {p.sources.map((s) => (
-          <li key={s.itemId}>
-            <Link to={`/library/${s.itemId}`}>{s.title}</Link>
-            {s.year ? ` (${s.year})` : ""}: {s.text === "html" ? "its HTML version" : "its PDF"}, {s.characters.toLocaleString("en")} characters read
-          </li>
-        ))}
-        <li>
-          Written by {p.scriptModel}
-          {p.minutes ? `, about ${p.minutes} minutes long` : ""}
-        </li>
-        <li>
-          Read by {p.voice} ({p.speechModel})
-        </li>
-        <li>Made {new Date(p.made).toLocaleString()}</li>
-      </ul>
-      <details>
-        <summary>What the script model was told</summary>
-        <pre className="recording-instructions">{p.instructions}</pre>
-      </details>
-      <details>
-        <summary>The script</summary>
-        {(props.rec.script?.chapters ?? []).map((c, i) => (
-          <section key={i} className="recording-script">
-            <h3>{c.title}</h3>
-            {chunksOf(c).flatMap((k, j) => (k.passages ?? []).map((text, n) => <p key={`${j}.${n}`}>{text}</p>))}
-          </section>
-        ))}
-      </details>
-    </details>
   );
 }
 
@@ -155,6 +117,7 @@ export default function RecordingPage() {
   const [rec, setRec] = useState<Recording | null | "missing">(null);
   const [here, setHere] = useState(false);
   const [sources, setSources] = useState<{ id: string; title: string }[]>([]);
+  const [summaryDocId, setSummaryDocId] = useState<string | null>(null);
   const [revoicing, setRevoicing] = useState(false);
   // Spec: AUD-18
   // Chapters asked to be made now, until they are.
@@ -171,7 +134,15 @@ export default function RecordingPage() {
       if (!live) return;
       setRec(r ?? "missing");
       setHere(h);
-      if (r) setSources((await Promise.all(r.items.map(getItem))).flatMap((i) => (i ? [{ id: i.id, title: i.title }] : [])));
+      if (r) {
+        setSources((await Promise.all(r.items.map(getItem))).flatMap((i) => (i ? [{ id: i.id, title: i.title }] : [])));
+        if (r.kind === "summary" && r.script) {
+          const docId = (await ensureSummaryLibraryItem(r)) ?? (await summaryItemId(r.id));
+          if (live) setSummaryDocId(docId);
+        } else {
+          setSummaryDocId(null);
+        }
+      }
     });
     return () => {
       live = false;
@@ -224,6 +195,15 @@ export default function RecordingPage() {
           ← Audio
         </Link>
         <div className="page-actions">
+          {rec.kind === "summary" && summaryDocId ? (
+            <Link to={`/library/${summaryDocId}`} className="recording-doc-link">
+              Read summary →
+            </Link>
+          ) : rec.kind === "verbatim" && sources[0] ? (
+            <Link to={`/library/${sources[0].id}`} className="recording-doc-link">
+              Open document →
+            </Link>
+          ) : null}
           {/* Spec: APP-12 */}
           <MoreMenu
             label="More for this recording"
@@ -232,7 +212,7 @@ export default function RecordingPage() {
               // Spec: AUD-13
               ...(rec.status === "listening" ? [{ label: "Make it all now", onClick: () => void makeAll(rec.id) }] : []),
               // Spec: AUD-15
-              ...(rec.kind === "verbatim" && !oneFile ? [{ label: "Read in another voice…", onClick: () => setRevoicing(true) }] : []),
+              ...(!oneFile ? [{ label: "Read in another voice…", onClick: () => setRevoicing(true) }] : []),
               {
                 label: "Delete recording",
                 confirm: "Really delete this recording?",
@@ -248,16 +228,16 @@ export default function RecordingPage() {
       </div>
       <h1>{rec.title}</h1>
       <p className="muted recording-meta">
-        {rec.kind === "summary" ? `Summary · ${rec.minutes ?? ""} min · ` : oneFile ? "Read aloud · " : "Reading · "}
+        {rec.kind === "summary" ? `AI Summary · ${rec.minutes ?? ""} min · ` : oneFile ? "Read aloud · " : "Reading · "}
         {sources.map((s, i) => (
           <span key={s.id}>
             {i > 0 ? ", " : ""}
             <Link to={`/library/${s.id}`}>{s.title}</Link>
           </span>
         ))}
-        {rec.kind === "verbatim" ? ` · read by ${rec.voice}` : null}
+        {` · read by ${rec.voice}`}
       </p>
-      {rec.provenance ? <WhereItCameFrom rec={rec} provenance={rec.provenance} /> : null}
+      {rec.provenance ? <SummaryProvenance rec={rec} provenance={rec.provenance} showScript={!summaryDocId} /> : null}
       {revoicing ? <VoiceDialog rec={rec} onClose={() => setRevoicing(false)} /> : null}
 
       {rec.status === "writing" || rec.status === "making" || rec.status === "speaking" || rec.status === "failed" || (rec.error && !oneFile) ? (

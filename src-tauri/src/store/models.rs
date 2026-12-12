@@ -195,6 +195,16 @@ pub struct Recording {
     pub provenance: Option<String>,
 }
 
+/// A recording listed in the audio library, enriched with where and when it was last listened to.
+#[derive(Debug, Serialize)]
+pub struct RecordingListed {
+    #[serde(flatten)]
+    pub recording: Recording,
+    pub last_listened_at: Option<String>,
+    pub listening_position: Option<f64>,
+    pub listening_piece: Option<String>,
+}
+
 #[derive(Debug, Queryable, Serialize)]
 pub struct PieceSeconds {
     pub id: String,

@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { replaceFragment } from "../lib/address";
 import { setHtmlInView } from "../lib/currentView";
 import { isCompactViewport } from "../lib/layout";
@@ -25,7 +25,7 @@ function anchors(toc: readonly TocEntry[], out: string[] = []): string[] {
   return out;
 }
 
-// Spec: LIB-19, LIB-25, LIB-26, ATL-10
+// Spec: LIB-19, LIB-25, LIB-26, ATL-10, AUD-4
 export function HtmlReader(props: {
   itemId: string;
   html: string;
@@ -35,8 +35,16 @@ export function HtmlReader(props: {
   jump: { anchor: string; seq: number } | null;
   onContents: (toc: TocEntry[]) => void;
   onSection: (anchor: string | null) => void;
+  /** Currently playing passage suffix (`"C.K.P"`) for synced paragraph highlight. */
+  activePiece?: string | null;
+  /** When true, smoothly keeps the active spoken paragraph in view. */
+  followPiece?: boolean;
+  /** Clicking a `[data-piece]` paragraph jumps playback to that passage. */
+  onPickPiece?: (pieceSuffix: string) => void;
+  /** Optional header content rendered above the article inside the scroll container. */
+  beforeArticle?: ReactNode;
 }) {
-  const { itemId, initialAnchor, jump, onContents, onSection } = props;
+  const { itemId, initialAnchor, jump, onContents, onSection, activePiece, followPiece, onPickPiece, beforeArticle } = props;
   const safe = useMemo(() => readablePaper(props.html), [props.html]);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLElement>(null);
@@ -63,6 +71,24 @@ export function HtmlReader(props: {
     if (jump) goTo(jump.anchor);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jump]);
+
+  // Spec: AUD-4, AUD-19
+  // Highlight the active spoken paragraph and smoothly scroll it into view in Follow mode.
+  useEffect(() => {
+    const root = content.current;
+    if (!root) return;
+    for (const prev of root.querySelectorAll("[data-piece].piece-active")) {
+      prev.classList.remove("piece-active");
+    }
+    if (!activePiece) return;
+    const el = root.querySelector(`[data-piece="${CSS.escape(activePiece)}"]`);
+    if (el instanceof HTMLElement) {
+      el.classList.add("piece-active");
+      if (followPiece) {
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    }
+  }, [activePiece, followPiece, safe]);
 
   useEffect(() => () => setHtmlInView(null), []);
 
@@ -115,17 +141,25 @@ export function HtmlReader(props: {
 
   return (
     <div className="html-pages" ref={scroller} onScroll={onScroll}>
+      {beforeArticle ? <div className="html-reader-head">{beforeArticle}</div> : null}
       <article
-        className="html-reader"
+        className={onPickPiece ? "html-reader html-reader-interactive" : "html-reader"}
         ref={content}
         dangerouslySetInnerHTML={{ __html: safe }}
         onClick={(e) => {
           const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
-          const href = a?.getAttribute("href") ?? "";
-          if (!a) return;
-          e.preventDefault();
-          if (href.startsWith("#")) goTo(decodeURIComponent(href.slice(1)));
-          else if (/^https?:\/\//.test(href)) void openUrl(href);
+          if (a) {
+            const href = a.getAttribute("href") ?? "";
+            e.preventDefault();
+            if (href.startsWith("#")) goTo(decodeURIComponent(href.slice(1)));
+            else if (/^https?:\/\//.test(href)) void openUrl(href);
+            return;
+          }
+          if (!onPickPiece) return;
+          if ((window.getSelection()?.toString() ?? "").trim() !== "") return;
+          const pieceEl = e.target instanceof Element ? e.target.closest("[data-piece]") : null;
+          const piece = pieceEl?.getAttribute("data-piece");
+          if (piece) onPickPiece(piece);
         }}
       />
     </div>

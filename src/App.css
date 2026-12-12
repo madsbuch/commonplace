@@ -2572,45 +2572,110 @@ html.phone-scanning body > *:not(.phone-scan-overlay) {
   margin: 0;
   padding: 0;
 }
-.recording-chapters li > button,
-.recording-chapter-pending {
+/* Spec: AUD-18 — a recording's chapters: title + start time on the left, compact MadeRing on the right. */
+.recording-chapters li {
   display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.recording-chapters li > button:first-child,
+.recording-chapters li > .recording-chapter-pending {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  width: 100%;
   padding: 9px 10px;
   border: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   border-radius: 0;
   background: transparent;
   color: var(--fg);
   text-align: left;
   font: inherit;
 }
-.recording-chapter-pending {
+.recording-chapters li > .recording-chapter-pending {
   color: var(--muted);
 }
-.recording-chapters li > button.active {
+.recording-chapters li > button:first-child.active {
   color: var(--accent);
   font-weight: 600;
 }
-.recording-chapters li > button .muted {
+.recording-chapters li > button:first-child .muted {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  flex: none;
 }
-/* Spec: AUD-18 — a summary's chapters: how much of each is made, and making one now. */
-.recording-chapters li {
-  display: flex;
+.audio-playing-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  vertical-align: middle;
+}
+.html-reader-head {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 18px 20px 0;
+}
+.html-reader-head .recording-provenance {
+  margin-bottom: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--sidebar) 45%, var(--bg));
+}
+.html-reader-interactive [data-piece] {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 3px 8px;
+  margin-left: -8px;
+  margin-right: -8px;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+.html-reader-interactive [data-piece]:hover {
+  background: color-mix(in srgb, var(--hover) 55%, transparent);
+}
+.html-reader-interactive [data-piece].piece-active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.summarized-in {
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+.summarized-in a {
+  color: var(--accent);
+}
+.recording-doc-link {
+  display: inline-flex;
   align-items: center;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  gap: 4px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: var(--fg);
+  text-decoration: none;
 }
-.recording-chapters li > button:first-child {
-  flex: 1;
-  min-width: 0;
-  border-bottom: none;
+.recording-doc-link:hover {
+  background: var(--hover);
+  text-decoration: none;
 }
-.recording-chapters li > .recording-chapter-pending {
-  border-bottom: none;
+.library-add-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+@media (max-width: 760px) {
+  .html-reader-head {
+    padding: 12px 14px 0;
+  }
 }
 .recording-contents .toc {
   padding: 0;

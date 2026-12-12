@@ -22,6 +22,7 @@ import {
   cut,
   parseSummary,
   passages,
+  startOf,
   summaryPrompt,
   SUMMARY_FORMAT,
   timeline,
@@ -29,10 +30,11 @@ import {
 } from "./audioModel";
 import { getSetting, nowIso, setSetting, store } from "./db";
 import { derivedId, newId } from "./ids";
-import { bytesOf, getItem, hasHtml, readFile, readHtml, type LibraryItem } from "./library";
+import { bytesOf, getItem, hasHtml, LIBRARY_TABLES, readFile, readHtml, removeItem, saveHtml, type LibraryItem } from "./library";
 import { notifyTablesChanged } from "./live";
 import { chatJson, errorMessage } from "./openrouter";
 import { AudioEventSchema, ListeningRowSchema, parseCommandFlag, parseRecording, parseSqlRow, parseSqlRows, PieceRowSchema, type Provenance, type Recording, type Script, type TocEntry } from "./schemas";
+import { summaryItemId, summaryRecordingId, summaryToc, summaryToHtml, withSummaryChapterKeys } from "./summaryHtml";
 import { getSyncStatus } from "./sync";
 
 export const AUDIO_TABLES = ["recordings", "recording_pieces", "recording_files", "listening"];
@@ -100,19 +102,32 @@ export function readingId(itemId: string): Promise<string> {
   return derivedId("recordings", `reading:${itemId}`);
 }
 
-/** An item's reading, if it has one. */
+// Spec: AUD-2, AUD-4
+/** An item's reading (or an AI Summary item's own summary recording), if it has one. */
 export async function getReading(itemId: string): Promise<Recording | null> {
+  const item = await getItem(itemId);
+  const sumRecId = item ? summaryRecordingId(item) : null;
+  if (sumRecId) return getRecording(sumRecId);
   return getRecording(await readingId(itemId));
 }
 
-// Spec: AUD-2, AUD-15
+// Spec: AUD-2, AUD-4, AUD-15
 /**
  * An item's reading, started if it has none (in `voice`, else the voice
- * chosen in Settings), its script prepared. Returns its id.
+ * chosen in Settings), its script prepared. For an AI Summary item, returns
+ * its summary recording directly.
  */
 export async function startReading(itemId: string, voice?: string): Promise<string> {
   const item = await getItem(itemId);
   if (!item) throw new Error("No such item in the library.");
+  const sumRecId = summaryRecordingId(item);
+  if (sumRecId) {
+    const rec = await getRecording(sumRecId);
+    if (!rec) throw new Error("This summary's audio recording is missing.");
+    if (rec.script === null) await prepareScript(sumRecId);
+    else if (rec.status === "writing") await preparing.get(sumRecId);
+    return sumRecId;
+  }
   const id = await readingId(itemId);
   if (!(await getRecording(id))) await create(id, "verbatim", item.title, [itemId], null, voice);
   const rec = await getRecording(id);
@@ -120,6 +135,83 @@ export async function startReading(itemId: string, voice?: string): Promise<stri
   else if (rec?.status === "writing") await preparing.get(id);
   else await refreshReading(id).catch((e: unknown) => note("warning", "audio", `Preparing a reading again failed: ${errorMessage(e)}`));
   return id;
+}
+
+// Spec: AUD-4
+/** Where a specific passage (`"C.K.P"`) starts in a recording's timeline, in seconds, or null. */
+export async function pieceStart(id: string, pieceSuffix: string): Promise<number | null> {
+  const rec = await getRecording(id);
+  if (!rec?.script) return null;
+  return startOf(timeline(id, rec.script, await recordingPieces(id)), `${id}.${pieceSuffix}`);
+}
+
+// Spec: AUD-4, AUD-16
+/**
+ * Ensures an AI Summary recording has its companion `summary` Library item and
+ * clean HTML document in `library_html` (idempotent via deterministic TypeID).
+ */
+export async function ensureSummaryLibraryItem(rec: Recording): Promise<string | null> {
+  if (rec.kind !== "summary" || !rec.script) return null;
+  const itemId = await summaryItemId(rec.id);
+  const { script, changed } = withSummaryChapterKeys(rec.script);
+  if (changed) {
+    await store({ op: "set_script", id: rec.id, script: JSON.stringify(script), at: nowIso() });
+  }
+  const html = summaryToHtml(script);
+  const toc = summaryToc(script);
+  const existing = await getItem(itemId);
+  let touchedLibrary = false;
+  if (!existing) {
+    const madeDate = rec.provenance?.made ?? rec.createdAt;
+    const year = new Date(madeDate).getFullYear();
+    await store({
+      op: "add_item",
+      item: {
+        id: itemId,
+        kind: "summary",
+        title: rec.title,
+        authors: "",
+        year: Number.isFinite(year) && year > 1900 ? year : null,
+        filename: rec.id,
+        fileSize: html.length,
+        pages: null,
+        toc: JSON.stringify(toc),
+        arxivId: null,
+        addedAt: rec.createdAt,
+        updatedAt: rec.updatedAt,
+      },
+    });
+    touchedLibrary = true;
+  } else if (existing.title !== rec.title) {
+    await store({ op: "retitle", id: itemId, title: rec.title, was: existing.title, at: nowIso() });
+    touchedLibrary = true;
+  }
+  const currentHtml = await readHtml(itemId);
+  if (currentHtml !== html) {
+    await saveHtml(itemId, html, null);
+    touchedLibrary = true;
+  }
+  if (touchedLibrary) notifyTablesChanged(LIBRARY_TABLES);
+  return itemId;
+}
+
+// Spec: AUD-4, AUD-16
+/** Every AI Summary generated from `sourceItemId` (newest first). */
+export async function summariesForItem(sourceItemId: string): Promise<{ recordingId: string; itemId: string; title: string }[]> {
+  const all = await listRecordings();
+  const matching = all.filter(
+    (r) =>
+      r.kind === "summary" &&
+      r.script !== null &&
+      (r.items.includes(sourceItemId) || (r.provenance?.sources.some((s) => s.itemId === sourceItemId) ?? false)),
+  );
+  return Promise.all(
+    matching.map(async (r) => ({
+      recordingId: r.id,
+      itemId: await summaryItemId(r.id),
+      title: r.title,
+    })),
+  );
 }
 
 /**
@@ -431,7 +523,9 @@ async function prepare(id: string): Promise<void> {
         await store({ op: "set_provenance", id, provenance: JSON.stringify(provenance) });
         const summary = parseSummary(raw);
         if (summary.chapters.length === 0) throw new Error("The script model wrote nothing to read.");
-        script = { chapters: summary.chapters.map((c) => ({ title: c.title, chunks: [{ passages: passages(c.paragraphs) }] })) };
+        script = withSummaryChapterKeys({
+          chapters: summary.chapters.map((c) => ({ title: c.title, chunks: [{ passages: passages(c.paragraphs) }] })),
+        }).script;
         if (summary.title) await store({ op: "set_recording_title", id, title: summary.title });
       } else {
         const item = items[0];
@@ -440,6 +534,10 @@ async function prepare(id: string): Promise<void> {
         if (script.chapters.every((c) => (c.chunks ?? []).length === 0)) throw new Error("There's no text to read in it.");
       }
       await store({ op: "set_script", id, script: JSON.stringify(script), at: nowIso() });
+      if (rec.kind === "summary") {
+        const updated = await getRecording(id);
+        if (updated) await ensureSummaryLibraryItem(updated);
+      }
       notifyTablesChanged(["recordings"]);
     });
   } catch (e) {
@@ -451,8 +549,8 @@ async function prepare(id: string): Promise<void> {
 
 // Spec: AUD-6
 /** The listener is at `piece` of a recording (its start when null): Rust makes `audio.lead` ahead of there. */
-export function listenAt(id: string, piece: string | null): void {
-  void invoke("audio_listen", { id, piece })
+export function listenAt(id: string, piece: string | null, speed?: number): void {
+  void invoke("audio_listen", { id, piece, speed: speed ?? null })
     // What's made arrives as `audio-piece`; anything made before the answer is looked for now.
     .then(() => notifyTablesChanged(["recording_pieces"]))
     .catch((e: unknown) => note("warning", "audio", `Couldn't ask for a recording to be made ahead: ${errorMessage(e)}`));
@@ -475,10 +573,21 @@ export async function retryRecording(rec: Recording): Promise<void> {
 }
 
 // Spec: APP-12
-export async function removeRecording(id: string): Promise<void> {
+/** Removes only the recording row and its audio pieces (used when deleting a companion Library summary item). */
+export async function removeRecordingOnly(id: string): Promise<void> {
   await invoke("audio_forget", { id }).catch(() => undefined);
   await store({ op: "remove_recording", id });
   notifyTablesChanged(AUDIO_TABLES);
+}
+
+// Spec: APP-12
+export async function removeRecording(id: string): Promise<void> {
+  const rec = await getRecording(id);
+  await removeRecordingOnly(id);
+  if (rec?.kind === "summary") {
+    const itemId = await summaryItemId(id);
+    if (await getItem(itemId)) await removeItem(itemId);
+  }
 }
 
 // Spec: AUD-7
@@ -520,6 +629,13 @@ export async function resumeRecordings(): Promise<void> {
   const all = await listRecordings();
   for (const r of all) if (r.status === "writing" && r.device === me) void prepareScript(r.id);
   await adoptEarlier(all).catch((e: unknown) => note("warning", "audio", `Taking earlier recordings into their readings failed: ${errorMessage(e)}`));
+  // Spec: AUD-4
+  // Existing summary recordings become AI Summary documents in the library automatically.
+  for (const r of all) {
+    if (r.kind === "summary" && r.script) {
+      await ensureSummaryLibraryItem(r).catch((e: unknown) => note("warning", "audio", `Publishing summary “${r.title}” to the library failed: ${errorMessage(e)}`));
+    }
+  }
   // Spec: AUD-17
   // Readings of HTML versions follow their text (reading a PDF again costs more: that's done when one is listened to).
   for (const r of await listRecordings()) {

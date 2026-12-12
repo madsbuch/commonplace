@@ -7,8 +7,27 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 // Spec: AUD-6
-/// `audio.lead` in the spec: how far ahead of the listener a recording is made.
-pub const LEAD_SECONDS: f64 = 180.0;
+/// `audio.lead` in the spec: wall-clock listening time ahead of the listener (at 1×).
+pub const LEAD_SECONDS: f64 = 300.0;
+
+// Spec: AUD-6
+/// Audio seconds to keep ahead of the listener at playback `speed` so they always
+/// have `audio.lead` of wall-clock listening time buffered (e.g. 10 min of audio at 2×).
+pub fn lead_for_speed(speed: f64) -> f64 {
+    let factor = if speed.is_finite() { speed.clamp(1.0, 2.5) } else { 1.0 };
+    LEAD_SECONDS * factor
+}
+
+/// The first chapter index strictly after `current.chapter` present in `slots`, if any.
+pub fn next_chapter_after(slots: &[Slot], current: &PieceKey) -> Option<usize> {
+    slots.iter().find_map(|s| {
+        let c = match s {
+            Slot::Piece { key, .. } => key.chapter,
+            Slot::Unwritten { chapter, .. } => *chapter,
+        };
+        (c > current.chapter).then_some(c)
+    })
+}
 /// A passage the speech model is given at once: long enough to sound whole,
 /// short enough to come back quickly (as the app's `MAX_PASSAGE`).
 pub const MAX_PASSAGE: usize = 900;
@@ -546,5 +565,19 @@ mod tests {
         let back: Script = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
         assert!(serde_json::to_string(&s).unwrap().contains(r#""passages":null"#));
+    }
+
+    // Spec: AUD-6
+    #[test]
+    fn lead_scales_with_playback_speed_and_finds_next_chapter() {
+        assert_eq!(lead_for_speed(0.8), LEAD_SECONDS);
+        assert_eq!(lead_for_speed(1.0), LEAD_SECONDS);
+        assert_eq!(lead_for_speed(1.5), LEAD_SECONDS * 1.5);
+        assert_eq!(lead_for_speed(2.0), LEAD_SECONDS * 2.0);
+        assert_eq!(lead_for_speed(f64::NAN), LEAD_SECONDS);
+
+        let slots = slots(&script(TWO_CHAPTERS));
+        assert_eq!(next_chapter_after(&slots, &pk(0, 0, 0)), Some(1));
+        assert_eq!(next_chapter_after(&slots, &pk(1, 0, 0)), None);
     }
 }

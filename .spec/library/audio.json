@@ -38,16 +38,22 @@
   "requirements": [
     {
       "id": "AUD-1",
-      "text": "The audio library holds the library's readings and its summaries, newest first; each opens in a player. An item's reading is also started from the item.",
+      "text": "The audio library holds the library's readings and AI summaries ordered by most recently listened (falling back to most recently updated); clicking one opens its player. An item's reading is also started from the item.",
       "history": [
         {
           "version": 1,
           "text": "The audio library holds recordings of the library's papers and books, newest first; each opens in a player.",
           "reason": "A reading belongs to the work: a section and the whole paper were recordings of their own, listed apart and made twice.",
           "date": "2026-11-24"
+        },
+        {
+          "version": 2,
+          "text": "The audio library holds the library's readings and its summaries, newest first; each opens in a player. An item's reading is also started from the item.",
+          "reason": "Ordering by last listened makes jumping back into what you were hearing effortless across devices.",
+          "date": "2026-12-12"
         }
       ],
-      "version": 2
+      "version": 3
     },
     {
       "id": "AUD-2",
@@ -83,16 +89,22 @@
     },
     {
       "id": "AUD-4",
-      "text": "The author can record a summary of one or more items, read by one narrator, at a length from `audio.summary-lengths`: what the works say, never who wrote them; the summary's parts are its chapters.",
+      "text": "The author can create an AI summary of one or more items, read by one narrator, at a length from `audio.summary-lengths`: what the works say, never who wrote them. Its parts are both its chapters and the sections of a readable, searchable, `@`-linkable AI Summary document in the library, where clicking a paragraph jumps playback and the spoken paragraph is highlighted.",
       "history": [
         {
           "version": 1,
           "text": "The author can record a summary of one or more items, read by one narrator, at a length from `audio.summary-lengths`; the summary's parts are its chapters.",
           "reason": "The author wants to hear what the papers say; who wrote them took the listener's time and isn't wanted.",
           "date": "2026-11-23"
+        },
+        {
+          "version": 2,
+          "text": "The author can record a summary of one or more items, read by one narrator, at a length from `audio.summary-lengths`: what the works say, never who wrote them; the summary's parts are its chapters.",
+          "reason": "Treating an AI summary as a real library document gives it ToC navigation, provenance, search, @-linking, and synced paragraph playback.",
+          "date": "2026-12-12"
         }
       ],
-      "version": 2
+      "version": 3
     },
     {
       "id": "AUD-5",
@@ -103,16 +115,22 @@
     },
     {
       "id": "AUD-6",
-      "text": "A recording is made as it's listened to: on whichever device plays it, `audio.lead` ahead of where the author is, its text prepared and spoken a passage at a time. Paused, it stops once that much is made; skipping to a part not yet made waits while that part is made. What's made is kept, so nothing is made twice, and making carries on where it was when the app starts again.",
+      "text": "A recording is made as it's listened to: on whichever device plays it, `audio.lead` of wall-clock listening time ahead of where the author is (scaled by playback speed), its text prepared and spoken a passage at a time. Paused, it stops once that much is made; skipping to a part not yet made waits while that part is made. What's made is kept, so nothing is made twice, and making carries on where it was when the app starts again.",
       "history": [
         {
           "version": 1,
           "text": "A recording is made on any device, in the background while the app runs, and shows how far it has come; if the app stops, it carries on from where it was without speaking again what was already spoken.",
           "reason": "Making a whole recording before any of it could play kept the author waiting minutes, and paid for parts never listened to.",
           "date": "2026-11-24"
+        },
+        {
+          "version": 2,
+          "text": "A recording is made as it's listened to: on whichever device plays it, `audio.lead` ahead of where the author is, its text prepared and spoken a passage at a time. Paused, it stops once that much is made; skipping to a part not yet made waits while that part is made. What's made is kept, so nothing is made twice, and making carries on where it was when the app starts again.",
+          "reason": "Scaling the lead buffer by playback speed and widening it to 5 minutes keeps fast listening smooth through brief signal drops on long walks.",
+          "date": "2026-12-12"
         }
       ],
-      "version": 2
+      "version": 3
     },
     {
       "id": "AUD-7",
@@ -140,7 +158,16 @@
     },
     {
       "id": "AUD-10",
-      "text": "On a phone, a recording keeps playing with the screen off and the app in the background, with lock-screen, notification and headphone controls, which skip between chapters too."
+      "text": "On a phone, a recording keeps playing and generating ahead for hours with the screen off and the app in the background, holding the wake lock inside the media playback foreground service through buffer underruns, automatically retrying and resuming when network connectivity returns, and supporting lock-screen, notification and headphone controls (including chapter skipping).",
+      "history": [
+        {
+          "version": 1,
+          "text": "On a phone, a recording keeps playing with the screen off and the app in the background, with lock-screen, notification and headphone controls, which skip between chapters too.",
+          "reason": "Restarting a separate dataSync service from the background fails on Android 12+ and drops the wake lock on buffer underruns; keeping wake lock and network recovery inside the media playback service makes long screen-off walks reliable.",
+          "date": "2026-12-12"
+        }
+      ],
+      "version": 2
     },
     {
       "id": "AUD-11",
@@ -186,7 +213,16 @@
     },
     {
       "id": "AUD-16",
-      "text": "A summary is kept with its script and where it came from: the works and which of their texts it read, the script model and what it was told, its length, the speech model and voice, and when and on which device it was made. Its recording shows them. A reading keeps, for each part of its text, the model that prepared it.",
+      "text": "A summary is kept with its script and where it came from: the works and which of their texts it read, the script model and what it was told, its length, the speech model and voice, and when and on which device it was made. Both its player and its AI Summary library document show them. A reading keeps, for each part of its text, the model that prepared it.",
+      "history": [
+        {
+          "version": 1,
+          "text": "A summary is kept with its script and where it came from: the works and which of their texts it read, the script model and what it was told, its length, the speech model and voice, and when and on which device it was made. Its recording shows them. A reading keeps, for each part of its text, the model that prepared it.",
+          "reason": "AI summaries now open as readable library documents as well as in the player, with provenance shown in both.",
+          "date": "2026-12-12"
+        }
+      ],
+      "version": 2,
       "related": [
         "#AUD-4"
       ]
@@ -285,8 +321,15 @@
     {
       "id": "audio.lead",
       "type": "duration",
-      "value": "3min",
-      "description": "How far ahead of the listener a recording is made."
+      "value": "5min",
+      "description": "How much wall-clock listening time ahead of the listener a recording is made (scaled by playback speed).",
+      "history": [
+        {
+          "value": "3min",
+          "reason": "3 minutes of 1x audio is only 90 seconds at 2x speed; 5 minutes of wall-clock runway keeps screen-off pocket walks uninterrupted.",
+          "date": "2026-12-12"
+        }
+      ]
     }
   ]
 }

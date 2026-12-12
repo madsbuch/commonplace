@@ -458,6 +458,9 @@ const RecordingRowSchema = z.object({
   provenance: z.string().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
+  last_listened_at: z.string().nullable().optional(),
+  listening_position: z.number().nullable().optional(),
+  listening_piece: z.string().nullable().optional(),
 });
 
 /** A `recordings` row, its JSON columns read. */
@@ -487,6 +490,9 @@ export function parseRecording(row: unknown) {
     provenance: json(r.provenance ?? null, ProvenanceSchema),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
+    lastListenedAt: r.last_listened_at ?? null,
+    listeningPosition: r.listening_position ?? null,
+    listeningPiece: r.listening_piece ?? null,
   };
 }
 export type Recording = ReturnType<typeof parseRecording>;

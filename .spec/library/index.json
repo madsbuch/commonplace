@@ -97,7 +97,7 @@
   "requirements": [
     {
       "id": "LIB-1",
-      "text": "The library holds papers, books and blog posts, each with a PDF, an HTML version, or both, and discussion threads, each with its comments.",
+      "text": "The library holds papers, books and blog posts, each with a PDF, an HTML version, or both; discussion threads, each with its comments; and AI summaries of works, each as a readable HTML document with its provenance and audio.",
       "history": [
         {
           "version": 1,
@@ -110,9 +110,15 @@
           "text": "The library holds papers, books and blog posts, each with a PDF, an HTML version, or both.",
           "reason": "The author keeps discussions from Hacker News beside what they discuss, to read offline and come back to as they grow. A thread is neither a PDF nor a page: it's a story and its comments.",
           "date": "2026-11-25"
+        },
+        {
+          "version": 3,
+          "text": "The library holds papers, books and blog posts, each with a PDF, an HTML version, or both, and discussion threads, each with its comments.",
+          "reason": "AI summaries are first-class readable documents in the library so they share ToC navigation, search, and @-linking alongside primary works.",
+          "date": "2026-12-12"
         }
       ],
-      "version": 3
+      "version": 4
     },
     {
       "id": "LIB-2",
@@ -381,7 +387,8 @@
         "Paper",
         "Book",
         "Blog post",
-        "Thread"
+        "Thread",
+        "AI Summary"
       ],
       "description": "What a library item can be.",
       "history": [
@@ -401,6 +408,16 @@
           ],
           "reason": "The author keeps discussion threads from Hacker News in the library.",
           "date": "2026-11-25"
+        },
+        {
+          "value": [
+            "Paper",
+            "Book",
+            "Blog post",
+            "Thread"
+          ],
+          "reason": "AI summaries live in the library as readable, searchable, @-linkable documents with synced audio.",
+          "date": "2026-12-12"
         }
       ]
     },
