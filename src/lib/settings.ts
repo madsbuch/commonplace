@@ -13,11 +13,9 @@ export const SETTING_KEYS = {
   lastChat: "last_chat",
   /** Set to "1" once pre-existing standalone chats have been moved into "Earlier chats" (synced). */
   chatsMigrated: "chats_migrated_v1",
-  /** Device-local OpenAI-compatible speech server (e.g. Qwen3-TTS, Kokoro); never syncs. */
-  localSpeechUrl: "local_speech_url",
-  localSpeechModel: "local_speech_model",
-  localSpeechVoice: "local_speech_voice",
-  localSpeechInstruct: "local_speech_instruct",
+  /** On-device Qwen3-TTS narrator settings (this computer only; never syncs). */
+  localTtsEnabled: "local_tts_enabled",
+  localTtsInstruct: "local_tts_instruct",
 } as const;
 
 // Spec: tandem.SYN-15
@@ -27,10 +25,8 @@ export const DEVICE_SETTING_KEYS: ReadonlySet<string> = new Set<string>([
   SETTING_KEYS.modelsCacheAt,
   SETTING_KEYS.lastPage,
   SETTING_KEYS.lastChat,
-  SETTING_KEYS.localSpeechUrl,
-  SETTING_KEYS.localSpeechModel,
-  SETTING_KEYS.localSpeechVoice,
-  SETTING_KEYS.localSpeechInstruct,
+  SETTING_KEYS.localTtsEnabled,
+  SETTING_KEYS.localTtsInstruct,
 ]);
 
 /** The assistant's model until the author picks one; must be on OpenRouter's list. */

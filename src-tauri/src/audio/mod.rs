@@ -4,6 +4,7 @@
 //! device, phones included: it's pure Rust.
 
 pub mod encode;
+pub mod local_tts;
 pub mod plan;
 pub mod render;
 pub mod script;

@@ -241,16 +241,44 @@ fn audio_forget(app: tauri::AppHandle, id: String) {
 }
 
 // Spec: AUD-5
-/// Speaks a short sample through this computer's configured local speech server.
+/// Whether the on-device Qwen3-TTS model is downloaded on this computer.
 #[tauri::command]
-async fn audio_test_local_speech(app: tauri::AppHandle, sample: Option<String>) -> Result<serde_json::Value, String> {
+async fn local_tts_model_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let svc = app.state::<std::sync::Arc<audio::local_tts::LocalTtsService>>().inner().clone();
+    serde_json::to_value(svc.model_status(&app)?).map_err(|e| e.to_string())
+}
+
+// Spec: AUD-5
+/// Downloads the on-device Qwen3-TTS model (`local-tts-model` events report progress).
+#[tauri::command]
+async fn local_tts_model_download(app: tauri::AppHandle) -> Result<(), String> {
+    let svc = app.state::<std::sync::Arc<audio::local_tts::LocalTtsService>>().inner().clone();
+    svc.download_model(app)
+}
+
+// Spec: AUD-5
+/// Removes the downloaded on-device Qwen3-TTS model from this computer.
+#[tauri::command]
+async fn local_tts_model_remove(app: tauri::AppHandle) -> Result<(), String> {
+    let svc = app.state::<std::sync::Arc<audio::local_tts::LocalTtsService>>().inner().clone();
+    svc.remove_model(&app).await
+}
+
+// Spec: AUD-5
+/// Speaks a short sample through this computer's built-in Rust Qwen3-TTS engine.
+#[tauri::command]
+async fn audio_test_local_speech(
+    app: tauri::AppHandle,
+    sample: Option<String>,
+    instruct: Option<String>,
+) -> Result<serde_json::Value, String> {
     let text = sample
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Attention mechanisms allow neural networks to relate distant positions in a single step, unlocking parallel training across long sequences.");
     let pool = db_pool(&app).await?;
-    audio::render::test_local_speech(&pool, text).await
+    audio::render::test_local_speech(&app, &pool, text, instruct.as_deref()).await
 }
 
 // Spec: AUD-7
@@ -664,6 +692,7 @@ pub fn run() {
         .manage(work::Work::default())
         .manage(std::sync::Arc::new(sync::service::SyncService::default()))
         .manage(std::sync::Arc::new(audio::render::AudioService::default()))
+        .manage(std::sync::Arc::new(audio::local_tts::LocalTtsService::default()))
         .manage(std::sync::Arc::new(voice::service::VoiceService::default()));
 
     // Scanning the pairing QR code.
@@ -754,6 +783,9 @@ pub fn run() {
             audio_forget,
             audio_piece,
             audio_read,
+            local_tts_model_status,
+            local_tts_model_download,
+            local_tts_model_remove,
             audio_test_local_speech,
             audio_native_play,
             voice_begin,

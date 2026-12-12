@@ -15,28 +15,36 @@ export const DEFAULT_VOICE = "Charon";
 /** `audio.script-model` in the spec. */
 export const DEFAULT_SCRIPT_MODEL = "anthropic/claude-haiku-5.5";
 
-/** Recommended preset for a local Qwen3-TTS 1.7B server on a desktop GPU (AUD-5). */
-export const QWEN3_TTS_DEFAULTS = {
-  url: "http://127.0.0.1:8880/v1/audio/speech",
-  model: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
-  voice: "narrator",
-  instruct:
-    "A warm, natural American male narrator in his mid-30s, speaking like an engaging, thoughtful science podcast host. Gently upbeat, clear, and conversational at a steady brisk pace, relaxed and never theatrical.",
-} as const;
+/** On-device Qwen3-TTS model downloaded and run directly by Commonplace on computers (AUD-5). */
+export const LOCAL_TTS_MODEL = "Qwen3-TTS-12Hz-1.7B-VoiceDesign";
 
-/** Preset voices supported by `scripts/qwen3-tts-server.py` (VoiceDesign, Base, and CustomVoice). */
-export const LOCAL_VOICE_SUGGESTIONS: readonly { name: string; note: string }[] = [
-  { name: "narrator", note: "Qwen3-TTS · VoiceDesign / cloned Base voice" },
-  { name: "Ryan", note: "Qwen3-TTS CustomVoice · English" },
-  { name: "Aiden", note: "Qwen3-TTS CustomVoice · English" },
-  { name: "Vivian", note: "Qwen3-TTS CustomVoice · bright" },
-  { name: "Serena", note: "Qwen3-TTS CustomVoice · warm" },
-  { name: "Dylan", note: "Qwen3-TTS CustomVoice · expressive" },
-  { name: "Eric", note: "Qwen3-TTS CustomVoice · lively" },
-  { name: "Uncle_Fu", note: "Qwen3-TTS CustomVoice · deep" },
-  { name: "Ono_Anna", note: "Qwen3-TTS CustomVoice · playful" },
-  { name: "Sohee", note: "Qwen3-TTS CustomVoice · warm" },
+/** Default natural, gently upbeat narrator description for on-device Qwen3-TTS VoiceDesign. */
+export const DEFAULT_LOCAL_TTS_INSTRUCT =
+  "A warm, natural American male narrator in his mid-30s, speaking like an engaging, thoughtful science podcast host. Gently upbeat, clear, and conversational at a steady brisk pace, relaxed and never theatrical.";
+
+/** One-click voice description presets for on-device Qwen3-TTS VoiceDesign. */
+export const LOCAL_TTS_PRESETS: readonly { label: string; instruct: string }[] = [
+  {
+    label: "Warm US male",
+    instruct: DEFAULT_LOCAL_TTS_INSTRUCT,
+  },
+  {
+    label: "Crisp UK male",
+    instruct:
+      "An articulate British male narrator in his late 30s with a pleasant medium-warm baritone. Lightly upbeat, confident, and conversational like a modern science documentary host, clear diction at a steady brisk pace.",
+  },
+  {
+    label: "Warm US female",
+    instruct:
+      "A warm, intelligent American female narrator in her early 30s with a clear, friendly conversational voice. Naturally upbeat and grounded, speaking at a comfortable brisk podcast pace.",
+  },
 ];
+
+/** Formats a multi-gigabyte model download size cleanly for the Settings UI. */
+export function formatModelBytes(bytes: number): string {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+  return `${Math.round(bytes / 1_000_000)} MB`;
+}
 
 /** The speech model's voices, and what each sounds like. */
 export const VOICES: readonly { name: string; character: string }[] = [

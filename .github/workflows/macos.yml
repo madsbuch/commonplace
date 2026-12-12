@@ -41,13 +41,27 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            tools/commonplace-tts
           # Named for macOS deployment target and whisper.cpp's ARM arch
           # (.cargo/config.toml): CMakeCache.txt inside whisper-rs-sys keeps
           # old values across runs, so bump this key if either changes.
-          shared-key: macos-1015-armv82
+          shared-key: macos-1015-armv82-tts
           # Keep what compiled even when a later step fails.
           cache-on-failure: true
+
+      - name: Build bundled Qwen3-TTS worker (Apple Silicon Metal + Intel Accelerate)
+        run: |
+          mkdir -p src-tauri/binaries
+          MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --manifest-path tools/commonplace-tts/Cargo.toml --target aarch64-apple-darwin --features metal,accelerate
+          MACOSX_DEPLOYMENT_TARGET=10.15 cargo build --release --manifest-path tools/commonplace-tts/Cargo.toml --target x86_64-apple-darwin --features accelerate
+          cp tools/commonplace-tts/target/aarch64-apple-darwin/release/commonplace-tts src-tauri/binaries/commonplace-tts-aarch64-apple-darwin
+          cp tools/commonplace-tts/target/x86_64-apple-darwin/release/commonplace-tts src-tauri/binaries/commonplace-tts-x86_64-apple-darwin
+          lipo -create \
+            tools/commonplace-tts/target/aarch64-apple-darwin/release/commonplace-tts \
+            tools/commonplace-tts/target/x86_64-apple-darwin/release/commonplace-tts \
+            -output src-tauri/binaries/commonplace-tts-universal-apple-darwin
 
       # Spec: ENG-7
       # Signed ad hoc (bundle.macOS.signingIdentity "-" in tauri.conf.json):
@@ -62,7 +76,7 @@ jobs:
           VITE_BUILD_COMMIT: ${{ github.sha }}
         run: |
           export VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          bun run --bun tauri build --target universal-apple-darwin --bundles app,dmg
+          bun run --bun tauri build --config src-tauri/tauri.macos-tts.conf.json --target universal-apple-darwin --bundles app,dmg
 
       - uses: actions/upload-artifact@v6
         with:

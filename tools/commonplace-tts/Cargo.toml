@@ -1,0 +1,21 @@
+[package]
+name = "commonplace-tts"
+version = "0.1.0"
+edition = "2021"
+description = "On-device Qwen3-TTS Candle inference worker bundled with Commonplace"
+
+[dependencies]
+base64 = "0.22"
+candle-core = "0.9"
+qwen_tts = "0.1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+default = []
+cuda = ["qwen_tts/cuda", "candle-core/cuda"]
+metal = ["qwen_tts/metal", "candle-core/metal"]
+accelerate = ["qwen_tts/accelerate", "candle-core/accelerate"]
+
+[lints.rust]
+unsafe_code = "deny"

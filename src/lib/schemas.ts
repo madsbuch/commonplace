@@ -855,6 +855,26 @@ export function parseTableDataJson(raw: string): ParsedTableData | null {
 }
 
 // Spec: AUD-5
+export const LocalTtsStatusSchema = z.object({
+  name: z.string(),
+  present: z.boolean(),
+  bytes: z.number(),
+  received: z.number(),
+  downloading: z.boolean(),
+  supported: z.boolean(),
+  accelerator: z.string(),
+});
+export type LocalTtsStatus = z.infer<typeof LocalTtsStatusSchema>;
+
+export const LocalTtsEventSchema = z.object({
+  received: z.number(),
+  bytes: z.number(),
+  downloading: z.boolean(),
+  present: z.boolean().optional(),
+  error: z.string().nullable().optional(),
+});
+
+// Spec: AUD-5
 export const LocalSpeechTestResultSchema = z.object({
   wavBase64: z.string(),
   seconds: z.number(),

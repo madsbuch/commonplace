@@ -7,13 +7,15 @@
 // the listener; or all of it at once when asked (AUD-13).
 // ---------------------------------------------------------------------------
 
-import { note } from "./diagnostics";
+import { messageOf, note } from "./diagnostics";
 import { asWork } from "./work";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useEffect, useSyncExternalStore } from "react";
 import { z } from "zod";
 import { getApiKey } from "./aiSettings";
 import {
+  DEFAULT_LOCAL_TTS_INSTRUCT,
   DEFAULT_SCRIPT_MODEL,
   DEFAULT_SPEECH_MODEL,
   DEFAULT_VOICE,
@@ -33,7 +35,24 @@ import { derivedId, newId } from "./ids";
 import { bytesOf, getItem, hasHtml, LIBRARY_TABLES, readFile, readHtml, removeItem, saveHtml, type LibraryItem } from "./library";
 import { notifyTablesChanged } from "./live";
 import { chatJson, errorMessage } from "./openrouter";
-import { AudioEventSchema, ListeningRowSchema, LocalSpeechTestResultSchema, parseCommandFlag, parseRecording, parseSqlRow, parseSqlRows, PieceRowSchema, type LocalSpeechTestResult, type Provenance, type Recording, type Script, type TocEntry } from "./schemas";
+import {
+  AudioEventSchema,
+  ListeningRowSchema,
+  LocalSpeechTestResultSchema,
+  LocalTtsEventSchema,
+  LocalTtsStatusSchema,
+  parseCommandFlag,
+  parseRecording,
+  parseSqlRow,
+  parseSqlRows,
+  PieceRowSchema,
+  type LocalSpeechTestResult,
+  type LocalTtsStatus,
+  type Provenance,
+  type Recording,
+  type Script,
+  type TocEntry,
+} from "./schemas";
 import { SETTING_KEYS } from "./settings";
 import { summaryItemId, summaryRecordingId, summaryToc, summaryToHtml, withSummaryChapterKeys } from "./summaryHtml";
 import { getSyncStatus } from "./sync";
@@ -59,46 +78,123 @@ export async function saveAudioSetting(key: string, value: string): Promise<void
   notifyTablesChanged(["settings"]);
 }
 
-export interface LocalSpeechConfig {
-  url: string;
-  model: string;
-  voice: string;
+export interface LocalTtsConfig {
+  enabled: boolean;
   instruct: string;
 }
 
 // Spec: AUD-5
-/** Reads this computer's local OpenAI-compatible TTS server settings (never synced). */
-export async function getLocalSpeechConfig(): Promise<LocalSpeechConfig> {
-  const [url, model, voice, instruct] = await Promise.all([
-    getSetting(SETTING_KEYS.localSpeechUrl),
-    getSetting(SETTING_KEYS.localSpeechModel),
-    getSetting(SETTING_KEYS.localSpeechVoice),
-    getSetting(SETTING_KEYS.localSpeechInstruct),
+/** Reads this computer's on-device Qwen3-TTS settings (never synced). */
+export async function getLocalTtsConfig(): Promise<LocalTtsConfig> {
+  const [enabled, instruct] = await Promise.all([
+    getSetting(SETTING_KEYS.localTtsEnabled),
+    getSetting(SETTING_KEYS.localTtsInstruct),
   ]);
   return {
-    url: url ?? "",
-    model: model ?? "",
-    voice: voice ?? "",
-    instruct: instruct ?? "",
+    enabled: enabled === "1" || enabled === "true",
+    instruct: instruct ?? DEFAULT_LOCAL_TTS_INSTRUCT,
   };
 }
 
 // Spec: AUD-5
-/** Saves this computer's local speech server settings (device-local; empty URL disables it). */
-export async function saveLocalSpeechConfig(cfg: LocalSpeechConfig): Promise<void> {
-  const pairs: [string, string][] = [
-    [SETTING_KEYS.localSpeechUrl, cfg.url.trim()],
-    [SETTING_KEYS.localSpeechModel, cfg.model.trim()],
-    [SETTING_KEYS.localSpeechVoice, cfg.voice.trim()],
-    [SETTING_KEYS.localSpeechInstruct, cfg.instruct.trim()],
-  ];
-  await Promise.all(pairs.map(([k, v]) => (v ? setSetting(k, v) : deleteSetting(k))));
+/** Saves this computer's on-device Qwen3-TTS settings (device-local; never synced). */
+export async function saveLocalTtsConfig(cfg: LocalTtsConfig): Promise<void> {
+  const trimmed = cfg.instruct.trim();
+  await Promise.all([
+    cfg.enabled ? setSetting(SETTING_KEYS.localTtsEnabled, "1") : deleteSetting(SETTING_KEYS.localTtsEnabled),
+    trimmed ? setSetting(SETTING_KEYS.localTtsInstruct, trimmed) : deleteSetting(SETTING_KEYS.localTtsInstruct),
+  ]);
+}
+
+let localTtsState: LocalTtsStatus | null = null;
+let localTtsProblem: string | null = null;
+const localTtsWatchers = new Set<() => void>();
+let followingLocalTts = false;
+
+function setLocalTts(next: LocalTtsStatus | null, problem: string | null = localTtsProblem): void {
+  localTtsState = next;
+  localTtsProblem = problem;
+  for (const w of [...localTtsWatchers]) w();
+}
+
+export async function localTtsModelStatus(): Promise<LocalTtsStatus> {
+  const status = LocalTtsStatusSchema.parse(await invoke("local_tts_model_status"));
+  setLocalTts(status);
+  return status;
+}
+
+function followLocalTts(): void {
+  if (followingLocalTts) return;
+  followingLocalTts = true;
+  void listen("local-tts-model", (e) => {
+    const ev = LocalTtsEventSchema.safeParse(e.payload);
+    if (!ev.success || !localTtsState) return;
+    const problem = ev.data.downloading ? null : (ev.data.error ?? null);
+    setLocalTts(
+      {
+        ...localTtsState,
+        received: ev.data.received,
+        bytes: ev.data.bytes,
+        downloading: ev.data.downloading,
+        present: ev.data.present ?? localTtsState.present,
+      },
+      problem,
+    );
+  }).catch(() => {
+    followingLocalTts = false;
+  });
 }
 
 // Spec: AUD-5
-/** Speaks a short sample through this computer's local speech server and returns playable WAV audio. */
-export async function testLocalSpeech(sample?: string): Promise<LocalSpeechTestResult> {
-  return LocalSpeechTestResultSchema.parse(await invoke("audio_test_local_speech", { sample: sample?.trim() || null }));
+/** Whether the on-device Qwen3-TTS model is downloaded on this computer, kept current while downloading. */
+export function useLocalTtsModel(): { status: LocalTtsStatus | null; problem: string | null } {
+  const status = useSyncExternalStore(
+    (fn) => {
+      localTtsWatchers.add(fn);
+      return () => localTtsWatchers.delete(fn);
+    },
+    () => localTtsState,
+  );
+  const problem = useSyncExternalStore(
+    (fn) => {
+      localTtsWatchers.add(fn);
+      return () => localTtsWatchers.delete(fn);
+    },
+    () => localTtsProblem,
+  );
+  useEffect(() => {
+    followLocalTts();
+    void localTtsModelStatus().catch(() => undefined);
+  }, []);
+  return { status, problem };
+}
+
+export async function downloadLocalTtsModel(): Promise<void> {
+  followLocalTts();
+  if (localTtsState) setLocalTts({ ...localTtsState, downloading: true }, null);
+  try {
+    await invoke("local_tts_model_download");
+    await localTtsModelStatus();
+  } catch (e) {
+    setLocalTts(localTtsState ? { ...localTtsState, downloading: false } : null, messageOf(e));
+  }
+}
+
+export async function removeLocalTtsModel(): Promise<void> {
+  await invoke("local_tts_model_remove");
+  await deleteSetting(SETTING_KEYS.localTtsEnabled);
+  await localTtsModelStatus();
+}
+
+// Spec: AUD-5
+/** Speaks a short sample through this computer's built-in Rust Qwen3-TTS engine and returns WAV bytes + timing. */
+export async function testLocalSpeech(sample?: string, instruct?: string): Promise<LocalSpeechTestResult> {
+  return LocalSpeechTestResultSchema.parse(
+    await invoke("audio_test_local_speech", {
+      sample: sample?.trim() || null,
+      instruct: instruct?.trim() || null,
+    }),
+  );
 }
 
 // Spec: AUD-1

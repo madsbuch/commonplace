@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "binaries/commonplace-tts": "tts/commonplace-tts",
+      "binaries/commonplace-tts-cuda": "tts/commonplace-tts-cuda"
+    }
+  }
+}

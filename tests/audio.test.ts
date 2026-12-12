@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { LocalSpeechTestResultSchema, type TocEntry } from "../src/lib/schemas";
+import { LocalSpeechTestResultSchema, LocalTtsStatusSchema, type TocEntry } from "../src/lib/schemas";
 import { DEVICE_SETTING_KEYS, SETTING_KEYS } from "../src/lib/settings";
 import {
   lastListenedLabel,
@@ -19,13 +19,16 @@ import {
   CHARS_PER_SECOND,
   clock,
   cut,
+  DEFAULT_LOCAL_TTS_INSTRUCT,
+  formatModelBytes,
   isBibliography,
   listenEntries,
+  LOCAL_TTS_MODEL,
+  LOCAL_TTS_PRESETS,
   MAX_PASSAGE,
   parseSummary,
   passages,
   pieceId,
-  QWEN3_TTS_DEFAULTS,
   slotAt,
   startOf,
   summaryPrompt,
@@ -292,21 +295,33 @@ describe("AI Summary library documents", () => {
   });
 
   // Spec: AUD-5, tandem.SYN-15
-  test("local speech server settings are strictly device-local and Qwen3-TTS preset is valid", () => {
-    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localSpeechUrl)).toBe(true);
-    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localSpeechModel)).toBe(true);
-    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localSpeechVoice)).toBe(true);
-    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localSpeechInstruct)).toBe(true);
-    expect(QWEN3_TTS_DEFAULTS.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1\/audio\/speech$/);
-    expect(QWEN3_TTS_DEFAULTS.model).toContain("Qwen3-TTS");
+  test("on-device Qwen3-TTS settings are strictly device-local and schemas/presets are valid", () => {
+    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localTtsEnabled)).toBe(true);
+    expect(DEVICE_SETTING_KEYS.has(SETTING_KEYS.localTtsInstruct)).toBe(true);
+    expect(LOCAL_TTS_MODEL).toContain("Qwen3-TTS");
+    expect(DEFAULT_LOCAL_TTS_INSTRUCT.length).toBeGreaterThan(20);
+    expect(LOCAL_TTS_PRESETS.length).toBeGreaterThanOrEqual(3);
+    expect(formatModelBytes(4_520_159_099)).toBe("4.5 GB");
+    expect(formatModelBytes(445_000_000)).toBe("445 MB");
+    expect(
+      LocalTtsStatusSchema.parse({
+        name: LOCAL_TTS_MODEL,
+        present: false,
+        bytes: 4_520_159_099,
+        received: 0,
+        downloading: false,
+        supported: true,
+        accelerator: "cuda",
+      }).accelerator,
+    ).toBe("cuda");
     expect(
       LocalSpeechTestResultSchema.parse({
         wavBase64: "UklGRg==",
         seconds: 4.2,
-        elapsedMs: 1100,
-        voice: "Ryan",
-        model: QWEN3_TTS_DEFAULTS.model,
-      }).voice,
-    ).toBe("Ryan");
+        elapsedMs: 2900,
+        voice: "cuda",
+        model: LOCAL_TTS_MODEL,
+      }).model,
+    ).toBe(LOCAL_TTS_MODEL);
   });
 });

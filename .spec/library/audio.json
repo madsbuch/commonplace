@@ -108,16 +108,22 @@
     },
     {
       "id": "AUD-5",
-      "text": "Recordings are spoken by `audio.speech-model` through OpenRouter (or, on a computer when configured in device settings, through a local OpenAI-compatible speech server such as Qwen3-TTS), in a voice the author picks, and their text is prepared by `audio.script-model`; both can be changed in Settings, and their use is logged in the ledger.",
+      "text": "Recordings are spoken by `audio.speech-model` through OpenRouter (or, on a computer when downloaded and enabled in device settings, directly on-device via built-in Qwen3-TTS), in a voice the author picks, and their text is prepared by `audio.script-model`; both can be changed in Settings, and their use is logged in the ledger.",
       "history": [
         {
           "version": 1,
           "text": "Recordings are spoken by `audio.speech-model` through OpenRouter, in a voice the author picks, and their text is prepared by `audio.script-model`; both can be changed in Settings, and their use is logged in the ledger.",
           "reason": "Allowing a computer to synthesize audio through a local GPU TTS server cuts cloud speech costs while syncing the resulting Opus audio to phones.",
           "date": "2026-12-12"
+        },
+        {
+          "version": 2,
+          "text": "Recordings are spoken by `audio.speech-model` through OpenRouter (or, on a computer when configured in device settings, through a local OpenAI-compatible speech server such as Qwen3-TTS), in a voice the author picks, and their text is prepared by `audio.script-model`; both can be changed in Settings, and their use is logged in the ledger.",
+          "reason": "Downloading Qwen3-TTS weights directly in-app and running inference from Rust removes external server setup and matches how Whisper and Embeddings work.",
+          "date": "2026-12-12"
         }
       ],
-      "version": 2,
+      "version": 3,
       "related": [
         "#AI-1"
       ]

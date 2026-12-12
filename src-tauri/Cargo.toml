@@ -65,6 +65,10 @@ tauri-plugin-page-render = { path = "plugins/page-render" }
 # Spec: LIB-30 — what other apps share to this one, on Android.
 tauri-plugin-share-target = { path = "plugins/share-target" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Extracts NVIDIA CUDA 12.4 runtime .so libraries from verified wheel archives on Linux GPU desktops.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 # The background sync's entry point (src/sync/background.rs).
 jni = "0.21"
