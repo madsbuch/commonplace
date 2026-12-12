@@ -68,6 +68,10 @@
       "related": [
         "#tandem.SYN-24"
       ]
+    },
+    {
+      "id": "ENG-8",
+      "text": "All JavaScript and TypeScript tooling — package scripts, helper scripts, browser checks, Tauri CLI invocations, and CI builds — runs on Bun rather than Node.js."
     }
   ],
   "values": [

@@ -601,7 +601,7 @@ the transcript (none until it's transcribed). The settings route is
 
 - The app is Commonplace (`app.name`); the logo is a C of page edges with a
   ribbon tucked between the pages, hanging out below. Every form of it comes
-  from one geometry in `scripts/logo.mjs` (`node scripts/logo.mjs`): the
+  from one geometry in `scripts/logo.mjs` (`bun scripts/logo.mjs`): the
   SVGs (`src/assets/logo.svg`, `logo-round.svg`,
   `logo-android-foreground.svg`, `public/favicon.svg`), `app-icon.png`,
   `.spec/assets/logo.png` and Android's PNGs. `bun run tauri icon
@@ -917,17 +917,26 @@ said is transcribed on the device.)
 - `bun run tauri icon app-icon.png`: regenerate icons from `app-icon.png`
 
 Dependencies install only once published for two weeks (`bunfig.toml`,
-`keel.deps-minimum-age`).
+`keel.deps-minimum-age`). All JS/TS tooling runs on Bun end-to-end (`ENG-8`:
+`[run] bun = true` in `bunfig.toml`, `packageManager` pinned in `package.json`,
+explicit `bun --bun` scripts, and `scripts/tauri.mjs` launching `@tauri-apps/cli`
+via `process.execPath`).
 
 ## CI
 
-- `check.yml`: `bun test` and `bun run build` on every push.
-- Caching: every build caches Rust compiler outputs with sccache (GitHub's
-  cache backend; it keeps each variant of the Tauri crates, which the CLI
-  and Gradle, or the two macOS targets, build differently), the target folder
-  and registry with rust-cache (per platform, kept on failure), Bun's
-  packages, and on Android the NDK and Gradle. A push supersedes a run still
-  going for the same branch (`concurrency`).
+- `check.yml`: `bun test` and `bun run --bun build` on every push.
+- Shared Bun setup & caching (`.github/actions/setup-bun/action.yml`): installs
+  the pinned Bun version from `package.json` (`oven-sh/setup-bun@v2`, which
+  caches the Bun binary), restores `~/.bun/install/cache` keyed by OS, arch and
+  `bun.lock`, runs `bun install --frozen-lockfile`, saves the Bun package cache
+  immediately on miss (so later failures or superseded runs don't discard it),
+  and caches `*.tsbuildinfo` for incremental typechecking.
+- Platform caching: every build also caches Rust compiler outputs with sccache
+  (GitHub's cache backend; it keeps each variant of the Tauri crates, which the
+  CLI and Gradle, or the two macOS targets, build differently), the target folder
+  and registry with rust-cache (per platform, kept on failure), and on Android
+  Gradle (`setup-gradle`) and the NDK (saved immediately after download). A push
+  supersedes a run still going for the same branch (`concurrency`).
 - `android-apk.yml`, `macos.yml`, `linux.yml`: on push to main, build the
   apps and publish them to the `latest` release.
 - `android-apk.yml` also checks the migrations on SQLite 3.39

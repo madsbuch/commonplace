@@ -32,6 +32,7 @@ if (desktopDev && !overridesConfig) {
   console.error(`tauri dev: running as "Commonplace Dev" with its own data (${DEV_CONFIG}).`);
 }
 
-const cli = join(root, "node_modules", ".bin", process.platform === "win32" ? "tauri.cmd" : "tauri");
-const r = spawnSync(cli, args, { stdio: "inherit", cwd: process.cwd() });
+// Spec: ENG-8
+const cli = join(root, "node_modules", "@tauri-apps", "cli", "tauri.js");
+const r = spawnSync(process.execPath, [cli, ...args], { stdio: "inherit", cwd: process.cwd() });
 process.exit(r.status ?? 1);

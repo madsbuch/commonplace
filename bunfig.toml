@@ -3,3 +3,9 @@
 # Only packages published at least two weeks ago, transitive ones included:
 # a compromised release is usually caught and pulled within days.
 minimumReleaseAge = 1209600
+
+[run]
+# Spec: ENG-8
+# Run package scripts and `#!/usr/bin/env node` CLIs under Bun rather than
+# Node.js, locally and in CI.
+bun = true

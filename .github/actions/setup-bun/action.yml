@@ -1,0 +1,50 @@
+# Spec: ENG-8
+# Sets up Bun (pinned via package.json's packageManager, which oven-sh/setup-bun
+# caches automatically), restores and persists Bun's global package cache right
+# after install so later failures or superseded runs don't discard it, and
+# caches TypeScript incremental build info across runs.
+name: Setup Bun and caches
+description: Install pinned Bun, restore/save Bun package cache and TypeScript incremental build info
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@v2
+
+    # Bun's package cache (~/.bun/install/cache), shared across workflows on the
+    # same OS/architecture and saved right after install so failures or
+    # superseded runs never discard downloaded packages.
+    - name: Restore Bun package cache
+      id: bun-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+        restore-keys: |
+          bun-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Install frontend dependencies
+      shell: bash
+      run: bun install --frozen-lockfile
+
+    - name: Save Bun package cache
+      if: steps.bun-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.bun/install/cache
+        key: ${{ steps.bun-cache.outputs.cache-primary-key }}
+
+    # TypeScript incremental build graphs (tsconfig.tsbuildinfo and
+    # tsconfig.node.tsbuildinfo), persisted on successful runs.
+    - name: Cache TypeScript incremental build info
+      uses: actions/cache@v4
+      with:
+        path: |
+          tsconfig.tsbuildinfo
+          tsconfig.node.tsbuildinfo
+        key: tsbuild-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'tsconfig*.json', 'src/**', 'vite.config.ts') }}
+        restore-keys: |
+          tsbuild-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'tsconfig*.json') }}-
+          tsbuild-${{ runner.os }}-${{ runner.arch }}-

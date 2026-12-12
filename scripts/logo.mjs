@@ -2,7 +2,7 @@
 // page edges, seen from the end of a book, and its ribbon, tucked between the
 // pages and hanging out below, as a bookmark does.
 //
-//   node scripts/logo.mjs
+//   bun scripts/logo.mjs
 //
 // writes the SVGs (src/assets/logo.svg, logo-round.svg,
 // logo-android-foreground.svg, public/favicon.svg) and renders the PNGs with

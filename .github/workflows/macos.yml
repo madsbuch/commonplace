@@ -1,6 +1,6 @@
 name: macOS app
 
-# Spec: ENG-5
+# Spec: ENG-5, ENG-8
 on:
   push:
     branches: [main]
@@ -20,10 +20,13 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       CARGO_INCREMENTAL: "0"
+      # Matches bundle.macOS.minimumSystemVersion in src-tauri/tauri.conf.json;
+      # whisper.cpp needs macOS 10.15 for std::filesystem.
+      MACOSX_DEPLOYMENT_TARGET: "10.15"
     steps:
       - uses: actions/checkout@v5
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-bun
 
       # Both architectures, so one universal build runs on Apple Silicon and Intel Macs.
       - uses: dtolnay/rust-toolchain@stable
@@ -39,19 +42,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          shared-key: macos
+          # Named for macOS deployment target and whisper.cpp's ARM arch
+          # (.cargo/config.toml): CMakeCache.txt inside whisper-rs-sys keeps
+          # old values across runs, so bump this key if either changes.
+          shared-key: macos-1015-armv82
           # Keep what compiled even when a later step fails.
           cache-on-failure: true
-
-      # Bun's package cache, keyed on the lockfile.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
 
       # Spec: ENG-7
       # Signed ad hoc (bundle.macOS.signingIdentity "-" in tauri.conf.json):
@@ -66,7 +62,7 @@ jobs:
           VITE_BUILD_COMMIT: ${{ github.sha }}
         run: |
           export VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          bun run tauri build --target universal-apple-darwin --bundles app,dmg
+          bun run --bun tauri build --target universal-apple-darwin --bundles app,dmg
 
       - uses: actions/upload-artifact@v6
         with:

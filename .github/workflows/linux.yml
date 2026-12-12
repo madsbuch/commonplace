@@ -1,6 +1,6 @@
 name: Linux app
 
-# Spec: ENG-5
+# Spec: ENG-5, ENG-8
 on:
   push:
     branches: [main]
@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-bun
 
       # Tauri's WebKitGTK and friends. 22.04 keeps the AppImage's glibc old
       # enough to run on most distributions.
@@ -47,16 +47,6 @@ jobs:
           # Keep what compiled even when a later step fails.
           cache-on-failure: true
 
-      # Bun's package cache, keyed on the lockfile.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
-
       - name: Build app
         env:
           # Spec: DIAG-4
@@ -64,7 +54,7 @@ jobs:
           VITE_BUILD_COMMIT: ${{ github.sha }}
         run: |
           export VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          bun run tauri build --bundles deb,appimage
+          bun run --bun tauri build --bundles deb,appimage
 
       - uses: actions/upload-artifact@v6
         with:
