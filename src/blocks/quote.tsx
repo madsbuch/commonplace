@@ -6,6 +6,13 @@ import { encodeAttribution, normalizeAttribution } from "../lib/quoteModel";
 import { parseAttributionJson, parseAttributionValue } from "../lib/schemas";
 import { without, type BlockType } from "./types";
 
+/** Matches `> ` (space, never Enter/newline) at the start of a plain paragraph. */
+export const QUOTE_INPUT_RULE = /^>[ \u00a0]$/;
+
+export function shouldConvertToQuote(blockType: string | null): boolean {
+  return blockType === "paragraph";
+}
+
 // Spec: QUOTE-1, QUOTE-2, BOOK-7
 /**
  * A quoted passage (`> `), with an optional attribution line that holds free
@@ -61,8 +68,14 @@ export const quoteBlockSpec = createReactBlockSpec(
       },
       inputRules: [
         {
-          find: /^>\s$/,
-          replace: () => ({ type: "quote", props: {} }),
+          find: QUOTE_INPUT_RULE,
+          replace: ({ editor }) => {
+            const cursor = editor.getTextCursorPosition();
+            const block = fieldsOf(cursor.block);
+            const blockType = block && typeof block["type"] === "string" ? block["type"] : null;
+            if (!shouldConvertToQuote(blockType)) return undefined;
+            return { type: "quote", props: {} };
+          },
         },
       ],
     }),

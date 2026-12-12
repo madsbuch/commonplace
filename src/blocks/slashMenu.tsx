@@ -13,6 +13,7 @@ import {
   Heading1Icon,
   Heading2Icon,
   Heading3Icon,
+  ImageIcon,
   InlineMathIcon,
   LeanIcon,
   LinkItemIcon,
@@ -79,6 +80,13 @@ export const SLASH_MENU_SPECS: readonly SlashMenuSpec[] = [
   { key: "code_block", title: "Code block", subtext: "Syntax-highlighted code", group: "Maths & Code", aliases: ["code", "codeblock", "pre", "snippet"], badge: "Mod-Alt-C" },
   { key: "lean", title: "Lean", subtext: "Lean 4 proof, verified on your computers", group: "Maths & Code", aliases: ["lean", "lean4", "proof", "theorem"] },
   // Notes & Tools
+  {
+    key: "image",
+    title: "Image",
+    subtext: "Embed a figure, photo, or screenshot",
+    group: "Notes & Tools",
+    aliases: ["image", "img", "photo", "picture", "figure", "diagram", "screenshot", "billede"],
+  },
   { key: "chat", title: "Chat", subtext: "Assistant chat scoped to this page and @-linked items", group: "Notes & Tools", aliases: ["chat", "ask", "assistant", "ai", "discuss"] },
   {
     key: "voice",
@@ -105,7 +113,7 @@ function focusLater(blockId: string, selector: string, delayMs = 0): void {
   }, delayMs);
 }
 
-// Spec: BOOK-7, QUOTE-1, STAND-1, STAND-2, MATH-1, LEAN-1, VOICE-1, CHAT-1, PAGE-3
+// Spec: BOOK-7, QUOTE-1, STAND-1, STAND-2, MATH-1, LEAN-1, VOICE-1, CHAT-1, IMG-4, PAGE-3
 /** Builds the full `/` slash menu for `editor` with coherent sections and matching icons on every item. */
 export function buildSlashMenuItems(editor: BookEditor, flush: () => Promise<void>): DefaultReactSuggestionItem[] {
   const item = (
@@ -159,6 +167,13 @@ export function buildSlashMenuItems(editor: BookEditor, flush: () => Promise<voi
     }),
 
     // Notes & Tools
+    item("image", <ImageIcon />, () => {
+      const inserted = replaceOrInsert(editor, {
+        type: "imageBlock",
+        props: { imageId: "", caption: "", width: 0, naturalWidth: 0, naturalHeight: 0 },
+      });
+      if (inserted) focusLater(inserted.id, ".image-block-dropzone", 0);
+    }),
     item("chat", <ChatIcon />, () => {
       const at = editor.getTextCursorPosition().block;
       const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;

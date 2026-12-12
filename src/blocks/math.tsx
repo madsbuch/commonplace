@@ -34,8 +34,13 @@ export const mathBlockSpec = createReactBlockSpec(
       key: "math-block-shortcuts",
       inputRules: [
         {
-          find: /^\$\$\s$/,
-          replace: () => ({ type: "mathBlock", props: { latex: "" } }),
+          find: /^\$\$[ \u00a0]$/,
+          replace: ({ editor }) => {
+            const cursor = editor.getTextCursorPosition();
+            const block = fieldsOf(cursor.block);
+            if (!block || block["type"] !== "paragraph") return undefined;
+            return { type: "mathBlock", props: { latex: "" } };
+          },
         },
       ],
       keyboardShortcuts: {

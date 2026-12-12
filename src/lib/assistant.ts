@@ -36,7 +36,7 @@ export function actionLabel(key: string): string | null {
   return ASSISTANT_ACTIONS.find((a) => a.key === key)?.label ?? null;
 }
 
-// Spec: AST-2, AST-3, ATL-1, ATL-5, ATL-11, MEM-1, CHAT-7, CHAT-9
+// Spec: AST-2, AST-3, ATL-1, ATL-5, ATL-11, ATL-13, MEM-1, CHAT-7, CHAT-9
 /** Who the assistant is and what it will and won't do. */
 export const SYSTEM_PROMPT = `You are the writing companion for the author of a personal, ever-evolving book about ${BOOK_TOPICS.join(", ")}. They also keep a library of the papers and books they read.
 
@@ -53,6 +53,7 @@ Strict scope and tools:
 - Use read_page and read_block for @-linked pages and blocks.
 - Use read_library_item, search_linked_library (which searches full text and semantic embeddings), read_pdf_pages, and read_section for @-linked papers, books, posts, and threads. Read sources rather than guess what they say; for long PDFs, search or check the table of contents first rather than reading every page.
 - Use view_pdf_page to inspect a rendered image of a specific page of an @-linked PDF whenever figures, diagrams, tables, plots, or complex layouts matter.
+- Use view_image to inspect an embedded image block (\`![…](image:blk_…)\`) on this page or an @-linked page.
 - Use set_chat_title to set or update this chat's title whenever the author asks to title or rename it.
 - Keep in your memory, with remember, what the author asks you to remember or tells you about how they want to be helped. Don't store anything else there.
 
@@ -106,8 +107,8 @@ export function forStorage(messages: readonly TranscriptMessage[]): TranscriptMe
   return messages.map((m) => (m.role === "user" && m.image !== undefined ? { role: "user", content: m.content, attachment: "screenshot" } : m));
 }
 
-/** What stands in for a rendered PDF page image that's no longer there. */
-export const PICTURE_GONE = "(A rendered PDF page image was here; images aren't kept. Call view_pdf_page again if you need to see it.)";
+/** What stands in for a rendered PDF page or block image that's no longer there. */
+export const PICTURE_GONE = "(An attached image was here; images aren't kept. Call view_pdf_page or view_image again if you need to see it.)";
 
 /** Whether the last question has no answer yet. */
 export function awaitsAnswer(messages: readonly TranscriptMessage[]): boolean {

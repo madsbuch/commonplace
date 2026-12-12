@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { parseJson, ScriptSchema } from "../../src/lib/schemas";
+import { detectImageType, MAX_IMAGE_BYTES } from "../../src/lib/imageModel";
 import { hashInput, importsOf, isModuleName } from "../../src/lib/leanModel";
 
 const PORT = Number(process.env["FAKE_TAURI_PORT"] ?? 1430);
@@ -455,6 +456,50 @@ if (import.meta.main) {
           );
           if (!row) return Response.json({ err: "item has no PDF on this device" }, { headers: cors });
           return Response.json({ ok: Buffer.from(row.data).toString("base64") }, { headers: cors });
+        }
+        if (cmd === "image_save") {
+          const id = String(args["id"] ?? "");
+          if (!id.startsWith("img_") || id.length <= 4) return Response.json({ err: "invalid image id" }, { headers: cors });
+          const bytes = Uint8Array.from(Buffer.from(String(args["data"] ?? ""), "base64"));
+          if (bytes.length > MAX_IMAGE_BYTES) return Response.json({ err: "the image is larger than 25 MB" }, { headers: cors });
+          const mediaType = detectImageType(bytes);
+          if (!mediaType) return Response.json({ err: "unsupported image format — use PNG, JPEG, GIF, WebP or AVIF" }, { headers: cors });
+          const width = typeof args["width"] === "number" && args["width"] > 0 ? Math.round(args["width"]) : null;
+          const height = typeof args["height"] === "number" && args["height"] > 0 ? Math.round(args["height"]) : null;
+          db.query("INSERT OR REPLACE INTO block_images (id, media_type, data, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+            id,
+            mediaType,
+            bytes,
+            width,
+            height,
+            new Date().toISOString(),
+          );
+          return Response.json({ ok: { id, mediaType, bytes: bytes.length, width, height } }, { headers: cors });
+        }
+        if (cmd === "image_read") {
+          const id = String(args["id"] ?? "");
+          const row = z
+            .object({
+              media_type: z.string(),
+              data: z.instanceof(Uint8Array),
+              width: z.number().nullable(),
+              height: z.number().nullable(),
+            })
+            .optional()
+            .parse(db.query("SELECT media_type, data, width, height FROM block_images WHERE id = ?").get(id) ?? undefined);
+          if (!row) return Response.json({ ok: null }, { headers: cors });
+          return Response.json(
+            {
+              ok: {
+                id,
+                mediaType: row.media_type,
+                data: Buffer.from(row.data).toString("base64"),
+                width: row.width,
+                height: row.height,
+              },
+            },
+            { headers: cors },
+          );
         }
         if (cmd.startsWith("plugin:http|")) return Response.json({ ok: httpCommand(cmd, args) }, { headers: cors });
         // Spec: LIB-28

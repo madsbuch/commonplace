@@ -6,6 +6,8 @@
 
 import { loadBlock, loadPage, loadPageTree, pageMarkdown, pageOfBlock, plainText, searchLinkTargets, type LinkTarget } from "./book";
 import { flattenTree, parseContent, parseProps, titleOf } from "./bookModel";
+import { imageToMarkdown } from "./imageModel";
+import { readImageDataUrl } from "./images";
 import { getItem, readFile, readHtml, type LibraryItem } from "./library";
 import { getLibraryText, searchLibraryHybrid } from "./librarySearch";
 import { searchLinkChoices, type LinkChoice, type LinkChoiceTarget } from "./linkMenu";
@@ -30,12 +32,40 @@ export async function pageTitle(id: string): Promise<string | null> {
   return loaded ? loaded.title : null;
 }
 
-/** A block: its page and its text (for a page: its title). */
+/** A block: its page and its text (for a page: its title; for an image: its caption and reference). */
 export async function blockInfo(id: string): Promise<{ pageId: string | null; type: string; text: string } | null> {
   const row = await loadBlock(id);
   if (!row || row.deletedAt !== null) return null;
   if (row.type === "page") return { pageId: row.id, type: "page", text: titleOf(parseProps(row.props)) };
+  if (row.type === "image") {
+    const props = parseProps(row.props);
+    const imageId = typeof props["imageId"] === "string" ? props["imageId"] : "";
+    const caption = typeof props["caption"] === "string" ? props["caption"] : "";
+    return { pageId: await pageOfBlock(id), type: row.type, text: imageToMarkdown(row.id, imageId, caption) };
+  }
   return { pageId: await pageOfBlock(id), type: row.type, text: plainText(parseContent(row.content)) };
+}
+
+// Spec: ATL-8, ATL-13
+/** Reads an image block's metadata and (when requested) its downscaled image data URL. */
+export async function readBlockImage(
+  blockId: string,
+  opts?: { maxWidth?: number; includeImage?: boolean },
+): Promise<{
+  pageId: string | null;
+  imageId: string;
+  caption: string;
+  image: string | null;
+} | null> {
+  const row = await loadBlock(blockId);
+  if (!row || row.deletedAt !== null || row.type !== "image") return null;
+  const props = parseProps(row.props);
+  const imageId = typeof props["imageId"] === "string" ? props["imageId"] : "";
+  const caption = typeof props["caption"] === "string" ? props["caption"] : "";
+  const pageId = await pageOfBlock(blockId);
+  const includeImage = opts?.includeImage ?? true;
+  const image = includeImage && imageId ? await readImageDataUrl(imageId, opts?.maxWidth ?? SCREENSHOT_WIDTH) : null;
+  return { pageId, imageId, caption, image };
 }
 
 export interface LibraryLookupHit {

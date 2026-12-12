@@ -14,6 +14,7 @@ import {
   itemAuthors,
   itemPdfText,
   pageMarkdown,
+  readBlockImage,
   renderPdfPageImage,
   SCREENSHOT_WIDTH,
   searchScopedLibrary,
@@ -87,6 +88,12 @@ export const TOOLS: ToolDef[] = [
     parameters: obj({ item_id: str("The linked PDF item's id (lib_…)."), page: int("1-based page number to render.") }, ["item_id", "page"]),
   },
   {
+    name: "view_image",
+    description:
+      "Views an embedded image block (`![…](image:blk_…)`) on the current page or an @-linked page to inspect figures, sketches, or screenshots.",
+    parameters: obj({ block_id: str("The image block's id (blk_…).") }, ["block_id"]),
+  },
+  {
     name: "set_chat_title",
     description:
       "Sets or updates the title of this chat (shown on the chat block header in the note). Use when the author asks to give this chat a title or rename it.",
@@ -123,6 +130,7 @@ const TOOL_LABELS: Record<string, string> = {
   read_pdf_pages: "a PDF",
   read_section: "a section",
   view_pdf_page: "a PDF page image",
+  view_image: "an image",
   set_chat_title: "chat title",
   remember: "memory",
   update_memory: "memory",
@@ -170,6 +178,7 @@ export interface ToolDeps {
   htmlSectionText: typeof htmlSectionText;
   itemPdfText: typeof itemPdfText;
   searchScopedLibrary: typeof searchScopedLibrary;
+  readBlockImage: typeof readBlockImage;
   renderPdfPageImage: typeof renderPdfPageImage;
   addMemory: typeof addMemory;
   updateMemory: typeof updateMemory;
@@ -185,6 +194,7 @@ const DEFAULT_DEPS: ToolDeps = {
   htmlSectionText,
   itemPdfText,
   searchScopedLibrary,
+  readBlockImage,
   renderPdfPageImage,
   addMemory,
   updateMemory,
@@ -241,7 +251,7 @@ function unlinkedError(kind: string, id: string): string {
   return `Access denied: ${kind} ${id || "(missing id)"} is not linked in this chat. Ask the author to @-link it if you need to read it.`;
 }
 
-// Spec: ATL-1, ATL-2, ATL-3, ATL-5, ATL-7, ATL-8, ATL-9, ATL-10, ATL-11, MEM-4
+// Spec: ATL-1, ATL-2, ATL-3, ATL-5, ATL-7, ATL-8, ATL-9, ATL-10, ATL-11, ATL-13, MEM-4
 /** Runs one tool call strictly within `ctx.scope`; errors return as text so the model can recover. */
 export async function runTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const deps: ToolDeps = { ...DEFAULT_DEPS, ...ctx.deps };
@@ -338,6 +348,45 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
           }),
           image: rendered.image,
           imageCaption: `Rendered image of PDF page ${page} of ${id}, for view_pdf_page.`,
+        };
+      }
+      // Spec: ATL-7, ATL-8, ATL-13
+      case "view_image": {
+        const id = text(args["block_id"]);
+        if (!id) return { content: unlinkedError("image block", id) };
+        const info = await deps.readBlockImage(id, { maxWidth: SCREENSHOT_WIDTH, includeImage: ctx.canSeeImages });
+        if (!info) return { content: "No such image block." };
+        const allowed = scope.blockIds.has(id) || (info.pageId !== null && scope.pageIds.has(info.pageId));
+        if (!allowed) return { content: unlinkedError("image block", id) };
+        if (!info.imageId) return { content: "This image block has no image yet." };
+        if (!ctx.canSeeImages) {
+          return {
+            content: out({
+              block_id: id,
+              caption: info.caption,
+              picture: "Your model can't read images, so no image was attached.",
+            }),
+          };
+        }
+        if (!info.image) {
+          return {
+            content: out({
+              block_id: id,
+              caption: info.caption,
+              picture: "This image hasn't reached this device yet.",
+            }),
+          };
+        }
+        return {
+          content: out({
+            block_id: id,
+            caption: info.caption,
+            picture: "The image from this block follows this result.",
+          }),
+          image: info.image,
+          imageCaption: info.caption
+            ? `Image from block ${id} (${info.caption}), for view_image.`
+            : `Image from block ${id}, for view_image.`,
         };
       }
       // Spec: ATL-12

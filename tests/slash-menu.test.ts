@@ -40,6 +40,8 @@ describe("slash menu organization", () => {
     expect(first("inline math")).toBe("inline_math");
     expect(first("code")).toBe("code_block");
     expect(first("lean")).toBe("lean");
+    expect(first("image")).toBe("image");
+    expect(first("img")).toBe("image");
     expect(first("chat")).toBe("chat");
     expect(first("voice")).toBe("voice");
     expect(first("page")).toBe("subpage");

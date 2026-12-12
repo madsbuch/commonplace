@@ -25,3 +25,11 @@ export const STANDOUT_TONE_LABELS: Record<StandoutTone, string> = {
 export function standoutToneOf(raw: unknown): StandoutTone {
   return isOneOf(STANDOUT_TONES, raw) ? raw : DEFAULT_STANDOUT_TONE;
 }
+
+// Spec: STAND-2
+/** Returns the next (or previous, when `delta` is `-1`) tone in `STANDOUT_TONES`, wrapping around. */
+export function nextStandoutTone(current: StandoutTone, delta: 1 | -1 = 1): StandoutTone {
+  const index = STANDOUT_TONES.indexOf(current);
+  const next = (index + delta + STANDOUT_TONES.length) % STANDOUT_TONES.length;
+  return STANDOUT_TONES[next] ?? DEFAULT_STANDOUT_TONE;
+}

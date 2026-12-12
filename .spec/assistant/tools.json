@@ -164,6 +164,16 @@
         "#CHAT-1",
         "#ATL-5"
       ]
+    },
+    {
+      "id": "ATL-13",
+      "text": "For an image block on the current page or an `@`-linked page, the assistant can request to view the image (`view_image`) to inspect figures, sketches, or screenshots; the image goes to the model only for that turn, at most `assistant.screenshot-width` wide, and is left out when the model cannot read images.",
+      "related": [
+        "#IMG-1",
+        "#ATL-1",
+        "#ATL-7",
+        "#ATL-8"
+      ]
     }
   ],
   "values": [

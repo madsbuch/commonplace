@@ -90,7 +90,7 @@ export function StandoutBlock(props: {
               aria-label={`Standout tone: ${label}`}
               aria-haspopup="menu"
               aria-expanded={open}
-              title={`${label} — click to change tone`}
+              title={`${label} — click or press Tab to change tone`}
               onClick={() => setOpen((o) => !o)}
             >
               <ToneIcon tone={props.tone} />

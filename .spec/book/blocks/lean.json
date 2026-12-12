@@ -72,6 +72,11 @@
       "id": "LEAN-9",
       "text": "Typing a backslash abbreviation in a Lean block, such as `\\to` or `\\forall`, turns it into its symbol when the next character is typed, as in Lean's own editors.",
       "level": "should"
+    },
+    {
+      "id": "LEAN-10",
+      "text": "Editing inside a Lean block supports undo and redo (`Ctrl+Z` / `Cmd+Z` and redo) scoped to the block, along with common code-editing features: wrapping a selection in brackets or quotes, auto-closing and skipping matching pairs, smart indentation (`Tab`, `Shift+Tab`, `Enter`), toggling `--` comments, moving/duplicating/deleting lines, and matching-bracket highlighting.",
+      "level": "should"
     }
   ],
   "values": [

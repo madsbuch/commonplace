@@ -200,3 +200,10 @@ export const LinkItemIcon = () => (
     <path d="M15.5 8.5v4.2a2.3 2.3 0 0 0 4.5.5 8 8 0 1 0-3.2 6.4" />
   </Icon>
 );
+export const ImageIcon = () => (
+  <Icon>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+    <circle cx="9" cy="9.5" r="1.5" />
+    <path d="m20.5 15-4.5-4.5-5.5 5.5-2.5-2.5-4.5 4.5" />
+  </Icon>
+);

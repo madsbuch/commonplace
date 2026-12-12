@@ -42,6 +42,17 @@ diesel::table! {
 }
 
 diesel::table! {
+    block_images (id) {
+        id -> Text,
+        media_type -> Text,
+        data -> Binary,
+        width -> Nullable<BigInt>,
+        height -> Nullable<BigInt>,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
     blocks (id) {
         id -> Text,
         #[sql_name = "type"]
@@ -393,6 +404,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     ai_usage,
     assistant_memory,
     authorships,
+    block_images,
     blocks,
     book_devices,
     book_revocations,

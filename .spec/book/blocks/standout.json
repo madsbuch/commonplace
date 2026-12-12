@@ -29,7 +29,16 @@
     },
     {
       "id": "STAND-2",
-      "text": "A standout block has a tone from `standout.tones` (defaulting to the first), each shown with its own colour and icon; the author can switch a standout block's tone at any time.",
+      "text": "A standout block has a tone from `standout.tones` (defaulting to the first), each shown with its own colour and icon; the author can switch a standout block's tone at any time, including by pressing `Tab` (or `Shift+Tab`) inside the standout to cycle through the tones.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "A standout block has a tone from `standout.tones` (defaulting to the first), each shown with its own colour and icon; the author can switch a standout block's tone at any time.",
+          "reason": "Pressing Tab inside a standout should cycle through its tones rather than indenting the block.",
+          "date": "2026-12-12"
+        }
+      ],
       "related": [
         "#STAND-1"
       ]

@@ -21,6 +21,9 @@ import { dbId, editorId } from "../blocks/ids";
 import { buildSlashMenuItems } from "../blocks/slashMenu";
 import { applySave, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
 import { planSave, type DocBlock, type Snapshot } from "../lib/bookModel";
+import { messageOf } from "../lib/diagnostics";
+import { firstImageFile, isAcceptedImageFile } from "../lib/imageModel";
+import { saveImageFile } from "../lib/images";
 import { searchLinkChoices } from "../lib/linkMenu";
 import { CurrentPageIdContext } from "../lib/pageContext";
 import { replaceFragment } from "../lib/address";
@@ -80,7 +83,10 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   const chain = useRef<Promise<void>>(Promise.resolve());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stale = useRef<LoadedPage | null>(null);
+  const editorWrapRef = useRef<HTMLDivElement | null>(null);
   const [moving, setMoving] = useState<string | null>(null);
+  const [imageProblem, setImageProblem] = useState<string | null>(null);
+  const editable = props.editable ?? true;
 
   const editor = useCreateBlockNote(
     {
@@ -112,6 +118,117 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush(), SAVE_DELAY_MS);
   }, [flush]);
+
+  // Spec: IMG-4
+  /** Saves a pasted or dropped image file and inserts an image block at the cursor. */
+  const insertImageFromFile = useCallback(
+    async (file: File) => {
+      setImageProblem(null);
+      try {
+        const saved = await saveImageFile(file);
+        const block = {
+          type: "imageBlock" as const,
+          props: {
+            imageId: saved.imageId,
+            caption: "",
+            width: 0,
+            naturalWidth: saved.width,
+            naturalHeight: saved.height,
+          },
+        };
+        const cursor = (() => {
+          try {
+            return editor.getTextCursorPosition().block;
+          } catch {
+            return editor.document[editor.document.length - 1];
+          }
+        })();
+        if (cursor) {
+          const empty = cursor.type === "paragraph" && Array.isArray(cursor.content) && cursor.content.length === 0;
+          if (empty) {
+            editor.replaceBlocks([cursor], [block]);
+          } else {
+            editor.insertBlocks([block], cursor, "after");
+          }
+        }
+        schedule();
+      } catch (err: unknown) {
+        setImageProblem(messageOf(err));
+      }
+    },
+    [editor, schedule],
+  );
+
+  // Spec: IMG-4
+  // Page-level paste and drag-and-drop for raster images (ignores events handled
+  // inside dedicated block editors like ImageBlock, LeanBlock, or ChatBlock).
+  useEffect(() => {
+    if (!editable) return;
+    const wrap = editorWrapRef.current;
+    if (!wrap) return;
+
+    const findClipboardImage = (data: DataTransfer | null): File | null => {
+      if (!data) return null;
+      const fromFiles = firstImageFile(data.files);
+      if (fromFiles) return fromFiles;
+      for (let i = 0; i < data.items.length; i++) {
+        const item = data.items[i];
+        if (item && item.kind === "file") {
+          const f = item.getAsFile();
+          if (f && isAcceptedImageFile(f)) return f;
+        }
+      }
+      return null;
+    };
+
+    const hasPotentialImageDrag = (data: DataTransfer | null): boolean => {
+      if (!data || !data.types.includes("Files")) return false;
+      if (data.items.length === 0) return true;
+      for (let i = 0; i < data.items.length; i++) {
+        const item = data.items[i];
+        if (!item || item.kind !== "file") continue;
+        if (item.type === "" || isAcceptedImageFile({ type: item.type, name: "" })) return true;
+      }
+      return false;
+    };
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .math-block-edit, input, textarea")) {
+        return;
+      }
+      const image = findClipboardImage(e.clipboardData);
+      if (!image) return;
+      e.preventDefault();
+      void insertImageFromFile(image);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block")) return;
+      if (hasPotentialImageDrag(e.dataTransfer)) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block")) return;
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+      const image = firstImageFile(files);
+      if (!image) return;
+      e.preventDefault();
+      void insertImageFromFile(image);
+    };
+
+    wrap.addEventListener("paste", onPaste);
+    wrap.addEventListener("dragover", onDragOver);
+    wrap.addEventListener("drop", onDrop);
+    return () => {
+      wrap.removeEventListener("paste", onPaste);
+      wrap.removeEventListener("dragover", onDragOver);
+      wrap.removeEventListener("drop", onDrop);
+    };
+  }, [editable, insertImageFromFile]);
 
   /** Shows the page as the database now has it. */
   const apply = useCallback(
@@ -335,31 +452,41 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
 
   return (
     <CurrentPageIdContext.Provider value={pageId}>
-      <BlockNoteView
-        editor={editor}
-        editable={props.editable ?? true}
-        theme={scheme}
-        slashMenu={false}
-        sideMenu={false}
-        onChange={schedule}
-        onSelectionChange={() => {
-          // Spec: ATL-1
-          try {
-            setCursorBlock(dbId(editor.getTextCursorPosition().block.id));
-          } catch {
-            setCursorBlock(null);
-          }
-        }}
-        onBlur={() => {
-          const s = stale.current;
-          stale.current = null;
-          if (s) void flush().then(() => apply(s));
-        }}
-      >
-        <SuggestionMenuController triggerCharacter="/" getItems={slashItems} />
-        <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
-        <SideMenuController sideMenu={(p) => <SideMenu {...p} dragHandleMenu={dragHandleMenu} />} />
-      </BlockNoteView>
+      <div ref={editorWrapRef} className="page-editor-wrap">
+        {imageProblem ? (
+          <p className="image-block-problem" role="alert">
+            {imageProblem}{" "}
+            <button type="button" className="image-block-dismiss" onClick={() => setImageProblem(null)}>
+              Dismiss
+            </button>
+          </p>
+        ) : null}
+        <BlockNoteView
+          editor={editor}
+          editable={editable}
+          theme={scheme}
+          slashMenu={false}
+          sideMenu={false}
+          onChange={schedule}
+          onSelectionChange={() => {
+            // Spec: ATL-1
+            try {
+              setCursorBlock(dbId(editor.getTextCursorPosition().block.id));
+            } catch {
+              setCursorBlock(null);
+            }
+          }}
+          onBlur={() => {
+            const s = stale.current;
+            stale.current = null;
+            if (s) void flush().then(() => apply(s));
+          }}
+        >
+          <SuggestionMenuController triggerCharacter="/" getItems={slashItems} />
+          <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
+          <SideMenuController sideMenu={(p) => <SideMenu {...p} dragHandleMenu={dragHandleMenu} />} />
+        </BlockNoteView>
+      </div>
       {moving !== null ? (
         <PagePicker
           title="Move block to page"

@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
+import { imageToMarkdown } from "./imageModel";
 import { mathToMarkdown } from "./mathModel";
 import { parseJson } from "./schemas";
 import { STANDOUT_TONE_LABELS, standoutToneOf } from "./standoutModel";
@@ -574,6 +575,10 @@ export function toMarkdown(blocks: readonly DocBlock[], pageTitle: (id: string) 
       }
       case PAGE_TYPE:
         lines.push(`${indent}[[${pageTitle(b.id)}]]`);
+        break;
+      // Spec: IMG-1, ATL-13
+      case "image":
+        lines.push(`${indent}${imageToMarkdown(b.id, str(b.props["imageId"]), str(b.props["caption"]))}`);
         break;
       // Spec: CHAT-1
       case "chat":

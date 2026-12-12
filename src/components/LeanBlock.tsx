@@ -8,9 +8,10 @@
 // verdict a computer reached, while it holds for the source as it is.
 // ---------------------------------------------------------------------------
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { dbId } from "../blocks/ids";
 import { LEAN_TABLES, leanCheck, leanGoal, leanHash, leanIndex, runsLean, storedVerdict } from "../lib/lean";
+import { applyLeanKeyEdit, LeanEditHistory, matchingBrackets, type EditKind, type TextSelection } from "../lib/leanEditor";
 import { leanHighlighter, type LeanHighlighter, type LeanToken } from "../lib/leanHighlight";
 import { abbreviationAt, isModuleName, LEAN_MODULE_ROOT, verdictHolds } from "../lib/leanModel";
 import { useTablesVersion } from "../lib/live";
@@ -55,10 +56,21 @@ function marksOf(text: string, messages: readonly LeanMessage[]): Mark[] {
   });
 }
 
-/** The highlighted text, with Lean's errors and warnings underlined. */
-function Highlighted(props: { text: string; hl: LeanHighlighter | null; dark: boolean; marks: readonly Mark[] }) {
-  const { text, hl, dark, marks } = props;
+/** The highlighted text, with Lean's errors, warnings, and matching brackets marked. */
+function Highlighted(props: {
+  text: string;
+  hl: LeanHighlighter | null;
+  dark: boolean;
+  marks: readonly Mark[];
+  brackets: readonly [number, number] | null;
+}) {
+  const { text, hl, dark, marks, brackets } = props;
   const lines = useMemo((): LeanToken[][] => (hl ? hl.tokens(text, dark) : text.split("\n").map((l) => [{ content: l }])), [text, hl, dark]);
+  const boundaries = useMemo(() => {
+    const pts = marks.flatMap((m) => [m.from, m.to]);
+    if (brackets) pts.push(brackets[0], brackets[0] + 1, brackets[1], brackets[1] + 1);
+    return pts;
+  }, [marks, brackets]);
   const out: ReactNode[] = [];
   let offset = 0;
   lines.forEach((line, li) => {
@@ -67,14 +79,16 @@ function Highlighted(props: { text: string; hl: LeanHighlighter | null; dark: bo
       while (start < token.content.length) {
         const pos = offset + start;
         const inside = marks.find((m) => m.from <= pos && pos < m.to);
-        // The piece runs to the next mark boundary, or the token's end.
+        const isBracket = brackets !== null && (pos === brackets[0] || pos === brackets[1]);
+        // The piece runs to the next mark or bracket boundary, or the token's end.
         const next = Math.min(
           token.content.length,
-          ...marks.flatMap((m) => [m.from, m.to]).filter((b) => b > pos).map((b) => b - offset),
+          ...boundaries.filter((b) => b > pos).map((b) => b - offset),
         );
         const piece = token.content.slice(start, next);
+        const cls = [inside ? `lean-mark ${inside.severity}` : "", isBracket ? "lean-bracket-match" : ""].filter(Boolean).join(" ");
         out.push(
-          <span key={`${li}:${pos}`} style={token.color ? { color: token.color } : undefined} className={inside ? `lean-mark ${inside.severity}` : undefined}>
+          <span key={`${li}:${pos}`} style={token.color ? { color: token.color } : undefined} className={cls || undefined}>
             {piece}
           </span>,
         );
@@ -132,7 +146,7 @@ function Status(props: { checking: boolean; problem: string | null; verdict: Lea
   );
 }
 
-// Spec: LEAN-1, LEAN-2, LEAN-3, LEAN-4, LEAN-5, LEAN-9
+// Spec: LEAN-1, LEAN-2, LEAN-3, LEAN-4, LEAN-5, LEAN-9, LEAN-10
 export function LeanBlock(props: {
   editorId: string;
   name: string;
@@ -143,19 +157,37 @@ export function LeanBlock(props: {
   const blockId = dbId(props.editorId);
   const computer = runsLean();
   const dark = useColorScheme() === "dark";
+  const blockRef = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const historyRef = useRef<LeanEditHistory>(new LeanEditHistory(props.source));
+  const pendingSelRef = useRef<{ start: number; end: number } | null>(null);
   const [text, setText] = useState(props.source);
   const [name, setName] = useState(props.name);
   const [focused, setFocused] = useState(false);
   const [naming, setNaming] = useState(false);
+  const [caret, setCaret] = useState<number | null>(null);
+  const [selTick, setSelTick] = useState(0);
 
   // What arrives from elsewhere (sync) shows when it isn't being edited here.
   useEffect(() => {
-    if (!focused) setText(props.source);
+    if (!focused) {
+      historyRef.current.syncExternal(props.source);
+      setText(props.source);
+    }
   }, [props.source, focused]);
   useEffect(() => {
     if (!naming) setName(props.name);
   }, [props.name, naming]);
+
+  // Apply programmatic cursor/selection updates right after React commits `value={text}`.
+  useLayoutEffect(() => {
+    const sel = pendingSelRef.current;
+    const el = area.current;
+    if (!sel || !el) return;
+    pendingSelRef.current = null;
+    el.setSelectionRange(sel.start, sel.end);
+    setCaret(sel.start === sel.end ? sel.start : null);
+  }, [text, selTick]);
 
   const [hl, setHl] = useState<LeanHighlighter | null>(null);
   useEffect(() => {
@@ -237,34 +269,232 @@ export function LeanBlock(props: {
     [],
   );
 
-  const commit = (source: string) => {
-    setText(source);
-    props.onChange({ source });
+  const applySelection = (start: number, end: number) => {
+    pendingSelRef.current = { start, end };
+    setSelTick((n) => n + 1);
   };
 
-  // Spec: LEAN-9
-  const onInput = (el: HTMLTextAreaElement) => {
-    const caret = el.selectionStart;
-    const hit = caret === el.selectionEnd ? abbreviationAt(el.value, caret) : null;
-    if (hit) {
-      el.setSelectionRange(hit.from, hit.to);
-      // As if typed, so undo takes it back.
-      if (!document.execCommand("insertText", false, hit.symbol)) el.setRangeText(hit.symbol, hit.from, hit.to, "end");
-      const after = hit.from + hit.symbol.length + 1;
-      el.setSelectionRange(after, after);
-    }
-    commit(el.value);
+  const applySnapshot = (snap: TextSelection) => {
+    applySelection(snap.start, snap.end);
+    setText(snap.text);
+    props.onChange({ source: snap.text });
     askGoal();
   };
 
+  // Spec: LEAN-10
+  const doUndo = () => {
+    const prev = historyRef.current.undo();
+    if (prev) applySnapshot(prev);
+  };
+
+  // Spec: LEAN-10
+  const doRedo = () => {
+    const next = historyRef.current.redo();
+    if (next) applySnapshot(next);
+  };
+
+  const syncSelection = (el: HTMLTextAreaElement) => {
+    if (el.value === historyRef.current.current().text) {
+      historyRef.current.setSelection(el.selectionStart, el.selectionEnd);
+    }
+    setCaret(el.selectionStart === el.selectionEnd ? el.selectionStart : null);
+    askGoal();
+  };
+
+  // Spec: LEAN-9, LEAN-10
+  const onInput = (el: HTMLTextAreaElement) => {
+    const raw: TextSelection = { text: el.value, start: el.selectionStart, end: el.selectionEnd };
+    const prev = historyRef.current.current();
+    const kind: EditKind =
+      raw.text.length === prev.text.length + 1
+        ? "type"
+        : raw.text.length === prev.text.length - 1
+          ? "delete"
+          : "atomic";
+    const hit = raw.start === raw.end ? abbreviationAt(raw.text, raw.start) : null;
+    if (hit) {
+      // Keep the raw typed state before expansion so one Ctrl+Z reverts the symbol back to `\name`.
+      historyRef.current.push(raw, kind);
+      const expandedText = raw.text.slice(0, hit.from) + hit.symbol + raw.text.slice(hit.to);
+      const after = hit.from + hit.symbol.length + 1;
+      const expanded: TextSelection = { text: expandedText, start: after, end: after };
+      historyRef.current.push(expanded, "atomic");
+      applySnapshot(expanded);
+      return;
+    }
+    historyRef.current.push(raw, kind);
+    setText(raw.text);
+    setCaret(raw.start === raw.end ? raw.start : null);
+    props.onChange({ source: raw.text });
+    askGoal();
+  };
+
+  // Spec: LEAN-10
+  // Attach native DOM listeners on the block container so events are handled
+  // and stopped *before* bubbling to ProseMirror's native listeners on `.ProseMirror`
+  // (React synthetic `onKeyDown` runs at `#root`, after ProseMirror has already acted).
+  const suppressInputRef = useRef<{ type: "insertText" | "insertLineBreak"; data: string | null; at: number } | null>(null);
+  const applyKeyInput = (input: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }): boolean => {
+    const el = area.current;
+    if (!el || !props.editable) return false;
+    const currentState: TextSelection = {
+      text: el.value,
+      start: el.selectionStart,
+      end: el.selectionEnd,
+    };
+    historyRef.current.setSelection(currentState.start, currentState.end);
+    const edit = applyLeanKeyEdit(currentState, input);
+    if (!edit) return false;
+    if (edit.beforeExpand) {
+      historyRef.current.push(edit.beforeExpand, "type");
+    }
+    if (edit.changed) {
+      historyRef.current.push(edit.next, "atomic");
+      applySnapshot(edit.next);
+    } else {
+      historyRef.current.setSelection(edit.next.start, edit.next.end);
+      applySelection(edit.next.start, edit.next.end);
+      askGoal();
+    }
+    return true;
+  };
+
+  const handlersRef = useRef<{
+    onKeyDown: (e: KeyboardEvent) => void;
+    onKeyPress: (e: KeyboardEvent) => void;
+    onKeyUp: () => void;
+    onBeforeInput: (e: InputEvent) => void;
+  }>({
+    onKeyDown: () => undefined,
+    onKeyPress: () => undefined,
+    onKeyUp: () => undefined,
+    onBeforeInput: () => undefined,
+  });
+  handlersRef.current = {
+    onKeyDown: (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const lower = e.key.toLowerCase();
+      // Let global Quick Open (Ctrl+K / Cmd+K without Shift) reach window.
+      if (mod && !e.shiftKey && !e.altKey && lower === "k") return;
+      e.stopPropagation();
+      suppressInputRef.current = null;
+
+      const el = area.current;
+      if (!el || e.target !== el || !props.editable || e.isComposing) return;
+
+      if (mod && !e.altKey && lower === "z") {
+        e.preventDefault();
+        if (e.shiftKey) doRedo();
+        else doUndo();
+        return;
+      }
+      if (mod && !e.altKey && !e.shiftKey && lower === "y") {
+        e.preventDefault();
+        doRedo();
+        return;
+      }
+
+      const handled = applyKeyInput({
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+      });
+      if (!handled) return;
+      e.preventDefault();
+      if (e.key === "Enter") {
+        suppressInputRef.current = { type: "insertLineBreak", data: null, at: performance.now() };
+      } else if (e.key.length === 1) {
+        suppressInputRef.current = { type: "insertText", data: e.key, at: performance.now() };
+      }
+    },
+    onKeyPress: (e: KeyboardEvent) => {
+      e.stopPropagation();
+      const sup = suppressInputRef.current;
+      if (sup && performance.now() - sup.at < 80) {
+        if ((sup.type === "insertLineBreak" && e.key === "Enter") || (sup.type === "insertText" && e.key === sup.data)) {
+          e.preventDefault();
+        }
+      }
+    },
+    onKeyUp: () => {
+      suppressInputRef.current = null;
+    },
+    onBeforeInput: (e: InputEvent) => {
+      e.stopPropagation();
+      if (!props.editable || e.target !== area.current) return;
+      if (e.inputType === "historyUndo") {
+        e.preventDefault();
+        doUndo();
+        return;
+      }
+      if (e.inputType === "historyRedo") {
+        e.preventDefault();
+        doRedo();
+        return;
+      }
+      // Suppress stray follow-up beforeinput when keydown already handled this key.
+      const sup = suppressInputRef.current;
+      if (sup && performance.now() - sup.at < 80) {
+        const matchesLineBreak =
+          sup.type === "insertLineBreak" && (e.inputType === "insertLineBreak" || (e.inputType === "insertText" && e.data === "\n"));
+        const matchesText = sup.type === "insertText" && e.inputType === "insertText" && e.data === sup.data;
+        if (matchesLineBreak || matchesText) {
+          suppressInputRef.current = null;
+          e.preventDefault();
+          return;
+        }
+      }
+      suppressInputRef.current = null;
+      // Fallback for soft keyboards / IMEs where keydown reports Unidentified.
+      if (e.inputType === "insertLineBreak") {
+        if (applyKeyInput({ key: "Enter", ctrlKey: false, metaKey: false, shiftKey: false, altKey: false })) {
+          e.preventDefault();
+        }
+      } else if (e.inputType === "insertText" && e.data !== null && e.data.length === 1) {
+        if (applyKeyInput({ key: e.data, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false })) {
+          e.preventDefault();
+        }
+      }
+    },
+  };
+
+  useEffect(() => {
+    const node = blockRef.current;
+    if (!node) return;
+    const onKeyDown = (e: KeyboardEvent) => handlersRef.current.onKeyDown(e);
+    const onKeyPress = (e: KeyboardEvent) => handlersRef.current.onKeyPress(e);
+    const onKeyUp = () => handlersRef.current.onKeyUp();
+    const onBeforeInput = (e: InputEvent) => handlersRef.current.onBeforeInput(e);
+    const stop = (e: Event) => e.stopPropagation();
+    node.addEventListener("keydown", onKeyDown);
+    node.addEventListener("keypress", onKeyPress);
+    node.addEventListener("keyup", onKeyUp);
+    node.addEventListener("beforeinput", onBeforeInput);
+    node.addEventListener("paste", stop);
+    node.addEventListener("cut", stop);
+    node.addEventListener("copy", stop);
+    return () => {
+      node.removeEventListener("keydown", onKeyDown);
+      node.removeEventListener("keypress", onKeyPress);
+      node.removeEventListener("keyup", onKeyUp);
+      node.removeEventListener("beforeinput", onBeforeInput);
+      node.removeEventListener("paste", stop);
+      node.removeEventListener("cut", stop);
+      node.removeEventListener("copy", stop);
+    };
+  }, []);
+
   const messages = useMemo(() => (holds && verdict ? verdict.messages : []), [holds, verdict]);
   const marks = useMemo(() => marksOf(text, messages), [text, messages]);
+  const brackets = useMemo(() => (focused && caret !== null ? matchingBrackets(text, caret) : null), [focused, text, caret]);
   const validName = name === "" || isModuleName(name);
   const owner = stored?.ids.get(name);
   const taken = name !== "" && owner !== undefined && owner !== blockId;
 
   return (
-    <div className="lean-block" contentEditable={false}>
+    <div ref={blockRef} className="lean-block" contentEditable={false}>
       <div className="lean-head">
         <span className="lean-badge">Lean</span>
         <label className={validName && !taken ? "lean-name" : "lean-name invalid"} title={taken ? `Another Lean block is ${LEAN_MODULE_ROOT}.${name}` : validName ? "" : "Letters, digits and _, in parts joined by dots"}>
@@ -288,7 +518,7 @@ export function LeanBlock(props: {
         <Status checking={checking} problem={problem} verdict={verdict} holds={holds} />
       </div>
       <div className="lean-code">
-        <Highlighted text={text} hl={hl} dark={dark} marks={marks} />
+        <Highlighted text={text} hl={hl} dark={dark} marks={marks} brackets={brackets} />
         <textarea
           ref={area}
           className="lean-input"
@@ -301,18 +531,15 @@ export function LeanBlock(props: {
           aria-label="Lean source"
           placeholder="theorem …"
           onChange={(e) => onInput(e.currentTarget)}
-          onSelect={askGoal}
-          onFocus={() => setFocused(true)}
+          onSelect={(e) => syncSelection(e.currentTarget)}
+          onFocus={(e) => {
+            setFocused(true);
+            syncSelection(e.currentTarget);
+          }}
           onBlur={() => {
             setFocused(false);
+            setCaret(null);
             setGoals(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-              e.preventDefault();
-              if (!document.execCommand("insertText", false, "  ")) e.currentTarget.setRangeText("  ", e.currentTarget.selectionStart, e.currentTarget.selectionEnd, "end");
-              commit(e.currentTarget.value);
-            }
           }}
         />
       </div>

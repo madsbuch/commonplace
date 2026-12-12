@@ -10,6 +10,7 @@ mod earlier;
 #[cfg(desktop)]
 mod embeddings;
 mod hn;
+mod images;
 // Spec: LEAN-7
 #[cfg(desktop)]
 mod lean;
@@ -57,6 +58,7 @@ pub(crate) fn migrations() -> Vec<db::Migration> {
         db::Migration { version: 14, description: "threads", sql: include_str!("../migrations/0013_threads.sql") },
         db::Migration { version: 15, description: "voice_audio", sql: include_str!("../migrations/0014_voice_audio.sql") },
         db::Migration { version: 16, description: "library_search", sql: include_str!("../migrations/0015_library_search.sql") },
+        db::Migration { version: 17, description: "block_images", sql: include_str!("../migrations/0016_block_images.sql") },
     ]
 }
 
@@ -121,6 +123,31 @@ async fn library_save_file(app: tauri::AppHandle, item_id: String, media_type: S
 async fn library_read_file(app: tauri::AppHandle, item_id: String) -> Result<String, String> {
     let bytes = library::read(&db_pool(&app).await?, &item_id).await?;
     Ok(library::encode(&bytes))
+}
+
+// ---------------------------------------------------------------------------
+// Image blocks (src/images.rs): block images in and out, as base64
+// ---------------------------------------------------------------------------
+
+// Spec: IMG-2, IMG-3
+/// Stores an image block's file, sent as base64.
+#[tauri::command]
+async fn image_save(
+    app: tauri::AppHandle,
+    id: String,
+    data: String,
+    width: Option<i64>,
+    height: Option<i64>,
+) -> Result<images::SavedImage, String> {
+    let bytes = images::decode(&data)?;
+    images::save(&db_pool(&app).await?, &id, &bytes, width, height).await
+}
+
+// Spec: IMG-2
+/// Reads a stored block image, as base64, or null when it hasn't synced yet.
+#[tauri::command]
+async fn image_read(app: tauri::AppHandle, id: String) -> Result<Option<images::ReadImage>, String> {
+    images::read(&db_pool(&app).await?, &id).await
 }
 
 // ---------------------------------------------------------------------------
@@ -704,6 +731,8 @@ pub fn run() {
             sync_remove_device,
             library_save_file,
             library_read_file,
+            image_save,
+            image_read,
             audio_listen,
             audio_make_all,
             audio_adopt,

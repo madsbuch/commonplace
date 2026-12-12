@@ -784,3 +784,26 @@ export function parseLegacyToolResultRefs(raw: string, toolName: string): ChatRe
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Image blocks (src/lib/images.ts, src-tauri/src/images.rs)
+// ---------------------------------------------------------------------------
+
+// Spec: IMG-2, IMG-3
+export const SavedImageSchema = z.object({
+  id: z.string(),
+  mediaType: z.string(),
+  bytes: z.number(),
+  width: z.number().nullable(),
+  height: z.number().nullable(),
+});
+export type SavedImage = z.infer<typeof SavedImageSchema>;
+
+export const ReadImageSchema = z.object({
+  id: z.string(),
+  mediaType: z.string(),
+  data: z.string(),
+  width: z.number().nullable(),
+  height: z.number().nullable(),
+});
+export type ReadImage = z.infer<typeof ReadImageSchema>;

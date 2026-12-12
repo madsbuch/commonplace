@@ -139,7 +139,7 @@ export default tseslint.config(
           ],
           patterns: [
             {
-              regex: "(^|/)(db|book[^/]*|blocks[^/]*|revisions[^/]*|library[^/]*|people[^/]*)(\\.ts)?$|(^|/)db/",
+              regex: "(^|/)(db|book[^/]*|blocks[^/]*|revisions[^/]*|library[^/]*|people[^/]*|images)(\\.ts)?$|(^|/)db/",
               message: "The assistant never changes the book or the library: read them through lib/lookup.ts (AST-2, ATL-5).",
             },
           ],

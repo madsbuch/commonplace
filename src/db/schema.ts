@@ -673,3 +673,23 @@ export const voiceAudio = sqliteTable("voice_audio", {
   seconds: real("seconds").notNull(),
   createdAt: text("created_at").notNull(),
 });
+
+// ---------------------------------------------------------------------------
+// Image blocks (src/blocks/image.tsx, src-tauri/src/images.rs)
+// ---------------------------------------------------------------------------
+
+// Spec: IMG-2, IMG-5
+/**
+ * An image block's file, byte for byte, keyed by its own TypeID (`img_…`)
+ * rather than the block's id: kept apart from `blocks` so opening or listing
+ * pages never reads megabytes, and replacing an image keeps older page
+ * revisions intact. Synced like every other table.
+ */
+export const blockImages = sqliteTable("block_images", {
+  id: rowId("block_images"),
+  mediaType: text("media_type").notNull(),
+  data: blob("data", { mode: "buffer" }).notNull(),
+  width: integer("width"),
+  height: integer("height"),
+  createdAt: text("created_at").notNull(),
+});

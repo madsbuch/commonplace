@@ -5,7 +5,7 @@ import { z } from "zod";
 import { standout } from "../src/blocks/standout";
 import { canonical, planSave, snapshotOf, toMarkdown, type BlockRow, type DocBlock } from "../src/lib/bookModel";
 import { parseJson } from "../src/lib/schemas";
-import { DEFAULT_STANDOUT_TONE, STANDOUT_TONES, standoutToneOf } from "../src/lib/standoutModel";
+import { DEFAULT_STANDOUT_TONE, nextStandoutTone, STANDOUT_TONES, standoutToneOf } from "../src/lib/standoutModel";
 
 const txt = (text: string) => [{ type: "text", text, styles: {} }];
 
@@ -18,6 +18,19 @@ describe("standout block", () => {
     const tones = spec.values.find((v) => v.id === "standout.tones")?.value;
     expect(tones).toEqual([...STANDOUT_TONES]);
     expect(DEFAULT_STANDOUT_TONE).toBe(STANDOUT_TONES[0]);
+  });
+
+  // Spec: STAND-2
+  test("cycles standout tones forward and backward with wrap-around", () => {
+    expect(nextStandoutTone("note", 1)).toBe("insight");
+    expect(nextStandoutTone("insight", 1)).toBe("question");
+    expect(nextStandoutTone("question", 1)).toBe("warning");
+    expect(nextStandoutTone("warning", 1)).toBe("note");
+
+    expect(nextStandoutTone("note", -1)).toBe("warning");
+    expect(nextStandoutTone("warning", -1)).toBe("question");
+    expect(nextStandoutTone("question", -1)).toBe("insight");
+    expect(nextStandoutTone("insight", -1)).toBe("note");
   });
 
   // Spec: STAND-1, STAND-2, BLK-2

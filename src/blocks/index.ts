@@ -17,6 +17,7 @@ import { code, codeBlockSpec } from "./code";
 
 export { syntaxHighlighter } from "./code";
 import { heading, HEADING_LEVELS } from "./heading";
+import { image, imageBlockSpec } from "./image";
 import { lean, leanBlockSpec } from "./lean";
 import { list } from "./list";
 import { math, mathBlockSpec } from "./math";
@@ -32,7 +33,7 @@ import { libraryLinkInlineSpec } from "./inline/libraryLink";
 import { dbId, editorId } from "./ids";
 import type { BlockType } from "./types";
 
-export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, code, quote, standout, math, lean, voice, chat, page];
+export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, code, quote, standout, math, lean, voice, chat, image, page];
 
 export const schema = BlockNoteSchema.create({
   blockSpecs: {
@@ -48,6 +49,7 @@ export const schema = BlockNoteSchema.create({
     lean: leanBlockSpec(),
     voice: voiceBlockSpec(),
     chatBlock: chatBlockSpec(),
+    imageBlock: imageBlockSpec(),
     unknown: unknownBlockSpec(),
   },
   inlineContentSpecs: {

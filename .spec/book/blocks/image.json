@@ -1,0 +1,63 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Image",
+  "summary": "A figure, sketch, diagram, or screenshot embedded as a block inside a page.",
+  "order": 11,
+  "description": "An image block displays a raster picture directly in the flow of a page, with an optional caption, drag-to-resize handles, and click-to-zoom lightbox. Its bytes live in `block_images` under a TypeID of their own (`img_…`) so pages stay light, images sync cleanly offline across devices, and earlier revisions preserve the images they held.",
+  "stories": [
+    {
+      "id": "US-36",
+      "as": "an author taking visual notes with diagrams, whiteboard photos, and screenshots",
+      "want": "to embed, caption, resize, and zoom images directly in my pages and have them sync offline to all my devices",
+      "soThat": "visual material lives beside my writing and can also be inspected by the assistant when scoped",
+      "requirements": [
+        "#IMG-1",
+        "#IMG-2",
+        "#IMG-3",
+        "#IMG-4",
+        "#IMG-5"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "IMG-1",
+      "text": "An image block holds a picture embedded directly in a page, with an optional caption and adjustable display width."
+    },
+    {
+      "id": "IMG-2",
+      "text": "Image bytes are stored in their own synced database table (`block_images`), keyed by a TypeID (`img_…`), kept apart from `blocks` so listing or editing a page never loads image payloads, and every device in the book displays the image offline.",
+      "related": [
+        "#ID-1",
+        "#tandem.SYN-10"
+      ]
+    },
+    {
+      "id": "IMG-3",
+      "text": "Only supported raster image formats (PNG, JPEG, GIF, WebP, AVIF) identified by their file signature and at most `image.max-file-size` in size are accepted; active formats such as SVG are rejected."
+    },
+    {
+      "id": "IMG-4",
+      "text": "The author can add an image block from the slash menu (picking, dropping, or pasting a file) or by pasting or dropping an image directly onto a page, replace its image, drag its edges to resize, edit its caption, and click to zoom full screen."
+    },
+    {
+      "id": "IMG-5",
+      "text": "Replacing an image stores the new image under a fresh id so earlier page revisions keep showing the image they held.",
+      "related": [
+        "#BOOK-5"
+      ]
+    }
+  ],
+  "values": [
+    {
+      "id": "image.max-file-size",
+      "type": "number",
+      "value": 25,
+      "unit": "MB",
+      "description": "The largest image file accepted into an image block."
+    }
+  ],
+  "related": [
+    "assistant/tools"
+  ]
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { quote } from "../src/blocks/quote";
+import { quote, QUOTE_INPUT_RULE, shouldConvertToQuote } from "../src/blocks/quote";
 import { blockLibraryLinks, canonical, planSave, snapshotOf, toMarkdown, type BlockRow, type DocBlock } from "../src/lib/bookModel";
 import {
   attributionQueryAt,
@@ -130,5 +130,20 @@ describe("quote block storage and Markdown", () => {
       "lib_a",
       "lib_b",
     ]);
+  });
+
+  // Spec: QUOTE-1
+  test("`> ` input rule only triggers on a leading space in a plain paragraph, never on Enter or inside lists", () => {
+    expect(QUOTE_INPUT_RULE.test("> ")).toBe(true);
+    expect(QUOTE_INPUT_RULE.test(">\u00a0")).toBe(true);
+    expect(QUOTE_INPUT_RULE.test(">\n")).toBe(false);
+    expect(QUOTE_INPUT_RULE.test("a > ")).toBe(false);
+    expect(QUOTE_INPUT_RULE.test(">> ")).toBe(false);
+
+    expect(shouldConvertToQuote("paragraph")).toBe(true);
+    expect(shouldConvertToQuote("bulletListItem")).toBe(false);
+    expect(shouldConvertToQuote("numberedListItem")).toBe(false);
+    expect(shouldConvertToQuote("heading")).toBe(false);
+    expect(shouldConvertToQuote(null)).toBe(false);
   });
 });
