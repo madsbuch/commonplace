@@ -114,7 +114,7 @@ export function ChatView(props: ChatViewProps) {
       return;
     }
     el.scrollTop = el.scrollHeight;
-  }, [items.length, s.streaming, s.activeTools.length, s.status]);
+  }, [items.length, s.writing, s.activeTools.length, s.status]);
 
   // Auto-size composer textarea without showing a scrollbar on short drafts.
   useEffect(() => {
@@ -317,12 +317,9 @@ export function ChatView(props: ChatViewProps) {
             )}
 
             {busy && s.activeTools.length > 0 ? <div className="chat-activity">Checking {s.activeTools.join(" · ")}…</div> : null}
-            {busy && s.streaming ? (
-              <div className="assistant-turn reply">
-                <Markdown text={s.streaming} />
-              </div>
+            {busy && s.activeTools.length === 0 ? (
+              <div className="assistant-thinking">{s.writing ? "Writing…" : "Thinking…"}</div>
             ) : null}
-            {busy && !s.streaming && s.activeTools.length === 0 ? <div className="assistant-thinking">Thinking…</div> : null}
             {s.status === "elsewhere" ? <div className="assistant-thinking">Another device is answering this. Its answer arrives with sync.</div> : null}
             {s.status === "no-key" ? (
               <div className="assistant-error">

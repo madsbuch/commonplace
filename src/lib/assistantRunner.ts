@@ -41,8 +41,8 @@ export interface ChatSessionState {
   title: string;
   messages: TranscriptMessage[];
   status: RunStatus;
-  /** The answer so far, while it streams. */
-  streaming: string;
+  /** True once the model has started writing answer text for the current round. */
+  writing: boolean;
   /** The tools used so far in the running turn. */
   activeTools: string[];
   error: string | null;
@@ -67,7 +67,7 @@ const EMPTY_SESSION: ChatSessionState = {
   title: "",
   messages: [],
   status: "idle",
-  streaming: "",
+  writing: false,
   activeTools: [],
   error: null,
   loaded: false,
@@ -84,7 +84,7 @@ function entryFor(chatId: string): SessionEntry {
         title: "",
         messages: [],
         status: "idle",
-        streaming: "",
+        writing: false,
         activeTools: [],
         error: null,
         loaded: false,
@@ -154,7 +154,7 @@ export async function loadChatSession(chatId: string): Promise<void> {
     if (!sessions.has(chatId)) return;
     if (entry.state.status === "running") return;
     if (!chat) {
-      update(chatId, { title: "", messages: [], status: "idle", streaming: "", activeTools: [], error: null, loaded: true });
+      update(chatId, { title: "", messages: [], status: "idle", writing: false, activeTools: [], error: null, loaded: true });
       return;
     }
     const until = await answeredElsewhere(chatId, chat.messages);
@@ -169,7 +169,7 @@ export async function loadChatSession(chatId: string): Promise<void> {
       messages: chat.messages,
       status: until > 0 ? "elsewhere" : unanswered ? "error" : "idle",
       error: unanswered ? (entry.state.status === "error" && entry.state.error ? entry.state.error : "This question wasn't answered.") : null,
-      streaming: "",
+      writing: false,
       activeTools: [],
       loaded: true,
     });
@@ -198,7 +198,7 @@ export async function removeChat(chatId: string): Promise<void> {
   if (entry) {
     entry.controller?.abort();
     if (entry.elsewhereTimer) clearTimeout(entry.elsewhereTimer);
-    update(chatId, { title: "", messages: [], status: "idle", streaming: "", activeTools: [], error: null, loaded: true });
+    update(chatId, { title: "", messages: [], status: "idle", writing: false, activeTools: [], error: null, loaded: true });
     sessions.delete(chatId);
   }
   await deleteChat(chatId);
@@ -275,7 +275,7 @@ async function runTurn(chatId: string, ctx: ChatTurnContext): Promise<void> {
   entry.controller = controller;
   const signal = controller.signal;
   let messages = [...entry.state.messages];
-  update(chatId, { status: "running", streaming: "", activeTools: [], error: null });
+  update(chatId, { status: "running", writing: false, activeTools: [], error: null });
   // Spec: WORK-1, DIAG-1
   const work = beginWork("assistant", `Answering “${nextChatTitle(entry.state.title, messages, actionLabel)}” (${model})`);
   try {
@@ -291,14 +291,16 @@ async function runTurn(chatId: string, ctx: ChatTurnContext): Promise<void> {
           feature: "assistant",
           signal,
           onText: (text) => {
-            if (sessions.has(chatId)) update(chatId, { streaming: text });
+            if (text.trim().length > 0 && sessions.has(chatId) && !entry.state.writing) {
+              update(chatId, { writing: true });
+            }
           },
         },
       );
       if (result.toolCalls.length === 0) {
         messages = [...messages, { role: "assistant", content: result.text }];
         await persist(chatId, messages);
-        if (sessions.has(chatId)) update(chatId, { messages, status: "idle", streaming: "", activeTools: [] });
+        if (sessions.has(chatId)) update(chatId, { messages, status: "idle", writing: false, activeTools: [] });
         work.done();
         return;
       }
@@ -306,7 +308,7 @@ async function runTurn(chatId: string, ctx: ChatTurnContext): Promise<void> {
       const pictures: { image: string; caption: string }[] = [];
       for (const call of result.toolCalls) {
         if (sessions.has(chatId)) {
-          update(chatId, { activeTools: [...new Set([...entry.state.activeTools, toolLabel(call.function.name)])], streaming: "" });
+          update(chatId, { activeTools: [...new Set([...entry.state.activeTools, toolLabel(call.function.name)])], writing: false });
         }
         const r = await runTool(call.function.name, parseToolArgs(call.function.arguments), {
           canSeeImages,
@@ -327,7 +329,7 @@ async function runTurn(chatId: string, ctx: ChatTurnContext): Promise<void> {
         messages = [...messages, { role: "user", content: pic.caption, attachment: "screenshot", image: pic.image }];
       }
       await persist(chatId, messages);
-      if (sessions.has(chatId)) update(chatId, { messages });
+      if (sessions.has(chatId)) update(chatId, { messages, activeTools: [], writing: false });
       if (signal.aborted) throw new Error("Stopped");
     }
   } catch (e) {
@@ -338,7 +340,7 @@ async function runTurn(chatId: string, ctx: ChatTurnContext): Promise<void> {
       update(chatId, {
         messages,
         status: "error",
-        streaming: "",
+        writing: false,
         activeTools: [],
         error: signal.aborted ? "Stopped." : errorMessage(e),
       });
