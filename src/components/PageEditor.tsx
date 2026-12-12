@@ -19,9 +19,10 @@ import "@blocknote/mantine/style.css";
 import { useLocation } from "react-router-dom";
 import { fromEditorBlocks, schema, syntaxHighlighter, toEditorBlocks } from "../blocks";
 import { dbId, editorId } from "../blocks/ids";
-import { applySave, linksToLibrary, loadPage, moveBlockToPage, searchLinkTargets, type LinkTarget, type LoadedPage } from "../lib/book";
-import { linkingPages, planSave, type DocBlock, type ItemLink, type Snapshot } from "../lib/bookModel";
-import { KIND_NAMES, searchItems, type LibraryItem } from "../lib/library";
+import { applySave, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
+import { planSave, type DocBlock, type Snapshot } from "../lib/bookModel";
+import { searchLinkChoices } from "../lib/linkMenu";
+import { CurrentPageIdContext } from "../lib/pageContext";
 import { replaceFragment } from "../lib/address";
 import { installBlockTouchDrag } from "./blockTouchDrag";
 import { registerEditor, setDraggedBlock } from "../lib/editorBridge";
@@ -50,16 +51,6 @@ function isBlank(blocks: readonly DocBlock[]): boolean {
   const [only] = blocks;
   return blocks.length === 1 && only !== undefined && only.type === "paragraph" && only.children.length === 0 &&
     (!Array.isArray(only.content) || only.content.length === 0);
-}
-
-// Spec: LNK-5
-/** A library item in the link menu: what it is, and the pages that link to it already. */
-function itemLinkLine(item: LibraryItem, pages: readonly ItemLink[]): string {
-  const what = [KIND_NAMES[item.kind], item.year].filter(Boolean).join(" · ");
-  if (pages.length === 0) return what;
-  const names = pages.slice(0, 3).map((p) => p.pageTitle);
-  const more = pages.length - names.length;
-  return `${what} · linked from ${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
 /** The "Move to page…" entry of a block's handle menu. */
@@ -318,6 +309,40 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
             void flush().then(() => go(pagePath(dbId(inserted.id))));
           },
         },
+        // Spec: STAND-1, STAND-2
+        {
+          title: "Standout",
+          subtext: "A framed callout box in a chosen tone",
+          aliases: ["standout", "callout", "note", "insight", "question", "warning", "aside", "highlight", "box"],
+          group: "Book",
+          onItemClick: () => {
+            const at = editor.getTextCursorPosition().block;
+            const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;
+            const block = { type: "standout" as const, props: { tone: "note" } };
+            const [inserted] = empty ? editor.replaceBlocks([at], [block]).insertedBlocks : editor.insertBlocks([block], at, "after");
+            if (!inserted) return;
+            editor.setTextCursorPosition(inserted.id, "end");
+            editor.focus();
+          },
+        },
+        // Spec: MATH-1
+        {
+          title: "Display maths",
+          subtext: "A centered LaTeX equation (or type $$ )",
+          aliases: ["math", "maths", "equation", "display math", "latex", "tex", "formula", "align", "$$"],
+          group: "Book",
+          onItemClick: () => {
+            const at = editor.getTextCursorPosition().block;
+            const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;
+            const block = { type: "mathBlock" as const, props: { latex: "" } };
+            const [inserted] = empty ? editor.replaceBlocks([at], [block]).insertedBlocks : editor.insertBlocks([block], at, "after");
+            if (!inserted) return;
+            setTimeout(() => {
+              const el = document.querySelector(`.bn-editor [data-id="${inserted.id}"] .math-block-input`);
+              if (el instanceof HTMLTextAreaElement) el.focus();
+            }, 0);
+          },
+        },
         // Spec: LEAN-1
         {
           title: "Lean",
@@ -374,29 +399,19 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   // Spec: LNK-1, LNK-2, LNK-4, LNK-5
   const linkItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> => {
-      const [targets, items, links] = await Promise.all([
-        searchLinkTargets(query),
-        searchItems(query, query.trim().length < 2 ? 4 : 8),
-        linksToLibrary(),
-      ]);
-      const toTarget = (t: LinkTarget): DefaultReactSuggestionItem => ({
-        title: t.blockId ? (t.snippet ?? "") : t.title,
-        subtext: t.blockId ? `in ${t.title}` : "Page",
-        group: t.blockId ? "Blocks" : "Pages",
+      const choices = await searchLinkChoices(query, pageId);
+      return choices.map((c) => ({
+        title: c.title,
+        subtext: c.subtext,
+        group: c.group,
         onItemClick: () =>
-          editor.insertInlineContent([{ type: "pageLink", props: { pageId: t.pageId, blockId: t.blockId ?? "" } }, " "]),
-      });
-      const shown = targets.filter((t) => t.pageId !== pageId || t.blockId !== null);
-      return [
-        ...shown.filter((t) => t.blockId === null).map(toTarget),
-        ...items.map((item) => ({
-          title: item.title || "Untitled",
-          subtext: itemLinkLine(item, linkingPages(links.get(item.id) ?? [])),
-          group: "Library",
-          onItemClick: () => editor.insertInlineContent([{ type: "libraryLink", props: { itemId: item.id } }, " "]),
-        })),
-        ...shown.filter((t) => t.blockId !== null).map(toTarget),
-      ];
+          editor.insertInlineContent([
+            c.target.kind === "pageLink"
+              ? { type: "pageLink", props: { pageId: c.target.pageId, blockId: c.target.blockId } }
+              : { type: "libraryLink", props: { itemId: c.target.itemId } },
+            " ",
+          ]),
+      }));
     },
     [editor, pageId],
   );
@@ -415,7 +430,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   );
 
   return (
-    <>
+    <CurrentPageIdContext.Provider value={pageId}>
       <BlockNoteView
         editor={editor}
         editable={props.editable ?? true}
@@ -453,6 +468,6 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
           }}
         />
       ) : null}
-    </>
+    </CurrentPageIdContext.Provider>
   );
 }

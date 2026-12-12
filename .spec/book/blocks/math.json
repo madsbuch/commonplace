@@ -1,0 +1,44 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Display maths",
+  "summary": "A centered block of display-style LaTeX maths with live preview while editing.",
+  "order": 9,
+  "description": "Longer equations, derivations and multi-line formulas belong on lines of their own rather than squeezed into prose. A display maths block holds multi-line LaTeX, shows a live typeset preview as it is edited, and settles into a clean centered equation while reading.",
+  "stories": [
+    {
+      "id": "US-33",
+      "as": "an author writing formal mathematics and derivations",
+      "want": "centered display equations with multi-line LaTeX and live preview",
+      "soThat": "important formulas and derivations read cleanly on their own lines",
+      "requirements": [
+        "#MATH-1",
+        "#MATH-2",
+        "#MATH-3"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "MATH-1",
+      "text": "A display maths block holds multi-line LaTeX and renders it centered in display style, supporting multi-line environments such as `aligned` and `cases`; it can be started with the Markdown `$$ ` shortcut, `$$` followed by Enter, or the block menu.",
+      "related": [
+        "#BOOK-7",
+        "#BOOK-8"
+      ]
+    },
+    {
+      "id": "MATH-2",
+      "text": "While editing a display maths block, a live typeset preview updates as the author types, showing parse errors inline without losing the source; finishing or clicking away leaves only the typeset equation.",
+      "related": [
+        "#MATH-1"
+      ]
+    },
+    {
+      "id": "MATH-3",
+      "text": "The assistant reads a display maths block as fenced `$$…$$` LaTeX.",
+      "related": [
+        "#MATH-1"
+      ]
+    }
+  ]
+}

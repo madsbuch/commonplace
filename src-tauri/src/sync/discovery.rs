@@ -15,9 +15,14 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::time::{timeout, Instant};
 
-// Spec: tandem.SYN-5, tandem.SYN-6
-/// Tally uses 47821/47822; Commonplace stays clear of them so both run side by side.
-pub const PORT: u16 = 47831;
+// Spec: tandem.SYN-5, tandem.SYN-6, DEV-4
+/// Tally uses 47821/47822; Commonplace uses 47831/47832. Development builds
+/// use 47841/47842 so a dev instance running beside the real app on the same
+/// computer never shares its UDP discovery socket (SO_REUSEPORT load-balances
+/// unicast probes on Linux).
+pub const RELEASE_PORT: u16 = 47831;
+pub const DEV_PORT: u16 = 47841;
+pub const PORT: u16 = if cfg!(debug_assertions) { DEV_PORT } else { RELEASE_PORT };
 const QUERY: &str = "MYBOOK/1 Q";
 const REPLY: &str = "MYBOOK/1 R";
 
@@ -157,7 +162,14 @@ mod tests {
 
     #[test]
     fn probes_go_to_the_broadcast_address_and_last_known_peers() {
-        let t = targets(&["192.168.1.5:47832".into(), "garbage".into()], PORT);
+        let t = targets(&["192.168.1.5:47832".into(), "garbage".into()], RELEASE_PORT);
         assert_eq!(t, vec!["255.255.255.255:47831".parse().unwrap(), "192.168.1.5:47831".parse().unwrap()]);
+    }
+
+    // Spec: DEV-4
+    #[test]
+    fn dev_builds_stay_off_the_release_discovery_port() {
+        assert_ne!(DEV_PORT, RELEASE_PORT);
+        assert_eq!(PORT, if cfg!(debug_assertions) { DEV_PORT } else { RELEASE_PORT });
     }
 }

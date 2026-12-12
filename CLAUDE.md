@@ -19,7 +19,7 @@ before editing the spec).
   idea; don't bring one back without asking.
 - What isn't decided stays out of the spec. Ask instead of guessing.
 - Requirement id prefixes: `BOOK-` (book), `PAGE-` (pages), `BLK-` (blocks),
-  `PAR-`/`HEAD-`/`LIST-`/`CODE-`/`LEAN-`/`VOICE-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
+  `PAR-`/`HEAD-`/`LIST-`/`CODE-`/`QUOTE-`/`STAND-`/`MATH-`/`LEAN-`/`VOICE-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
   (assistant), `CHAT-` (chats), `ATL-` (assistant tools), `MEM-` (memory), `AI-` (models and costs), `APP-` (app), `STO-` (storage),
   `SYN-` (what syncing a book adds), `ENG-` (engineering), `DEV-` (development builds), `ID-` (row ids), `DIAG-` (diagnostics), `WORK-` (work in
   the background). Stories use `US-`. Requirements keep their
@@ -203,11 +203,13 @@ The book syncs peer to peer over the local network, as Tally does
 - The UDP search stays beside it, so older versions still find each other:
   discovery answers on UDP 47831 and sync listens on TCP 47832 (or any free
   port), clear of Tally's 47821/47822, so both apps run side by side.
+  Development builds use separate ports (UDP 47841 / TCP 47842, DEV-4) and
+  announce as `CommonplaceDev-…`, so running dev beside the release app on
+  the same computer never shares its UDP socket or takes its TCP port.
   Discovery's socket shares its port (`SO_REUSEADDR`/`SO_REUSEPORT`,
-  `discovery::bind_responder`): an earlier version still installed, or a
-  development build beside the real one, holds it too, and searches are
-  broadcast, so each hears them. A taken port is noted in the diagnostics
-  and shown by the connection check.
+  `discovery::bind_responder`): an earlier version still installed holds it
+  too, and searches are broadcast, so each hears them. A taken port is noted
+  in the diagnostics and shown by the connection check.
 - The sidebar, under Settings, says when this device last synced with any
   other (`LastSync`, `lastSyncLine` in `src/lib/sync.ts`; SYN-26), and opens
   Settings → Sync. Not "syncing now": a round runs every minute whether or
@@ -274,7 +276,23 @@ The book syncs peer to peer over the local network, as Tally does
   content) to the editor's and back. A new type is a new module added to
   `BLOCK_TYPES` (and its spec to `schema` if custom); storage and sync don't
   change. Rows of a type this build doesn't know show as a placeholder and
-  are written back untouched (`src/blocks/unknown.tsx`).
+  are written back untouched (`src/blocks/unknown.tsx`). Quote blocks
+  (`src/blocks/quote.tsx`, `src/components/QuoteBlock.tsx`, `src/lib/quoteModel.ts`;
+  QUOTE-1 to QUOTE-3) start with `> ` or `/quote`, hold inline content like a
+  paragraph, and carry an optional `props.attribution` array of inline runs
+  (free text and `@` links to pages, blocks or library items, edited in a
+  single-line TipTap editor without `.bn-editor` classes; `linking_blocks`
+  searches both `content` and `props` so library links in attributions show
+  on the item's screen). Standout blocks (`src/blocks/standout.tsx`,
+  `src/components/StandoutBlock.tsx`, `src/lib/standoutModel.ts`; STAND-1 to
+  STAND-3) are inserted via `/standout` as framed, softly tinted callout boxes
+  with selectable tones (`standout.tones`: `note`, `insight`, `question`,
+  `warning`) and inline content like a paragraph. Display maths blocks
+  (`src/blocks/math.tsx`, `src/components/MathBlock.tsx`, `src/lib/mathModel.ts`;
+  MATH-1 to MATH-3) store raw LaTeX in `content` as `type = "math"` (editor
+  type `mathBlock` so it doesn't collide with the inline `math` node), start
+  with `$$ `, `$$` + Enter, or `/math`, show a live KaTeX preview while
+  editing, and settle into a centered display equation when reading.
 - On a phone (BLK-5, BLK-6) a finger drags a block by its handle
   (`src/components/blockTouchDrag.ts`: touch events, a drop line, scrolling
   near the edges, then `removeBlocks` + `insertBlocks` in one `transact`,
@@ -881,8 +899,10 @@ said is transcribed on the device.)
 - `bun run tauri dev`: the app in development. It always runs as
   "Commonplace Dev" with data of its own, never as the real app:
   - desktop: `scripts/tauri.mjs` adds `src-tauri/tauri.dev.conf.json`
-    (`com.madsbuch.commonplace.dev`); a debug build started any other way under
-    the real identifier refuses to start (`src-tauri/src/lib.rs`);
+    (`com.madsbuch.commonplace.dev`, window titled "Commonplace Dev", DEV-4);
+    a debug build started any other way under the real identifier refuses to
+    start (`src-tauri/src/lib.rs`); sync and discovery use ports 47841/47842
+    instead of release's 47831/47832;
   - Android: debug builds are the package `com.madsbuch.commonplace.dev`
     (`bundle.android.debugApplicationIdSuffix`), installed beside the real app.
 - `bun run build`: typecheck `src/`, lint everything, and bundle

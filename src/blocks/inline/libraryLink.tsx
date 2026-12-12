@@ -10,7 +10,7 @@ export function itemPath(itemId: string): string {
   return `/library/${itemId}`;
 }
 
-function LibraryLinkView(props: { itemId: string }) {
+export function LibraryLinkView(props: { itemId: string }) {
   // undefined: loading; null: not in the library (any more, or not yet synced here).
   const [title, setTitle] = useState<string | null | undefined>(undefined);
   const version = useTablesVersion(["library_items"]);
@@ -27,13 +27,24 @@ function LibraryLinkView(props: { itemId: string }) {
       live = false;
     };
   }, [props.itemId, version]);
+  const open = () => go(itemPath(props.itemId));
   return (
     <span
       className={title === null ? "page-link library-link missing" : "page-link library-link"}
       role="link"
       tabIndex={0}
       title={title === null ? "Not in the library on this device" : undefined}
-      onClick={() => go(itemPath(props.itemId))}
+      onClick={(e) => {
+        e.stopPropagation();
+        open();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          open();
+        }
+      }}
     >
       {title ?? (title === null ? "Not in the library" : "…")}
     </span>

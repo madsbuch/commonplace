@@ -48,8 +48,12 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 // Spec: tandem.SYN-9
 /// `tandem.pairing-lifetime` in the spec.
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
-/// The TCP port tried first; any free one if it's taken.
-pub const PREFERRED_PORT: u16 = 47832;
+// Spec: DEV-4
+/// The TCP port tried first; any free one if it's taken. Development builds
+/// use 47842 so they never take the release app's 47832 on the same computer.
+pub const RELEASE_PORT: u16 = 47832;
+pub const DEV_PORT: u16 = 47842;
+pub const PREFERRED_PORT: u16 = if cfg!(debug_assertions) { DEV_PORT } else { RELEASE_PORT };
 /// The most a device may send before it's known to belong to the book.
 const PRE_AUTH_LIMIT: usize = 64 * 1024;
 /// Connections handled at once; more are turned away at the door.

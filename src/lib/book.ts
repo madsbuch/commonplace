@@ -14,13 +14,13 @@ import { containing, nowIso, store } from "./db";
 import { parseOptionalId } from "./schemas";
 import { newId } from "./ids";
 import {
+  blockLibraryLinks,
   bySiblingOrder,
   canonical,
   keyBetween,
   contentTree,
   groupItemLinks,
   inlineMarkdown,
-  libraryLinksIn,
   PAGE_TYPE,
   pageTree,
   parseContent,
@@ -173,14 +173,14 @@ export function plainText(content: unknown): string {
   return inlineMarkdown(content, () => "", () => "").replace(/[*_~`]/g, "");
 }
 
-// Spec: LNK-5, LNK-6
+// Spec: LNK-5, LNK-6, QUOTE-3
 /**
  * Where the book links to library items (to `itemId` alone, when given): per
  * item, each live block holding a link on a live page, by the page's title.
  */
 export async function linksToLibrary(itemId?: string): Promise<Map<string, ItemLink[]>> {
   const rows = z
-    .array(z.object({ id: z.string(), content: z.string(), page_id: z.string().nullable(), dead: z.number() }))
+    .array(z.object({ id: z.string(), props: z.string(), content: z.string(), page_id: z.string().nullable(), dead: z.number() }))
     .parse(
       await store({ op: "linking_blocks", like: itemId ? containing(itemId) : "%" }),
     );
@@ -189,7 +189,7 @@ export async function linksToLibrary(itemId?: string): Promise<Map<string, ItemL
     rows.flatMap((r) =>
       r.dead || r.page_id === null
         ? []
-        : [{ pageId: r.page_id, pageTitle: titles.get(r.page_id) ?? UNTITLED, blockId: r.id, itemIds: libraryLinksIn(parseContent(r.content)) }],
+        : [{ pageId: r.page_id, pageTitle: titles.get(r.page_id) ?? UNTITLED, blockId: r.id, itemIds: blockLibraryLinks(parseContent(r.content), parseProps(r.props)) }],
     ),
     itemId,
   );

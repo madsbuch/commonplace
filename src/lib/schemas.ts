@@ -516,3 +516,64 @@ export function parseHnThread(raw: unknown): { story: number; asked: number; ite
   }
   return { ...r, items };
 }
+
+// ---------------------------------------------------------------------------
+// Quote block attribution (QUOTE-2): inline runs (text, page links, library links)
+// ---------------------------------------------------------------------------
+
+const AttributionTextStylesSchema = z.object({
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  code: z.boolean().optional(),
+  strike: z.boolean().optional(),
+});
+
+const AttributionTextSchema = z.object({
+  type: z.literal("text"),
+  text: z.string(),
+  styles: AttributionTextStylesSchema.default({}),
+});
+
+const AttributionPageLinkSchema = z.object({
+  type: z.literal("pageLink"),
+  props: z.object({
+    pageId: z.string(),
+    blockId: z.string().default(""),
+  }),
+});
+
+const AttributionLibraryLinkSchema = z.object({
+  type: z.literal("libraryLink"),
+  props: z.object({
+    itemId: z.string(),
+  }),
+});
+
+// Spec: QUOTE-2, keel.JSN-3
+export const AttributionRunSchema = z.discriminatedUnion("type", [
+  AttributionTextSchema,
+  AttributionPageLinkSchema,
+  AttributionLibraryLinkSchema,
+]);
+export type AttributionRun = z.infer<typeof AttributionRunSchema>;
+
+/** Reads a quote's stored attribution array; invalid entries are dropped. */
+export function parseAttributionValue(raw: unknown): AttributionRun[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AttributionRun[] = [];
+  for (const item of raw) {
+    const parsed = AttributionRunSchema.safeParse(item);
+    if (parsed.success) out.push(parsed.data);
+  }
+  return out;
+}
+
+/** Reads a quote's attribution encoded as JSON in the editor's string prop. */
+export function parseAttributionJson(raw: string): AttributionRun[] {
+  if (raw.trim() === "") return [];
+  try {
+    return parseAttributionValue(parseJson(raw));
+  } catch {
+    return [];
+  }
+}

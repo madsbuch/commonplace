@@ -1587,6 +1587,146 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("paragraphs stand apart; a list stands apart as a whole; its items and sublists stand together", spacing.paragraphs >= spacing.items + 8 && spacing.beforeList === spacing.paragraphs && spacing.sublist === spacing.items, JSON.stringify(spacing));
     if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "spacing.png") });
 
+    // Spec: QUOTE-1, QUOTE-2, QUOTE-3
+    await page.goto(APP);
+    await page.getByRole("button", { name: "New page" }).first().click();
+    await page.waitForURL(/\/page\//);
+    const quotePageUrl = page.url();
+    await page.locator(".page-title").fill("Quotes");
+    await page.keyboard.press("Enter");
+    await page.locator(".bn-editor").click();
+    await page.keyboard.type("> A proposition is the type of its proofs, $P : \\mathrm{Prop}$.");
+    await page.waitForTimeout(1200);
+    const quoteRows = await q("SELECT id, type, props, content FROM blocks WHERE deleted_at IS NULL AND type = 'quote'");
+    check(
+      "typing `> ` makes a quote block with its inline text and maths, and no empty attribution prop",
+      quoteRows.length === 1 && quoteRows[0].props === "{}" && quoteRows[0].content.includes('"type":"math"'),
+      JSON.stringify(quoteRows),
+    );
+    await page.reload();
+    await page.waitForTimeout(1000);
+    check(
+      "a quote survives reload with typeset maths and no attribution shown when empty",
+      (await page.locator(".quote-block blockquote.quote-body").innerText()).includes("A proposition is the type of its proofs") &&
+        (await page.locator(".quote-block .math-inline .katex").count()) === 1 &&
+        (await page.locator(".quote-attribution").count()) === 0,
+    );
+    await page.goto(quotePageUrl + "/history");
+    await page.waitForTimeout(1000);
+    check(
+      "an empty attribution shows nothing in read-only history view",
+      (await page.locator(".history-page .quote-block").count()) === 1 &&
+        (await page.locator(".history-page .quote-add-attr").count()) === 0 &&
+        (await page.locator(".history-page .quote-attribution").count()) === 0,
+    );
+    await page.goto(quotePageUrl);
+    await page.waitForTimeout(1000);
+    await page.locator(".quote-block").hover();
+    await page.locator(".quote-add-attr").click();
+    await page.locator(".quote-attr-input").waitFor({ timeout: 3000 });
+    await page.keyboard.type("Vaswani et al., @Attention");
+    await page.locator(".quote-link-menu .quote-link-option", { hasText: "Attention Is All You Need" }).waitFor({ timeout: 4000 });
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("and @Simple");
+    await page.locator(".quote-link-menu .quote-link-option", { hasText: "Simple types" }).waitFor({ timeout: 4000 });
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(1200);
+    const attrRow = (await q("SELECT id, props FROM blocks WHERE deleted_at IS NULL AND type = 'quote'"))[0];
+    const attrProps = JSON.parse(attrRow?.props ?? "{}");
+    check(
+      "a quote attribution stores free text alongside inline library and page links",
+      Array.isArray(attrProps.attribution) &&
+        attrProps.attribution.some((r) => r.type === "text" && r.text.includes("Vaswani")) &&
+        attrProps.attribution.some((r) => r.type === "libraryLink") &&
+        attrProps.attribution.some((r) => r.type === "pageLink"),
+      attrRow?.props,
+    );
+    await page.reload();
+    await page.waitForTimeout(1000);
+    const attrText = await page.locator(".quote-attribution").innerText();
+    check(
+      "the quote attribution survives reload with live link titles",
+      attrText.includes("Vaswani et al.,") && attrText.includes("Attention Is All You Need") && attrText.includes("Simple types"),
+      attrText,
+    );
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "quotes.png") });
+    await page.locator(".quote-attribution .library-link").click();
+    await page.waitForURL(/\/library\//);
+    await page.locator(".item-linked-from", { hasText: "Quotes" }).waitFor({ timeout: 5000 }).catch(() => undefined);
+    check(
+      "a library link in a quote's attribution opens the item and counts as linking from the page",
+      (await page.locator(".item-linked-from").innerText().catch(() => "")).includes("Quotes"),
+      await page.locator(".item-linked-from").innerText().catch(() => ""),
+    );
+    await page.locator(".item-linked-from a", { hasText: "Quotes" }).click();
+    await page.waitForURL(new RegExp(`#${attrRow?.id}$`));
+    check("following that link back lands on the quote block", page.url().endsWith(`#${attrRow?.id}`), page.url());
+
+    // Spec: STAND-1, STAND-2, STAND-3
+    await page.locator(".quote-block blockquote.quote-body").click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/standout");
+    await page.waitForTimeout(400);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Key takeaway: $A \\to B$ works constructively.");
+    await page.waitForTimeout(1200);
+    const standoutRows = await q("SELECT id, type, props, content FROM blocks WHERE deleted_at IS NULL AND type = 'standout'");
+    check(
+      "inserting /standout creates a standout block defaulting to the note tone with inline maths",
+      standoutRows.length === 1 && JSON.parse(standoutRows[0].props).tone === "note" && standoutRows[0].content.includes('"type":"math"'),
+      JSON.stringify(standoutRows),
+    );
+    await page.locator(".standout-tone-button").click();
+    await page.locator(".standout-tone-option", { hasText: "Insight" }).click();
+    await page.waitForTimeout(1200);
+    const updatedStandout = (await q("SELECT props FROM blocks WHERE deleted_at IS NULL AND type = 'standout'"))[0];
+    check("switching a standout's tone persists in its props", JSON.parse(updatedStandout?.props ?? "{}").tone === "insight", updatedStandout?.props);
+    await page.reload();
+    await page.waitForTimeout(1000);
+    check(
+      "a standout block survives reload with its chosen tone and typeset maths",
+      (await page.locator(".standout-block.standout-insight").count()) === 1 &&
+        (await page.locator(".standout-block .math-inline .katex").count()) === 1,
+    );
+    await page.goto(quotePageUrl + "/history");
+    await page.waitForTimeout(1000);
+    check(
+      "in read-only history view a standout shows its icon without a tone switcher button",
+      (await page.locator(".history-page .standout-block").count()) === 1 &&
+        (await page.locator(".history-page .standout-tone-button").count()) === 0,
+    );
+
+    // Spec: MATH-1, MATH-2, MATH-3
+    await page.goto(quotePageUrl);
+    await page.waitForTimeout(1000);
+    await page.locator(".standout-block .standout-body").click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("$$ ");
+    await page.locator(".math-block-input").waitFor({ timeout: 3000 });
+    await page.keyboard.type("P(A \\mid B) = \\frac{P(B \\mid A) P(A)}{P(B)}");
+    check(
+      "typing `$$ ` opens a display maths editor with a live KaTeX preview",
+      (await page.locator(".math-block-preview .katex-display").count()) === 1,
+    );
+    await page.locator(".math-block-done").click();
+    await page.waitForTimeout(1200);
+    const mathRows = await q("SELECT type, props, content FROM blocks WHERE deleted_at IS NULL AND type = 'math'");
+    check(
+      "a display maths block stores its LaTeX source as type `math`",
+      mathRows.length === 1 && mathRows[0].props === "{}" && JSON.parse(mathRows[0].content).includes("\\frac{P(B \\mid A) P(A)}{P(B)}"),
+      JSON.stringify(mathRows),
+    );
+    await page.reload();
+    await page.waitForTimeout(1000);
+    check(
+      "display maths survives reload as a centered equation with no editor chrome",
+      (await page.locator(".math-block-view .katex-display").count()) === 1 &&
+        (await page.locator(".math-block-input").count()) === 0,
+    );
+
     check("no errors in the console", errors.length === 0, errors.slice(0, 3).join(" | "));
   } finally {
     await browser.close();

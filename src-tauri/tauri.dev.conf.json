@@ -1,5 +1,17 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Commonplace Dev",
-  "identifier": "com.madsbuch.commonplace.dev"
+  "identifier": "com.madsbuch.commonplace.dev",
+  "app": {
+    "windows": [
+      {
+        "title": "Commonplace Dev",
+        "width": 1200,
+        "height": 860,
+        "minWidth": 380,
+        "minHeight": 560,
+        "dragDropEnabled": false
+      }
+    ]
+  }
 }

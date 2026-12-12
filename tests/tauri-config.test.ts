@@ -5,10 +5,22 @@ import { join } from "node:path";
 import { z } from "zod";
 import { parseJson } from "../src/lib/schemas";
 
+const Window = z.object({ title: z.string().optional(), dragDropEnabled: z.boolean().optional() });
+
 const Config = z.object({
+  productName: z.string(),
+  identifier: z.string(),
   app: z.object({
-    windows: z.array(z.object({ dragDropEnabled: z.boolean().optional() })),
+    windows: z.array(Window),
     security: z.object({ csp: z.string() }),
+  }),
+});
+
+const DevConfig = z.object({
+  productName: z.string(),
+  identifier: z.string(),
+  app: z.object({
+    windows: z.array(Window),
   }),
 });
 
@@ -21,6 +33,19 @@ test("windows leave drag and drop to the page", () => {
   const config = Config.parse(parseJson(readFileSync(join(import.meta.dir, "..", "src-tauri", "tauri.conf.json"), "utf8")));
   expect(config.app.windows.length).toBeGreaterThan(0);
   for (const w of config.app.windows) expect(w.dragDropEnabled).toBe(false);
+});
+
+// Spec: DEV-1, DEV-4, BLK-4
+test("development builds run as Commonplace Dev with their own window title and identifier", () => {
+  const prod = Config.parse(parseJson(readFileSync(join(import.meta.dir, "..", "src-tauri", "tauri.conf.json"), "utf8")));
+  const dev = DevConfig.parse(parseJson(readFileSync(join(import.meta.dir, "..", "src-tauri", "tauri.dev.conf.json"), "utf8")));
+  expect(dev.productName).toBe("Commonplace Dev");
+  expect(dev.identifier).toBe(`${prod.identifier}.dev`);
+  expect(dev.app.windows.length).toBeGreaterThan(0);
+  for (const w of dev.app.windows) {
+    expect(w.title).toBe("Commonplace Dev");
+    expect(w.dragDropEnabled).toBe(false);
+  }
 });
 
 // A recording plays from a Blob of its bytes (a voice note, and the audio

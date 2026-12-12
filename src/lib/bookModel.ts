@@ -9,7 +9,9 @@
 // ---------------------------------------------------------------------------
 
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
+import { mathToMarkdown } from "./mathModel";
 import { parseJson } from "./schemas";
+import { STANDOUT_TONE_LABELS, standoutToneOf } from "./standoutModel";
 
 /** A row of `blocks`, as stored. */
 export interface BlockRow {
@@ -484,7 +486,7 @@ export function linkingPages(links: readonly ItemLink[]): ItemLink[] {
 /** The inline type of a link to a library item. */
 export const LIBRARY_LINK = "libraryLink";
 
-// Spec: LNK-6
+// Spec: LNK-6, QUOTE-3
 /** The library items a block's inline content links to, each once, in order. */
 export function libraryLinksIn(content: unknown): string[] {
   if (!Array.isArray(content)) return [];
@@ -493,6 +495,16 @@ export function libraryLinksIn(content: unknown): string[] {
     const type = str(field(run, "type"));
     const ids = type === LIBRARY_LINK ? [str(field(field(run, "props"), "itemId"))] : type === "link" ? libraryLinksIn(field(run, "content")) : [];
     for (const id of ids) if (id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+// Spec: LNK-6, QUOTE-3
+/** Every library item a block links to, in its body or a quote's attribution. */
+export function blockLibraryLinks(content: unknown, props: Record<string, unknown>): string[] {
+  const out = libraryLinksIn(content);
+  for (const id of libraryLinksIn(props["attribution"])) {
+    if (!out.includes(id)) out.push(id);
   }
   return out;
 }
@@ -518,6 +530,10 @@ export function toMarkdown(blocks: readonly DocBlock[], pageTitle: (id: string) 
       case "code":
         lines.push(`${indent}\`\`\`${str(b.props["language"])}\n${text}\n${indent}\`\`\``);
         break;
+      // Spec: MATH-3
+      case "math":
+        lines.push(mathToMarkdown(str(b.content), indent));
+        break;
       // Spec: LEAN-1
       case "lean": {
         const name = str(b.props["name"]);
@@ -530,6 +546,27 @@ export function toMarkdown(blocks: readonly DocBlock[], pageTitle: (id: string) 
         const seconds = typeof b.props["seconds"] === "number" ? Math.round(b.props["seconds"]) : 0;
         const what = seconds > 0 ? `Voice note, ${seconds} s` : "Voice note";
         lines.push(said ? `${indent}> (${what}) ${said.replace(/\n+/g, `\n${indent}> `)}` : `${indent}> (${what}, ${seconds > 0 ? "not transcribed yet" : "nothing recorded yet"})`);
+        break;
+      }
+      // Spec: QUOTE-1, QUOTE-3
+      case "quote": {
+        const body = text
+          .split("\n")
+          .map((l) => `${indent}> ${l}`)
+          .join("\n");
+        const attr = inlineMarkdown(b.props["attribution"], pageTitle);
+        lines.push(attr.trim() ? `${body}\n${indent}> — ${attr}` : body);
+        break;
+      }
+      // Spec: STAND-3
+      case "standout": {
+        const label = STANDOUT_TONE_LABELS[standoutToneOf(b.props["tone"])];
+        lines.push(
+          text
+            .split("\n")
+            .map((l, i) => (i === 0 ? `${indent}> [!${label}] ${l}` : `${indent}> ${l}`))
+            .join("\n"),
+        );
         break;
       }
       case PAGE_TYPE:

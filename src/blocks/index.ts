@@ -18,8 +18,11 @@ export { syntaxHighlighter } from "./code";
 import { heading, HEADING_LEVELS } from "./heading";
 import { lean, leanBlockSpec } from "./lean";
 import { list } from "./list";
+import { math, mathBlockSpec } from "./math";
 import { page, pageBlockSpec } from "./page";
 import { paragraph } from "./paragraph";
+import { quote, quoteBlockSpec } from "./quote";
+import { standout, standoutBlockSpec } from "./standout";
 import { voice, voiceBlockSpec } from "./voice";
 import { fromUnknown, toUnknown, unknownBlockSpec } from "./unknown";
 import { mathInlineSpec } from "./inline/math";
@@ -28,7 +31,7 @@ import { libraryLinkInlineSpec } from "./inline/libraryLink";
 import { dbId, editorId } from "./ids";
 import type { BlockType } from "./types";
 
-export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, code, lean, voice, page];
+export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, code, quote, standout, math, lean, voice, page];
 
 export const schema = BlockNoteSchema.create({
   blockSpecs: {
@@ -37,6 +40,9 @@ export const schema = BlockNoteSchema.create({
     bulletListItem: defaultBlockSpecs.bulletListItem,
     numberedListItem: defaultBlockSpecs.numberedListItem,
     codeBlock: codeBlockSpec,
+    quote: quoteBlockSpec(),
+    standout: standoutBlockSpec(),
+    mathBlock: mathBlockSpec(),
     page: pageBlockSpec(),
     lean: leanBlockSpec(),
     voice: voiceBlockSpec(),

@@ -22,14 +22,25 @@ function BlockSnippet(props: { blockId: string }) {
   return text ? <span className="page-link-block"> › {text}</span> : null;
 }
 
-function PageLinkView(props: { pageId: string; blockId: string }) {
+export function PageLinkView(props: { pageId: string; blockId: string }) {
   const title = usePageTitle(props.pageId);
+  const open = () => go(pagePath(props.pageId, props.blockId || null));
   return (
     <span
       className="page-link"
       role="link"
       tabIndex={0}
-      onClick={() => go(pagePath(props.pageId, props.blockId || null))}
+      onClick={(e) => {
+        e.stopPropagation();
+        open();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          open();
+        }
+      }}
     >
       {title}
       {props.blockId ? <BlockSnippet blockId={props.blockId} /> : null}

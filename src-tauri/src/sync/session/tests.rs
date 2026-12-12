@@ -549,3 +549,10 @@ async fn one_listener_takes_ipv4_and_ipv6() {
     tokio::net::TcpStream::connect(("::1", port)).await.expect("over IPv6");
     accept.await.unwrap();
 }
+
+// Spec: DEV-4
+#[test]
+fn dev_builds_stay_off_the_release_sync_port() {
+    assert_ne!(DEV_PORT, RELEASE_PORT);
+    assert_eq!(PREFERRED_PORT, if cfg!(debug_assertions) { DEV_PORT } else { RELEASE_PORT });
+}

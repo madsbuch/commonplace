@@ -49,7 +49,14 @@ async fn the_book_reads_and_writes_as_the_frontend_asks() {
     assert_eq!(ask(c, json!({ "op": "block", "id": "nope" })).0, Value::Null);
     assert_eq!(ask(c, json!({ "op": "page_titles" })).0.as_array().unwrap().len(), 2);
     let (links, _) = ask(c, json!({ "op": "linking_blocks", "like": "%lib\\_1%" }));
-    assert_eq!(links, json!([{ "id": "blk_a", "content": r#"[{"type":"libraryLink","attrs":{"id":"lib_1"}}]"#, "page_id": "blk_p", "dead": 0 }]));
+    assert_eq!(links, json!([{ "id": "blk_a", "props": "{}", "content": r#"[{"type":"libraryLink","attrs":{"id":"lib_1"}}]"#, "page_id": "blk_p", "dead": 0 }]));
+    // Spec: QUOTE-3
+    // A library link in a quote's attribution (stored in props) is found too.
+    let attr_props = r#"{"attribution":[{"props":{"itemId":"lib_2"},"type":"libraryLink"}]}"#;
+    ask(c, json!({ "op": "upsert_block", "block": block("blk_quote", "quote", Some("blk_p"), "a2", attr_props, r#"[{"type":"text","text":"quoted"}]"#), "at": at }));
+    let (quote_links, _) = ask(c, json!({ "op": "linking_blocks", "like": "%lib\\_2%" }));
+    assert_eq!(quote_links, json!([{ "id": "blk_quote", "props": attr_props, "content": r#"[{"type":"text","text":"quoted"}]"#, "page_id": "blk_p", "dead": 0 }]));
+    ask(c, json!({ "op": "mark_deleted", "id": "blk_quote", "at": at }));
     assert_eq!(ask(c, json!({ "op": "pages_matching", "like": "%Ho%", "limit": 8 })).0.as_array().unwrap().len(), 1);
     assert_eq!(ask(c, json!({ "op": "pages_matching", "like": "%%", "limit": 8 })).0.as_array().unwrap().len(), 2, "untitled pages match an empty query");
     assert_eq!(ask(c, json!({ "op": "blocks_matching", "like": "%nested%", "limit": 8 })).0[0]["id"], "blk_b");

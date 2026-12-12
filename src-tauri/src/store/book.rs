@@ -84,20 +84,25 @@ pub fn page_of_block(c: &mut SqliteConnection, block_id: &str) -> QueryResult<Op
     Ok(rows.into_iter().next().map(|r| r.id))
 }
 
-/// Live blocks whose content holds a link to a library item and matches
-/// `like`, with the page each is on and whether anything above it is deleted.
+// Spec: LNK-5, LNK-6, QUOTE-3
+/// Live blocks whose content or props (a quote's attribution) holds a link to
+/// a library item and matches `like`, with the page each is on and whether
+/// anything above it is deleted.
 pub fn linking_blocks(c: &mut SqliteConnection, like: &str) -> QueryResult<Vec<LinkingBlock>> {
     diesel::sql_query(format!(
         "WITH RECURSIVE up(start, id, parent_id, type, dead, depth) AS (
            SELECT id, id, parent_id, type, 0, 0 FROM blocks
            WHERE deleted_at IS NULL AND type != '{PAGE_TYPE}'
-             AND content LIKE '%\"{LIBRARY_LINK}\"%' AND content LIKE ?1 ESCAPE '\\'
+             AND (
+               (content LIKE '%\"{LIBRARY_LINK}\"%' AND content LIKE ?1 ESCAPE '\\')
+               OR (props LIKE '%\"{LIBRARY_LINK}\"%' AND props LIKE ?1 ESCAPE '\\')
+             )
            UNION ALL
            SELECT up.start, b.id, b.parent_id, b.type, b.deleted_at IS NOT NULL, up.depth + 1
            FROM blocks b JOIN up ON b.id = up.parent_id
            WHERE up.depth < 64
          )
-         SELECT b.id, b.content,
+         SELECT b.id, b.props, b.content,
            (SELECT u.id FROM up u WHERE u.start = b.id AND u.type = '{PAGE_TYPE}' ORDER BY u.depth LIMIT 1) AS page_id,
            (SELECT max(u.dead) FROM up u WHERE u.start = b.id) AS dead
          FROM blocks b WHERE b.id IN (SELECT start FROM up)"

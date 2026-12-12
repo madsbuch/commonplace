@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { groupItemLinks, inlineMarkdown, libraryLinksIn, linkingPages } from "../src/lib/bookModel";
+import { blockLibraryLinks, groupItemLinks, inlineMarkdown, libraryLinksIn, linkingPages } from "../src/lib/bookModel";
 import { lastSyncLine, type SyncStatus } from "../src/lib/sync";
 
 const item = (id: string) => ({ type: "libraryLink", props: { itemId: id } });
 const text = (t: string) => ({ type: "text", text: t, styles: {} });
 
 describe("links to library items", () => {
-  // Spec: LNK-4
-  test("are found in a block's content, each once, links included", () => {
+  // Spec: LNK-4, QUOTE-3
+  test("are found in a block's content and a quote's attribution, each once, links included", () => {
     const content = [text("see "), item("lib_a"), text(" and "), item("lib_b"), item("lib_a"), { type: "link", href: "x", content: [item("lib_c")] }];
     expect(libraryLinksIn(content)).toEqual(["lib_a", "lib_b", "lib_c"]);
     expect(libraryLinksIn("not content")).toEqual([]);
+    expect(blockLibraryLinks([text("quoted")], { attribution: [text("from "), item("lib_q")] })).toEqual(["lib_q"]);
+    expect(blockLibraryLinks([item("lib_q")], { attribution: [item("lib_q"), item("lib_r")] })).toEqual(["lib_q", "lib_r"]);
   });
 
   // Spec: LNK-4

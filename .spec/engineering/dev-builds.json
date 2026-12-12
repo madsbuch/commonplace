@@ -25,6 +25,14 @@
     {
       "id": "DEV-3",
       "text": "Android debug builds install beside the release app, as a separate package."
+    },
+    {
+      "id": "DEV-4",
+      "text": "Development builds run cleanly beside the real app on the same computer: their window is titled \"Commonplace Dev\" and their sync and discovery use separate ports from the real app's.",
+      "related": [
+        "#DEV-1",
+        "#tandem.SYN-19"
+      ]
     }
   ],
   "related": [

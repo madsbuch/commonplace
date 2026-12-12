@@ -290,8 +290,9 @@ impl SyncService {
             .ok()
             .and_then(|s| s.as_ref().filter(|p| p.expires > std::time::Instant::now()).map(|p| session::pair_tag(&p.token)))
             .unwrap_or_default();
+        let prefix = if cfg!(debug_assertions) { "CommonplaceDev" } else { "Commonplace" };
         Ok(Some(Announce {
-            service_name: format!("Commonplace-{}", me.device_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>()),
+            service_name: format!("{prefix}-{}", me.device_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>()),
             port,
             device_id: me.device_id,
             book: me.book_id.as_deref().map(session::book_tag).unwrap_or_default(),

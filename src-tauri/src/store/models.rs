@@ -57,6 +57,8 @@ pub struct LinkingBlock {
     #[diesel(sql_type = Text)]
     pub id: String,
     #[diesel(sql_type = Text)]
+    pub props: String,
+    #[diesel(sql_type = Text)]
     pub content: String,
     #[diesel(sql_type = Nullable<Text>)]
     pub page_id: Option<String>,

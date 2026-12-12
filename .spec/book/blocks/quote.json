@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Quote",
+  "summary": "A quoted passage, with an optional attribution line.",
+  "order": 7,
+  "description": "A commonplace book collects passages worth keeping. A quote block sets a passage apart from the author's own prose, and can carry an attribution naming where it came from or linking straight to it.",
+  "stories": [
+    {
+      "id": "US-31",
+      "as": "the author of a commonplace book",
+      "want": "to keep quoted passages set apart from my own writing, with an optional attribution",
+      "soThat": "what others wrote stays distinct from my commentary and linked back to its source",
+      "requirements": [
+        "#QUOTE-1",
+        "#QUOTE-2",
+        "#QUOTE-3"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "QUOTE-1",
+      "text": "A quote block holds quoted text set visually apart from running prose, supporting the same inline formatting, maths and links as a paragraph, and can be started with the Markdown `> ` shortcut.",
+      "related": [
+        "#BOOK-7",
+        "#BOOK-8",
+        "#PAR-1"
+      ]
+    },
+    {
+      "id": "QUOTE-2",
+      "text": "A quote block has an optional attribution line that holds free text, inline links to pages, blocks or library items, or any combination of them; when left empty, nothing shows in its place while reading.",
+      "related": [
+        "#LNK-1",
+        "#LNK-2",
+        "#LNK-4"
+      ]
+    },
+    {
+      "id": "QUOTE-3",
+      "text": "Library links in a quote's attribution count as links to that item, and the assistant reads both the quoted passage and its attribution.",
+      "related": [
+        "#LNK-5",
+        "#LNK-6"
+      ]
+    }
+  ]
+}

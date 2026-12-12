@@ -1,0 +1,58 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Standout",
+  "summary": "A framed callout block that makes a passage visually stand out, in a chosen tone.",
+  "order": 8,
+  "description": "Some passages deserve to catch the eye when skimming a page: a key takeaway, a caveat, an open question, or an important note. A standout block frames its text in a distinct tinted box whose tone the author can choose and change at any time.",
+  "stories": [
+    {
+      "id": "US-32",
+      "as": "the author of a book I revisit and skim",
+      "want": "to make key passages visually stand out from prose and quotes in an appropriate tone",
+      "soThat": "important insights, caveats, and open questions catch my eye immediately",
+      "requirements": [
+        "#STAND-1",
+        "#STAND-2",
+        "#STAND-3"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "STAND-1",
+      "text": "A standout block holds text set inside a framed, softly tinted box distinct from running prose and quotes, supporting the same inline formatting, maths and links as a paragraph.",
+      "related": [
+        "#BOOK-8",
+        "#PAR-1",
+        "#QUOTE-1"
+      ]
+    },
+    {
+      "id": "STAND-2",
+      "text": "A standout block has a tone from `standout.tones` (defaulting to the first), each shown with its own colour and icon; the author can switch a standout block's tone at any time.",
+      "related": [
+        "#STAND-1"
+      ]
+    },
+    {
+      "id": "STAND-3",
+      "text": "The assistant reads a standout block's text together with its tone.",
+      "related": [
+        "#STAND-2"
+      ]
+    }
+  ],
+  "values": [
+    {
+      "id": "standout.tones",
+      "type": "list",
+      "value": [
+        "note",
+        "insight",
+        "question",
+        "warning"
+      ],
+      "description": "The tones a standout block can take, each with its own accent colour and icon."
+    }
+  ]
+}
