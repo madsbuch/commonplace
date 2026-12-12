@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import {
-  ACTION_BUTTONS,
   ASSISTANT_ACTIONS,
   BOOK_TOPICS,
   SYSTEM_PROMPT,
@@ -17,7 +16,7 @@ import {
 } from "../src/lib/assistant";
 import { TOOLS, PDF_PAGES_PER_READ } from "../src/lib/assistantTools";
 import { ROUTES, viewOfPath } from "../src/lib/currentView";
-import { SCREENSHOT_WIDTH } from "../src/lib/screenshot";
+import { SCREENSHOT_WIDTH } from "../src/lib/lookup";
 import { splitTypeIds } from "../src/lib/ids";
 import { foldToolCalls } from "../src/lib/openrouter";
 import { DEFAULT_ASSISTANT_MODEL } from "../src/lib/settings";
@@ -37,7 +36,6 @@ describe("the assistant follows the spec's named values", () => {
   test("its ways of helping are exactly `assistant.actions`", () => {
     const spec = z.array(z.string()).parse(specValue("assistant/index.json", "assistant.actions"));
     expect(ASSISTANT_ACTIONS.map((a) => a.spec)).toEqual(spec);
-    expect(ACTION_BUTTONS.length).toBe(spec.length - 1);
   });
 
   test("its topics are `book.topics`", () => {
@@ -55,11 +53,13 @@ describe("the assistant follows the spec's named values", () => {
 });
 
 describe("what the model is told", () => {
-  // Spec: AST-2, ATL-5, MEM-1
-  test("it never writes the book, can't change it, and keeps only its memory", () => {
+  // Spec: AST-2, ATL-1, ATL-5, ATL-11, MEM-1
+  test("it never writes the book, can't change it, is strictly scoped, and keeps only its memory", () => {
     expect(SYSTEM_PROMPT).toContain("never write text for the book");
     expect(SYSTEM_PROMPT).toContain("cannot change the book or the library");
-    expect(SYSTEM_PROMPT).toContain("look_at_screen");
+    expect(SYSTEM_PROMPT).toContain("read_current_page");
+    expect(SYSTEM_PROMPT).toContain("view_pdf_page");
+    expect(SYSTEM_PROMPT).toContain("search_linked_library");
     const [, memory] = systemMessages("- [memory_1] (preference) Be blunt.");
     expect(memory?.content).toContain("Be blunt.");
   });
@@ -76,18 +76,19 @@ const call = (name: string, id = "c1") => ({ id, type: "function" as const, func
 describe("transcripts", () => {
   const t: TranscriptMessage[] = [
     { role: "user", content: "Ask me questions…", action: "questions" },
-    { role: "assistant", content: "Let me look.", tool_calls: [call("look_at_screen")] },
+    { role: "assistant", content: "Let me look.", tool_calls: [call("read_current_page")] },
     { role: "tool", tool_call_id: "c1", content: "x".repeat(2000) },
     { role: "assistant", content: "1. Why?" },
-    { role: "user", content: "Because." },
+    { role: "user", content: "Because.", refs: [{ kind: "library", itemId: "lib_1", title: "Paper A" }] },
   ];
 
-  // Spec: CHAT-6
-  test("tool use folds into one activity row between the question and the answer", () => {
-    const ui = transcriptToUi(t, (n) => (n === "look_at_screen" ? "the screen" : n));
+  // Spec: CHAT-6, CHAT-9
+  test("tool use folds into one activity row and user refs are preserved for display", () => {
+    const ui = transcriptToUi(t, (n) => (n === "read_current_page" ? "this page" : n));
     expect(ui.map((i) => i.kind)).toEqual(["user", "activity", "message", "user"]);
-    expect(ui[0]).toEqual({ kind: "user", text: "Ask me questions…", action: "Ask questions" });
-    expect(ui[1]).toEqual({ kind: "activity", tools: ["the screen"], notes: ["Let me look."] });
+    expect(ui[0]).toEqual({ kind: "user", text: "Ask me questions…", action: "Ask questions", refs: [] });
+    expect(ui[1]).toEqual({ kind: "activity", tools: ["this page"], notes: ["Let me look."] });
+    expect(ui[3]).toEqual({ kind: "user", text: "Because.", action: null, refs: [{ kind: "library", itemId: "lib_1", title: "Paper A" }] });
   });
 
   // Spec: CHAT-4, CHAT-5
@@ -98,10 +99,12 @@ describe("transcripts", () => {
     expect(answeringElsewhereUntil("nonsense")).toBe(0);
   });
 
-  test("long tool results from earlier turns are shortened", () => {
+  test("long tool results from earlier turns are shortened and linked refs are surfaced to the model", () => {
     const c = compactTranscript(t);
     const tool = c[2];
     expect(tool?.role === "tool" && tool.content.length < 400).toBe(true);
+    const lastUser = c[4];
+    expect(lastUser?.role === "user" && lastUser.content.includes("Paper A (lib_1)")).toBe(true);
   });
 
   // Spec: CHAT-1
@@ -131,7 +134,7 @@ describe("ids and the screen", () => {
     expect(splitTypeIds(`x${id}`)).toEqual([`x${id}`]);
   });
 
-  // Spec: ATL-1
+  // Spec: APP-10
   test("the address says what's on screen", () => {
     expect(viewOfPath("/page/blk_1")).toEqual({ kind: "page", id: "blk_1" });
     expect(viewOfPath("/page/blk_1/history")).toEqual({ kind: "page-history", id: "blk_1" });
@@ -139,23 +142,28 @@ describe("ids and the screen", () => {
     expect(viewOfPath("/library/people/person_1")).toEqual({ kind: "person", id: "person_1" });
     expect(viewOfPath("/library/institutions/institution_1")).toEqual({ kind: "institution", id: "institution_1" });
     expect(viewOfPath("/library?tab=people")).toEqual({ kind: "library", id: null });
+    expect(viewOfPath("/chats/chat_1")).toEqual({ kind: "chat", id: "chat_1" });
     expect(viewOfPath("/")).toEqual({ kind: "home", id: null });
   });
 });
 
-describe("pictures of the screen", () => {
+describe("rendered PDF page images", () => {
   const shot: TranscriptMessage[] = [
-    { role: "user", content: "What's this?" },
-    { role: "assistant", content: null, tool_calls: [call("look_at_screen")] },
-    { role: "tool", tool_call_id: "c1", content: "{}" },
-    { role: "user", content: "The picture of the screen, for look_at_screen.", attachment: "screenshot", image: "data:image/jpeg;base64,AAAA" },
+    { role: "user", content: "What's in figure 2?" },
+    { role: "assistant", content: null, tool_calls: [call("view_pdf_page")] },
+    { role: "tool", tool_call_id: "c1", content: '{"item_id":"lib_1","page":2}' },
+    { role: "user", content: "Rendered image of PDF page 2 of lib_1, for view_pdf_page.", attachment: "screenshot", image: "data:image/jpeg;base64,AAAA" },
   ];
 
-  // Spec: ATL-7
+  // Spec: ATL-7, ATL-11
   test("are never stored, only their place", () => {
     const kept = forStorage(shot);
     expect(JSON.stringify(kept)).not.toContain("base64");
-    expect(kept[3]).toEqual({ role: "user", content: "The picture of the screen, for look_at_screen.", attachment: "screenshot" });
+    expect(kept[3]).toEqual({
+      role: "user",
+      content: "Rendered image of PDF page 2 of lib_1, for view_pdf_page.",
+      attachment: "screenshot",
+    });
     expect(compactTranscript(kept)[3]?.content).toBe(PICTURE_GONE);
   });
 
@@ -171,8 +179,8 @@ describe("pictures of the screen", () => {
 });
 
 describe("the address", () => {
-  // Spec: ATL-1
-  test("every route the app has is explained to the assistant", () => {
+  // Spec: APP-10
+  test("every route the app has is documented in ROUTES", () => {
     const router = readFileSync(join(import.meta.dir, "..", "src", "router.tsx"), "utf8");
     const paths = [...router.matchAll(/path: "([^"]+)"/g)].map((m) => (m[1] ?? "").replace(/:\w+/g, "<>"));
     const explained = ROUTES.map((r) => r.address.replace(/<[^>]+>/g, "<>"));

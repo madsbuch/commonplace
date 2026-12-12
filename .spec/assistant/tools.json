@@ -1,37 +1,71 @@
 {
   "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
   "title": "Tools",
-  "summary": "What the assistant can look at by itself: the screen, the book and the library, never changing them.",
+  "summary": "What the assistant can read within a chat's scope: the current page and any @-linked pages or library items, never changing them.",
   "order": 2,
-  "description": "The assistant fetches what it needs instead of being handed a page: what the author is looking at, and anything in the book or the library.",
+  "description": "In a chat block, the assistant is strictly scoped to the page the chat sits on and the pages, blocks and library items the author explicitly @-links in that chat. It reads and searches within those items — including requesting screenshots of PDF pages — and never browses outside them.",
   "requirements": [
     {
       "id": "ATL-1",
-      "text": "The assistant can see what the author is looking at: a picture of the screen, its address with what the app's addresses mean, the page, library item, person or institution on it, the block the cursor is in on a page, and the PDF page in view.",
+      "text": "The assistant in a chat block is strictly scoped to the page the chat sits on and the pages, blocks and library items `@`-linked in that chat; it cannot read or search outside that scope.",
+      "version": 3,
       "history": [
         {
           "version": 1,
           "text": "The assistant can see what the author is looking at: the screen; the page, library item, person or institution on it; the block the cursor is in on a page; and the PDF page in view.",
           "reason": "A description of the screen misses what the author sees; the assistant gets a picture of it, and the address with what the app's addresses mean.",
           "date": "2026-11-23"
+        },
+        {
+          "version": 2,
+          "text": "The assistant can see what the author is looking at: a picture of the screen, its address with what the app's addresses mean, the page, library item, person or institution on it, the block the cursor is in on a page, and the PDF page in view.",
+          "reason": "Chats moved from a floating global dock into chat blocks inside notes; access is now explicitly scoped to the current page and @-linked pages/library items.",
+          "date": "2026-12-12"
         }
-      ],
-      "version": 2
+      ]
     },
     {
       "id": "ATL-2",
-      "text": "The assistant can search the book and read any page."
+      "text": "The assistant can read the page the chat sits on and any `@`-linked page or block.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "The assistant can search the book and read any page.",
+          "reason": "Chat access is strictly scoped to the current page and @-linked pages.",
+          "date": "2026-12-12"
+        }
+      ]
     },
     {
       "id": "ATL-3",
-      "text": "The assistant can search the library and read an item's details and the text of its PDF, at most `assistant.pdf-pages-per-read` pages at a time.",
+      "text": "For `@`-linked library items, the assistant can search within them using the full-text and semantic index, read their details, and read the text of their PDFs, at most `assistant.pdf-pages-per-read` pages at a time.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "The assistant can search the library and read an item's details and the text of its PDF, at most `assistant.pdf-pages-per-read` pages at a time.",
+          "reason": "Library access is strictly scoped to @-linked items and uses the full-text and semantic index.",
+          "date": "2026-12-12"
+        }
+      ],
       "related": [
-        "#AI-6"
+        "#AI-6",
+        "#SRCH-1",
+        "#SRCH-4"
       ]
     },
     {
       "id": "ATL-4",
       "text": "The assistant can read a person or an institution: their items, and the institutions or people they're linked with.",
+      "deprecation": {
+        "reason": "Replaced by strict chat scoping: the assistant only reads the current page and @-linked pages or library items.",
+        "replacedBy": [
+          "#ATL-1",
+          "#ATL-3"
+        ],
+        "date": "2026-12-12"
+      },
       "related": [
         "library/people"
       ]
@@ -45,19 +79,54 @@
     },
     {
       "id": "ATL-6",
-      "text": "The assistant can see what the author has selected: text and blocks in the editor, text in a PDF, or other text on screen, also after the author has moved to the assistant to ask about it."
+      "text": "The assistant can see what the author has selected: text and blocks in the editor, text in a PDF, or other text on screen, also after the author has moved to the assistant to ask about it.",
+      "deprecation": {
+        "reason": "The floating global dock was removed; chats live inside pages and reference context explicitly via @-links.",
+        "replacedBy": [
+          "#CHAT-9",
+          "#ATL-1"
+        ],
+        "date": "2026-12-12"
+      }
     },
     {
       "id": "ATL-7",
-      "text": "A picture of the screen goes to the model only for the turn it was taken in, is never kept in the chat, and is left out when the assistant's model can't read images."
+      "text": "A PDF page image requested by the assistant goes to the model only for the turn it was taken in, is never kept in the chat, and is left out when the assistant's model can't read images.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "A picture of the screen goes to the model only for the turn it was taken in, is never kept in the chat, and is left out when the assistant's model can't read images.",
+          "reason": "Screen capture for the floating dock was replaced by targeted PDF page screenshots via `view_pdf_page`.",
+          "date": "2026-12-12"
+        }
+      ]
     },
     {
       "id": "ATL-8",
-      "text": "A picture of the screen leaves out the assistant itself and is at most `assistant.screenshot-width` wide."
+      "text": "A PDF page image sent to the assistant is at most `assistant.screenshot-width` wide.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "A picture of the screen leaves out the assistant itself and is at most `assistant.screenshot-width` wide.",
+          "reason": "Screen capture was replaced by rendered PDF page images.",
+          "date": "2026-12-12"
+        }
+      ]
     },
     {
       "id": "ATL-9",
-      "text": "The assistant can read a library item's table of contents, with the page each entry starts on.",
+      "text": "The assistant can read an `@`-linked library item's table of contents, with the page each entry starts on.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "The assistant can read a library item's table of contents, with the page each entry starts on.",
+          "reason": "Scoped to @-linked library items.",
+          "date": "2026-12-12"
+        }
+      ],
       "related": [
         "#LIB-14",
         "#ATL-3"
@@ -65,9 +134,27 @@
     },
     {
       "id": "ATL-10",
-      "text": "The assistant can read an item's HTML version a section at a time, and sees the section in view when the author reads it as text.",
+      "text": "The assistant can read an `@`-linked item's HTML version a section at a time, with maths as LaTeX.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "The assistant can read an item's HTML version a section at a time, and sees the section in view when the author reads it as text.",
+          "reason": "Scoped to @-linked library items in chat blocks.",
+          "date": "2026-12-12"
+        }
+      ],
       "related": [
         "#LIB-24"
+      ]
+    },
+    {
+      "id": "ATL-11",
+      "text": "For an `@`-linked PDF item, the assistant can request a rendered screenshot of a specific page (`view_pdf_page`) to inspect figures, diagrams, tables or equations.",
+      "related": [
+        "#ATL-3",
+        "#ATL-7",
+        "#ATL-8"
       ]
     }
   ],
@@ -83,7 +170,7 @@
       "id": "assistant.screenshot-width",
       "type": "dimension",
       "value": "1280px",
-      "description": "The widest a picture of the screen is sent."
+      "description": "The widest a rendered PDF page image is sent."
     }
   ]
 }

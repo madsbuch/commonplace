@@ -4,7 +4,6 @@ import { PageEditor } from "../components/PageEditor";
 import { MoreMenu } from "../components/MoreMenu";
 import { PagePicker } from "../components/PagePicker";
 import { createPage, deletePage, loadPage, movePage, renamePage, type LoadedPage } from "../lib/book";
-import { toggleDock, useDockOpen } from "../lib/dock";
 import { setSetting } from "../lib/db";
 import { flushOpenEditor } from "../lib/editorBridge";
 import { pagePath } from "../lib/navigation";
@@ -69,7 +68,6 @@ export default function PagePage() {
   const navigate = useNavigate();
   const index = usePageIndex();
   const [loaded, setLoaded] = useState<LoadedPage | null | "missing">(null);
-  const assistant = useDockOpen();
   const [moving, setMoving] = useState(false);
   const title = index.titles.get(id) ?? (loaded && loaded !== "missing" ? loaded.title : UNTITLED);
 
@@ -110,9 +108,6 @@ export default function PagePage() {
             ))}
           </nav>
           <div className="page-actions">
-            <button type="button" onClick={toggleDock} aria-pressed={assistant}>
-              Assistant
-            </button>
             <Link to={`${pagePath(id)}/history`} className="button-link">
               History
             </Link>

@@ -194,14 +194,33 @@ export const ToolCallSchema = z.object({
 });
 export type ToolCall = z.infer<typeof ToolCallSchema>;
 
+// Spec: CHAT-9, ATL-1
+/** A page, block, or library item explicitly `@`-linked into a chat. */
+export const ChatRefSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("page"),
+    pageId: z.string(),
+    blockId: z.string().optional(),
+    title: z.string(),
+  }),
+  z.object({
+    kind: z.literal("library"),
+    itemId: z.string(),
+    title: z.string(),
+  }),
+]);
+export type ChatRef = z.infer<typeof ChatRefSchema>;
+
 /** One message of a chat transcript: the author's, the assistant's (maybe calling tools), or a tool's result. */
 export const TranscriptMessageSchema = z.discriminatedUnion("role", [
   z.object({
     role: z.literal("user"),
     content: z.string(),
     action: z.string().optional(),
-    // Spec: ATL-7
-    /** A picture of the screen handed over for a tool, not written by the author. Its image is never stored. */
+    // Spec: CHAT-9
+    refs: z.array(ChatRefSchema).optional(),
+    // Spec: ATL-7, ATL-11
+    /** A rendered image handed over for a tool, not written by the author. Its image is never stored. */
     attachment: z.literal("screenshot").optional(),
     image: z.string().optional(),
   }),
@@ -660,4 +679,108 @@ export type ParsedTokenizerJson = z.infer<typeof TokenizerJsonSchema>;
 /** Parses Hugging Face `tokenizer.json` at the JSON boundary. */
 export function parseTokenizerJson(raw: string): ParsedTokenizerJson {
   return TokenizerJsonSchema.parse(parseJson(raw));
+}
+
+// ---------------------------------------------------------------------------
+// Chat block references (CHAT-9, US-35) and legacy chat migration
+// ---------------------------------------------------------------------------
+
+const BlockPageRefSchema = z.object({
+  type: z.literal("pageLink"),
+  props: z.object({
+    pageId: z.string(),
+    blockId: z.string().default(""),
+    title: z.string().optional(),
+  }),
+});
+
+const BlockLibraryRefSchema = z.object({
+  type: z.literal("libraryLink"),
+  props: z.object({
+    itemId: z.string(),
+    title: z.string().optional(),
+  }),
+});
+
+// Spec: CHAT-9, keel.JSN-3
+/** Stored link entry inside a `chat` block's `props.refs` (matches Rust `libraryLink` backlink lookup). */
+export const BlockRefSchema = z.discriminatedUnion("type", [BlockPageRefSchema, BlockLibraryRefSchema]);
+export type BlockRef = z.infer<typeof BlockRefSchema>;
+
+/** Reads a chat block's stored `props.refs` array; invalid entries are dropped. */
+export function parseBlockRefsValue(raw: unknown): BlockRef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BlockRef[] = [];
+  for (const item of raw) {
+    const parsed = BlockRefSchema.safeParse(item);
+    if (parsed.success) out.push(parsed.data);
+  }
+  return out;
+}
+
+/** Reads a chat block's `refs` encoded as JSON in the editor's string prop. */
+export function parseBlockRefsJson(raw: string): BlockRef[] {
+  if (raw.trim() === "") return [];
+  try {
+    return parseBlockRefsValue(parseJson(raw));
+  } catch {
+    return [];
+  }
+}
+
+const LegacyLookAtScreenSchema = z.object({
+  page_id: z.string().optional(),
+  page: z.string().optional(),
+  library_item: z
+    .object({
+      id: z.string(),
+      title: z.string().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
+const LegacyItemDetailsSchema = z.object({
+  id: z.string(),
+  title: z.string().optional(),
+});
+
+/** Extracts recovered page/library references from a legacy tool result JSON string. */
+export function parseLegacyToolResultRefs(raw: string, toolName: string): ChatRef[] {
+  const out: ChatRef[] = [];
+  let parsed: unknown;
+  try {
+    parsed = parseJson(raw);
+  } catch {
+    return out;
+  }
+  if (toolName === "look_at_screen") {
+    const r = LegacyLookAtScreenSchema.safeParse(parsed);
+    if (!r.success) return out;
+    if (r.data.library_item && r.data.library_item.id) {
+      out.push({
+        kind: "library",
+        itemId: r.data.library_item.id,
+        title: r.data.library_item.title?.trim() || "Untitled",
+      });
+    }
+    if (r.data.page_id) {
+      const heading = r.data.page?.split("\n")[0]?.replace(/^#+\s*/, "").trim();
+      out.push({
+        kind: "page",
+        pageId: r.data.page_id,
+        title: heading || "Untitled",
+      });
+    }
+  } else if (toolName === "read_library_item") {
+    const r = LegacyItemDetailsSchema.safeParse(parsed);
+    if (r.success && r.data.id) {
+      out.push({
+        kind: "library",
+        itemId: r.data.id,
+        title: r.data.title?.trim() || "Untitled",
+      });
+    }
+  }
+  return out;
 }

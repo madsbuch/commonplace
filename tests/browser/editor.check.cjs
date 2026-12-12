@@ -374,102 +374,67 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     const left = await q(`SELECT (SELECT count(*) FROM library_items WHERE id = '${second}') AS items, (SELECT count(*) FROM library_files WHERE item_id = '${second}') AS files, (SELECT count(*) FROM authorships WHERE item_id = '${second}') AS ships`);
     check("removing an item removes its PDF and its authorships", left[0].items === 0 && left[0].files === 0 && left[0].ships === 0, JSON.stringify(left));
 
-    // Spec: CHAT-1, CHAT-3, CHAT-6, CHAT-7, ATL-1
+    // Spec: CHAT-1, CHAT-2, CHAT-3, CHAT-6, CHAT-7, CHAT-9, ATL-1
     const chat = (replies) => fetch(`${FAKE}/fake-chat`, { method: "POST", body: JSON.stringify({ replies }) });
     const requests = async () => (await fetch(`${FAKE}/fake-requests`)).json();
     const before = (await requests()).length;
-    await chat([{ tools: [{ name: "look_at_screen" }] }, { text: `It defines the identity: ${parent}.` }]);
+    await chat([{ tools: [{ name: "read_current_page" }] }, { text: `It defines the identity: ${parent}.` }]);
     await page.goto(url);
     await page.waitForTimeout(1200);
-    // Select a word in the editor, then move to the assistant to ask about it.
-    await page.locator(".bn-editor p", { hasText: "identity" }).first().click();
-    await page.evaluate(() => {
-      const p = [...document.querySelectorAll(".bn-editor p")].find((e) => e.textContent?.includes("identity"));
-      const walker = p ? document.createTreeWalker(p, NodeFilter.SHOW_TEXT) : null;
-      for (let n = walker?.nextNode(); n; n = walker?.nextNode()) {
-        const at = n.textContent?.indexOf("identity") ?? -1;
-        if (at >= 0) {
-          const r = document.createRange();
-          r.setStart(n, at);
-          r.setEnd(n, at + "identity".length);
-          const s = window.getSelection();
-          s?.removeAllRanges();
-          s?.addRange(r);
-          return;
-        }
-      }
-    });
-    await page.waitForTimeout(200);
-    await page.getByRole("button", { name: "Open the assistant" }).click();
-    await page.locator(".assistant textarea").fill("What is this page about?");
-    await page.locator(".assistant textarea").press("Enter");
+    // Insert a /chat block directly in the note page.
+    await page.locator(".bn-editor p").last().click();
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/chat");
+    await page.waitForTimeout(400);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(800);
+    await page.locator(".chat-block textarea").first().fill("What is this page about?");
+    await page.locator(".chat-block textarea").first().press("Enter");
     await page.waitForTimeout(2500);
     const asked = (await requests()).slice(before);
     const toolResult = JSON.stringify(asked[1]?.messages ?? []);
-    check("the assistant sees the page on screen and the block the cursor is in", toolResult.includes("# Simple types") && toolResult.includes("cursor_block"), JSON.stringify((asked[1]?.messages ?? []).filter((m) => m.role === "tool")).slice(0, 400) + ` | ${asked.length} requests`);
-    // Spec: ATL-1, ATL-6, ATL-7
-    const look = JSON.parse((asked[1]?.messages ?? []).find((m) => m.role === "tool")?.content ?? "{}");
-    check("it gets the address and what the app's addresses mean", look.address?.startsWith("/page/blk_") && look.addresses?.some((r) => r.address === "/page/<page id>"), JSON.stringify(look).slice(0, 200));
-    check("it sees what the author selected, kept after moving to the assistant", look.selection?.text === "identity" && look.selection?.in === "editor" && look.selection?.block_ids?.length === 1, JSON.stringify(look.selection));
-    const picture = JSON.stringify((asked[1]?.messages ?? []).filter((m) => m.role === "user").slice(-1));
-    check("a picture of the screen goes with the turn", picture.includes('"type":"image_url"') && picture.includes("data:image/jpeg"), picture.slice(0, 160));
-    check("an id in its answer shows as a chip with the title", (await page.locator(".assistant .entity-chip").allInnerTexts()).join() === "Simple types");
-    check("the tools it used are shown with the answer", (await page.locator(".assistant .chat-activity").innerText()).includes("the screen"));
+    check("the assistant reads the current page its chat block sits on", toolResult.includes("# Simple types"), JSON.stringify((asked[1]?.messages ?? []).filter((m) => m.role === "tool")).slice(0, 400) + ` | ${asked.length} requests`);
+    check("an id in its answer shows as a chip with the title", (await page.locator(".chat-block .entity-chip").allInnerTexts()).join().includes("Simple types"));
+    check("the tools it used are shown with the answer", (await page.locator(".chat-block .chat-activity").innerText()).includes("this page"));
     const chats1 = await q("SELECT id, title, messages FROM chats");
-    check("the chat is kept, titled by its first question", chats1.length === 1 && chats1[0].title === "What is this page about?" && JSON.parse(chats1[0].messages).length === 5, JSON.stringify(chats1.map((c) => c.title)));
-    check("the picture isn't kept in the chat", !chats1[0].messages.includes("data:image"));
+    check("the chat is kept, titled by its first question", chats1.length === 1 && chats1[0].title === "What is this page about?" && JSON.parse(chats1[0].messages).length === 4, JSON.stringify(chats1.map((c) => c.title)));
 
-    // Spec: ATL-1, ATL-3
+    // Spec: CHAT-3, ATL-1, ATL-3, ATL-7, ATL-11
     const libId = (await q("SELECT id FROM library_items LIMIT 1"))[0].id;
-    await chat([{ tools: [{ name: "look_at_screen" }, { name: "read_pdf_pages", arguments: { item_id: libId, from_page: 2, to_page: 3 } }] }, { text: "Done." }]);
+    await chat([
+      { tools: [{ name: "read_pdf_pages", arguments: { item_id: libId, from_page: 2, to_page: 3 } }, { name: "view_pdf_page", arguments: { item_id: libId, page: 1 } }] },
+      { text: "Done." },
+    ]);
     await page.goto(APP + "/library/" + libId);
     await page.waitForTimeout(1500);
-    // Select text in the PDF's text layer.
-    await page.waitForSelector(".textLayer span");
-    await page.evaluate(() => {
-      const span = [...document.querySelectorAll(".textLayer span")].find((e) => e.textContent?.includes("computable"));
-      if (!span?.firstChild) return;
-      const r = document.createRange();
-      r.selectNodeContents(span);
-      const s = window.getSelection();
-      s?.removeAllRanges();
-      s?.addRange(r);
-    });
-    await page.waitForTimeout(200);
-    await page.locator(".assistant textarea").fill("Explain the page I'm on.");
-    await page.locator(".assistant textarea").press("Enter");
+    await page.getByRole("button", { name: "Discuss" }).click();
+    await page.waitForURL(/\/page\/blk_/);
+    await page.waitForTimeout(1000);
+    await page.locator(".chat-block textarea").first().fill("Explain this PDF.");
+    await page.locator(".chat-block textarea").first().press("Enter");
     await page.waitForTimeout(2500);
     const libAsk = JSON.stringify((await requests()).slice(-1)[0]?.messages ?? []);
-    check("on a library item it sees the PDF page in view, with its text", libAsk.includes("pdf_page_in_view") && libAsk.includes("page 1"), libAsk.slice(-300));
-    check("it reads other pages of the PDF", libAsk.includes("page 3") && libAsk.includes("pages_in_pdf"));
-    check("it sees text selected in a PDF, and on which page", libAsk.includes('\\"in\\": \\"pdf\\"') && libAsk.includes("pdf_pages"), libAsk.match(/selection[^}]*}/)?.[0] ?? "");
+    check("a chat started via Discuss reads the linked PDF", libAsk.includes("page 3") && libAsk.includes("pages_in_pdf"));
+    check("view_pdf_page sends a rendered image of the requested PDF page", libAsk.includes('"type":"image_url"') && libAsk.includes("data:image/jpeg"), libAsk.slice(-240));
+    const chats2 = await q("SELECT id, title, messages FROM chats ORDER BY updated_at DESC LIMIT 1");
+    check("rendered PDF images aren't kept in the stored chat", !chats2[0].messages.includes("data:image"));
 
     // Spec: MEM-1, MEM-2, MEM-3, MEM-4
     await chat([{ tools: [{ name: "remember", arguments: { kind: "preference", text: "Be blunt about weak arguments." } }] }, { text: "Noted." }]);
-    await page.locator(".assistant textarea").fill("Remember: be blunt about weak arguments.");
-    await page.locator(".assistant textarea").press("Enter");
+    await page.locator(".chat-block textarea").first().fill("Remember: be blunt about weak arguments.");
+    await page.locator(".chat-block textarea").first().press("Enter");
     await page.waitForTimeout(2000);
     check("it keeps what it's asked to remember", (await q("SELECT text FROM assistant_memory"))[0]?.text === "Be blunt about weak arguments.");
-    await chat([{ text: "Hello again." }]);
-    await page.getByRole("button", { name: "New", exact: true }).click();
-    await page.waitForTimeout(300);
-    await page.locator(".assistant textarea").fill("Hi");
-    await page.locator(".assistant textarea").press("Enter");
-    await page.waitForTimeout(1500);
-    check("a new chat starts with the memory", JSON.stringify((await requests()).slice(-1)[0]?.messages ?? []).includes("Be blunt about weak arguments."));
     await page.goto(APP + "/memory");
     await page.waitForTimeout(800);
     check("the memory is shown on its own screen", (await page.locator(".memory-entry textarea").first().inputValue()) === "Be blunt about weak arguments.");
 
     // Spec: CHAT-2, CHAT-4
     await chat([{ error: "The model is having a bad day" }, { text: "Second time lucky." }]);
-    await page.goto(APP + "/chats");
+    const firstChatId = chats1[0].id;
+    await page.goto(APP + "/chats/" + firstChatId);
     await page.waitForTimeout(800);
-    check("the chats are listed", (await page.locator(".chat-row").count()) === 2);
-    await page.locator(".chat-row a", { hasText: "What is this page about?" }).click();
-    await page.waitForURL(/\/chats\/chat_/);
-    await page.waitForTimeout(800);
-    check("a chat has its own address, and shows its thread", (await page.locator(".chat-screen .assistant-turn").count()) >= 6);
+    check("a chat block expands to its own full-screen address and shows its thread", (await page.locator(".chat-screen .assistant-turn").count()) >= 2);
     await page.locator(".chat-screen textarea").fill("And one more thing?");
     await page.locator(".chat-screen textarea").press("Enter");
     await page.waitForTimeout(1500);
@@ -481,16 +446,10 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("retrying answers the question", (await page.locator(".chat-screen").innerText()).includes("Second time lucky."));
 
     // Spec: CHAT-1, APP-12
-    await page.goto(APP + "/chats");
-    await page.waitForTimeout(600);
-    check("the chats list offers no deleting", (await page.locator(".library-list button").count()) === 0);
-    await page.locator(".chat-row a").first().click();
-    await page.waitForURL(/\/chats\/chat_/);
     await page.getByRole("button", { name: "More for this chat" }).click();
     await page.getByRole("menuitem", { name: "Delete chat" }).click();
     await page.getByRole("menuitem", { name: "Really delete this chat?" }).click();
-    await page.waitForURL(/\/chats$/);
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(800);
     check("a chat can be deleted, and the memory stays", (await q("SELECT count(*) AS n FROM chats"))[0].n === 1 && (await q("SELECT count(*) AS n FROM assistant_memory"))[0].n === 1);
 
     // Spec: APP-8
@@ -669,11 +628,14 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
 
     // Spec: CHAT-8
     await chat([{ text: `It's on [page 4](/library/${tocItem.id}#page=4).` }]);
-    if (await page.getByRole("button", { name: "Open the assistant" }).isVisible()) await page.getByRole("button", { name: "Open the assistant" }).click();
-    await page.locator(".assistant").getByRole("button", { name: "New", exact: true }).click();
-    await page.locator(".assistant textarea").fill("Where is the halting problem?");
-    await page.locator(".assistant textarea").press("Enter");
-    await page.locator(".assistant a", { hasText: "page 4" }).click({ timeout: 5000 });
+    await page.goto(APP + "/library/" + tocItem.id);
+    await page.waitForTimeout(800);
+    await page.getByRole("button", { name: "Discuss" }).click();
+    await page.waitForURL(/\/page\/blk_/);
+    await page.waitForTimeout(800);
+    await page.locator(".chat-block textarea").first().fill("Where is the halting problem?");
+    await page.locator(".chat-block textarea").first().press("Enter");
+    await page.locator(".chat-block a", { hasText: "page 4" }).click({ timeout: 5000 });
     await page.waitForURL(/\/library\/lib_.*#page=4$/);
     await page.waitForTimeout(2500);
     check("an address in an answer opens in the app, at the page", (await page.locator(".pdf-toolbar").innerText()).includes("4 / 6"));
@@ -870,24 +832,24 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
 
     // Spec: ATL-10
     const before2 = (await (await fetch(`${FAKE}/fake-requests`)).json()).length;
-    await chat([{ tools: [{ name: "look_at_screen" }, { name: "read_section", arguments: { item_id: arx?.id, section_id: "S2.SS1" } }] }, { text: "It's about attention." }]);
-    if (await page.getByRole("button", { name: "Open the assistant" }).isVisible()) await page.getByRole("button", { name: "Open the assistant" }).click();
-    await page.locator(".assistant").getByRole("button", { name: "New", exact: true }).click();
-    await page.locator(".assistant textarea").fill("What is this section about?");
-    await page.locator(".assistant textarea").press("Enter");
+    await chat([{ tools: [{ name: "read_section", arguments: { item_id: arx?.id, section_id: "S2.SS1" } }] }, { text: "It's about attention." }]);
+    await page.getByRole("button", { name: "Discuss" }).click();
+    await page.waitForURL(/\/page\/blk_/);
+    await page.waitForTimeout(800);
+    await page.locator(".chat-block textarea").first().fill("What is this section about?");
+    await page.locator(".chat-block textarea").first().press("Enter");
     await page.waitForTimeout(2500);
     const toolMsgs = JSON.stringify(((await (await fetch(`${FAKE}/fake-requests`)).json()).slice(before2)[1]?.messages ?? []).filter((m) => m.role === "tool"));
-    check("the assistant sees the section in view, and reads a section with its maths as LaTeX", toolMsgs.includes("section_in_view") && toolMsgs.includes("S2.SS1") && toolMsgs.includes("softmax}(QK^{T})V"), toolMsgs.slice(0, 300));
+    check("the assistant reads a linked paper's HTML section with its maths as LaTeX", toolMsgs.includes("softmax}(QK^{T})V"), toolMsgs.slice(0, 300));
 
     // Spec: AI-7
     await chat([{ text: "Attention weighs every word against every other, and", cut: true }]);
-    await page.locator(".assistant textarea").fill("And then?");
-    await page.locator(".assistant textarea").press("Enter");
+    await page.locator(".chat-block textarea").first().fill("And then?");
+    await page.locator(".chat-block textarea").first().press("Enter");
     await page.waitForTimeout(2000);
     const lastAsk = (await (await fetch(`${FAKE}/fake-requests`)).json()).at(-1);
     check("the assistant asks for at most its share of tokens", lastAsk?.max_tokens === 16000, JSON.stringify(lastAsk?.max_tokens));
-    check("and an answer cut off there says so", (await page.locator(".assistant").innerText()).includes("Cut off: the answer reached the most it may run to"));
-    await page.getByRole("button", { name: "Close the assistant" }).click();
+    check("and an answer cut off there says so", (await page.locator(".chat-block").first().innerText()).includes("Cut off: the answer reached the most it may run to"));
 
     // Spec: LIB-23
     await page.goto(APP + "/library");

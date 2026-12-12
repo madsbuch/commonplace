@@ -1,26 +1,22 @@
 // ---------------------------------------------------------------------------
-// The assistant's tools: looking at the screen, reading the book and the
-// library, and keeping its memory. Every reading tool goes through
-// lib/lookup.ts, which has no writes (ATL-5); the only writes here are to
-// the memory (MEM-4).
+// The assistant's tools: strictly scoped to the page a chat sits on plus the
+// pages, blocks, and library items explicitly `@`-linked in the chat (ATL-1),
+// plus keeping its own memory (MEM-4). Every reading tool goes through
+// lib/lookup.ts, which has no writes (ATL-5).
 // ---------------------------------------------------------------------------
 
-import { currentSelection, currentView, ROUTES } from "./currentView";
-import { captureScreen } from "./screenshot";
+import type { ChatScope } from "./chatModel";
 import {
+  blockInfo,
   getItem,
   htmlSections,
   htmlSectionText,
-  institutionView,
   itemAuthors,
   itemPdfText,
-  blockInfo,
-  pageList,
   pageMarkdown,
-  pdfText,
-  personView,
-  searchLibrary,
-  searchLinkTargets,
+  renderPdfPageImage,
+  SCREENSHOT_WIDTH,
+  searchScopedLibrary,
 } from "./lookup";
 import { addMemory, deleteMemory, isMemoryKind, updateMemory } from "./memory";
 import type { ToolDef } from "./openrouter";
@@ -43,57 +39,52 @@ const int = (description: string) => ({ type: "integer", description });
 
 export const TOOLS: ToolDef[] = [
   {
-    name: "look_at_screen",
+    name: "read_current_page",
     description:
-      "What the author is looking at right now: a picture of the screen (when you can see images), its address and what the app's addresses mean, what the author has selected, and the page (with its content and the block the cursor is in), library item (with the text of the PDF page in view), person or institution on it. Use it whenever the author says 'this', 'here', 'this page', 'this paper' or 'what I selected'.",
+      "Reads the page this chat sits on, as Markdown with title first. Use it whenever the author refers to 'this', 'here', or 'this page', or uses an action button.",
     parameters: obj({}),
   },
-  { name: "list_pages", description: "Every page of the book: id, title and depth in the page tree.", parameters: obj({}) },
   {
     name: "read_page",
-    description: "A page of the book as Markdown, title first.",
+    description: "Reads one @-linked page of the book as Markdown, title first. Only pages in this chat's scope may be read.",
     parameters: obj({ page_id: str("The page's id (blk_…).") }, ["page_id"]),
   },
   {
-    name: "search_book",
-    description: "Pages whose title, and blocks whose text, contain the words. Returns page ids, and block ids with their text.",
-    parameters: obj({ query: str("Words to look for.") }, ["query"]),
-  },
-  {
-    name: "search_library",
-    description:
-      "Full-text search across papers, books, blog posts and Hacker News threads — titles, authors, institutions, tables of contents and document contents (all, newest first, for an empty query).",
-    parameters: obj({ query: str("Words to look for; may be empty.") }, ["query"]),
+    name: "read_block",
+    description: "Reads one block's text when that block (or its page) is in this chat's scope.",
+    parameters: obj({ block_id: str("The block's id (blk_…).") }, ["block_id"]),
   },
   {
     name: "read_library_item",
     description:
-      "A paper's or book's details: title, authors with their institutions (and ids), year, kind, page count, and its table of contents with the page each entry starts on (use it to pick pages for read_pdf_pages).",
-    parameters: obj({ item_id: str("The item's id (lib_…).") }, ["item_id"]),
+      "Details of an @-linked paper, book, blog post, or thread: title, authors with institutions, year, kind, page count, table of contents (use to pick pages for read_pdf_pages or view_pdf_page), and HTML text_sections.",
+    parameters: obj({ item_id: str("The linked item's id (lib_…).") }, ["item_id"]),
+  },
+  {
+    name: "search_linked_library",
+    description:
+      "Searches strictly across the library items @-linked in this chat using the full-text and semantic embeddings index, returning matching pages, sections, and excerpts.",
+    parameters: obj({ query: str("Words or concepts to search for inside the linked library items.") }, ["query"]),
   },
   {
     name: "read_pdf_pages",
-    description: `The text of pages of a paper's or book's PDF, at most ${PDF_PAGES_PER_READ} pages per call.`,
+    description: `The extracted text of pages of an @-linked PDF, at most ${PDF_PAGES_PER_READ} pages per call.`,
     parameters: obj(
-      { item_id: str("The item's id (lib_…)."), from_page: int("First page, from 1."), to_page: int("Last page, inclusive.") },
+      { item_id: str("The linked item's id (lib_…)."), from_page: int("First page, from 1."), to_page: int("Last page, inclusive.") },
       ["item_id", "from_page", "to_page"],
     ),
   },
   {
     name: "read_section",
     description:
-      "One section of a paper's HTML version (when read_library_item lists text_sections), as text with maths in LaTeX. Better than read_pdf_pages for papers that have one.",
-    parameters: obj({ item_id: str("The item's id (lib_…)."), section_id: str("A section's id, from text_sections.") }, ["item_id", "section_id"]),
+      "One section of an @-linked item's HTML version (when read_library_item lists text_sections), as text with maths in LaTeX.",
+    parameters: obj({ item_id: str("The linked item's id (lib_…)."), section_id: str("A section's id, from text_sections.") }, ["item_id", "section_id"]),
   },
   {
-    name: "read_person",
-    description: "A person in the library: every item they wrote, the institutions they were listed with, and who they wrote with.",
-    parameters: obj({ person_id: str("The person's id (person_…).") }, ["person_id"]),
-  },
-  {
-    name: "read_institution",
-    description: "An institution in the library: the items with an author listed there, and those authors.",
-    parameters: obj({ institution_id: str("The institution's id (institution_…).") }, ["institution_id"]),
+    name: "view_pdf_page",
+    description:
+      "Renders a visual screenshot of one page of an @-linked PDF (for diagrams, figures, plots, tables, or complex equations that extracted text loses).",
+    parameters: obj({ item_id: str("The linked PDF item's id (lib_…)."), page: int("1-based page number to render.") }, ["item_id", "page"]),
   },
   {
     name: "remember",
@@ -116,21 +107,26 @@ export const TOOLS: ToolDef[] = [
   },
 ];
 
-/** Short names for the tools, for "Checked pages · library" under an answer. */
+/** Short names for the tools, for "Checked this page · a PDF" under an answer (includes legacy tool names for migrated chats). */
 const TOOL_LABELS: Record<string, string> = {
-  look_at_screen: "the screen",
-  list_pages: "pages",
-  read_page: "pages",
-  search_book: "the book",
-  search_library: "the library",
-  read_library_item: "the library",
+  read_current_page: "this page",
+  read_page: "a linked page",
+  read_block: "a block",
+  read_library_item: "a linked source",
+  search_linked_library: "linked sources",
   read_pdf_pages: "a PDF",
-  read_section: "a paper",
-  read_person: "people",
-  read_institution: "institutions",
+  read_section: "a section",
+  view_pdf_page: "a PDF page image",
   remember: "memory",
   update_memory: "memory",
   forget: "memory",
+  // Display-only labels for historical transcripts migrated into "Earlier chats".
+  look_at_screen: "the screen",
+  list_pages: "pages",
+  search_book: "the book",
+  search_library: "the library",
+  read_person: "people",
+  read_institution: "institutions",
 };
 
 export function toolLabel(name: string): string {
@@ -157,161 +153,189 @@ function contentsLines(toc: readonly TocEntry[], depth = 0): string[] {
   return toc.flatMap((e) => [`${"  ".repeat(depth)}${e.title}${e.page !== null ? ` (p. ${e.page})` : ""}`, ...contentsLines(e.children, depth + 1)]);
 }
 
-async function itemDetails(id: string) {
-  const item = await getItem(id);
+/** Injectable lookup/memory operations (defaults to the live read-only lookup gateway). */
+export interface ToolDeps {
+  pageMarkdown: typeof pageMarkdown;
+  blockInfo: typeof blockInfo;
+  getItem: typeof getItem;
+  itemAuthors: typeof itemAuthors;
+  htmlSections: typeof htmlSections;
+  htmlSectionText: typeof htmlSectionText;
+  itemPdfText: typeof itemPdfText;
+  searchScopedLibrary: typeof searchScopedLibrary;
+  renderPdfPageImage: typeof renderPdfPageImage;
+  addMemory: typeof addMemory;
+  updateMemory: typeof updateMemory;
+  deleteMemory: typeof deleteMemory;
+}
+
+const DEFAULT_DEPS: ToolDeps = {
+  pageMarkdown,
+  blockInfo,
+  getItem,
+  itemAuthors,
+  htmlSections,
+  htmlSectionText,
+  itemPdfText,
+  searchScopedLibrary,
+  renderPdfPageImage,
+  addMemory,
+  updateMemory,
+  deleteMemory,
+};
+
+async function itemDetails(id: string, deps: ToolDeps) {
+  const item = await deps.getItem(id);
   if (!item) return null;
-  const authors = await itemAuthors(id);
+  const authors = await deps.itemAuthors(id);
   return {
     id: item.id,
     title: item.title,
     year: item.year,
     kind: item.kind,
     pages: item.pages,
-    authors: authors.map((a) => ({ person_id: a.personId, name: a.name, institutions: a.institutions.map((i) => ({ institution_id: i.id, name: i.name })) })),
+    authors: authors.map((a) => ({
+      person_id: a.personId,
+      name: a.name,
+      institutions: a.institutions.map((i) => ({ institution_id: i.id, name: i.name })),
+    })),
     contents: item.toc === null ? "not read yet" : item.toc.length === 0 ? "the PDF has none" : contentsLines(item.toc).join("\n"),
     ...(item.arxivId ? { arxiv_id: item.arxivId } : {}),
     // Spec: ATL-10
-    text_sections: (await htmlSections(id)) ?? "none: it has no HTML version",
+    text_sections: (await deps.htmlSections(id)) ?? "none: it has no HTML version",
   };
 }
 
-// Spec: ATL-1, ATL-6
-async function lookAtScreen(): Promise<Record<string, unknown>> {
-  const v = currentView();
-  const sel = currentSelection();
-  const screen: Record<string, unknown> = {
-    screen: v.kind,
-    address: v.address,
-    addresses: ROUTES,
-    selection: sel
-      ? {
-          text: sel.text,
-          in: sel.in,
-          ...(sel.blockIds.length > 0 ? { block_ids: sel.blockIds } : {}),
-          ...(sel.pdfPages.length > 0 ? { pdf_pages: sel.pdfPages } : {}),
-        }
-      : null,
-  };
-  if ((v.kind === "page" || v.kind === "page-history") && v.id) {
-    const cursor = v.cursorBlockId ? await blockInfo(v.cursorBlockId) : null;
-    return {
-      ...screen,
-      page_id: v.id,
-      page: await pageMarkdown(v.id),
-      cursor_block: cursor && v.cursorBlockId ? { block_id: v.cursorBlockId, text: cursor.text } : null,
-    };
-  }
-  if (v.kind === "library-item" && v.id) {
-    const details = await itemDetails(v.id);
-    const inView = v.pdf && v.pdf.itemId === v.id ? v.pdf : null;
-    // Spec: ATL-10
-    const reading = v.html && v.html.itemId === v.id ? v.html : null;
-    if (reading) {
-      return {
-        ...screen,
-        library_item: details,
-        read_as: "text (its HTML version)",
-        section_in_view: { section_id: reading.anchor, ...((await htmlSectionText(v.id, reading.anchor)) ?? {}) },
-      };
-    }
-    return {
-      ...screen,
-      library_item: details,
-      pdf_page_in_view: inView?.page ?? null,
-      text_of_page_in_view: inView ? ((await pdfText(inView.doc, inView.page, inView.page))[0]?.text ?? "") : null,
-    };
-  }
-  if (v.kind === "person" && v.id) return { ...screen, person: await personView(v.id) };
-  if (v.kind === "institution" && v.id) return { ...screen, institution: await institutionView(v.id) };
-  return screen;
-}
-
-/** What a tool hands back: text for the model, and maybe a picture to show it. */
+/** What a tool hands back: text for the model, and optionally a rendered PDF page image. */
 export interface ToolResult {
   content: string;
   image?: string;
+  imageCaption?: string;
 }
 
-// Spec: ATL-1, ATL-2, ATL-3, ATL-4, ATL-5, MEM-4
-/** Runs one tool call; the result is text for the model (errors too, so it can recover). */
-export async function runTool(name: string, args: Record<string, unknown>, ctx: { canSeeImages: boolean } = { canSeeImages: false }): Promise<ToolResult> {
-  if (name === "look_at_screen") {
-    // Spec: ATL-1, ATL-7
-    try {
-      const looked = await lookAtScreen();
-      const image = ctx.canSeeImages ? await captureScreen() : null;
-      looked["picture"] = image
-        ? "A picture of the screen follows this result."
-        : ctx.canSeeImages
-          ? "The screen couldn't be drawn this time."
-          : "Your model can't read images, so there's no picture.";
-      return image ? { content: out(looked), image } : { content: out(looked) };
-    } catch (e) {
-      return { content: `The tool failed: ${e instanceof Error ? e.message : String(e)}` };
-    }
-  }
-  return { content: await runReadTool(name, args) };
+export interface ToolContext {
+  canSeeImages: boolean;
+  scope: ChatScope;
+  deps?: Partial<ToolDeps>;
 }
 
-async function runReadTool(name: string, args: Record<string, unknown>): Promise<string> {
+function unlinkedError(kind: string, id: string): string {
+  return `Access denied: ${kind} ${id || "(missing id)"} is not linked in this chat. Ask the author to @-link it if you need to read it.`;
+}
+
+// Spec: ATL-1, ATL-2, ATL-3, ATL-5, ATL-7, ATL-8, ATL-9, ATL-10, ATL-11, MEM-4
+/** Runs one tool call strictly within `ctx.scope`; errors return as text so the model can recover. */
+export async function runTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const deps: ToolDeps = { ...DEFAULT_DEPS, ...ctx.deps };
+  const { scope } = ctx;
+
   try {
     switch (name) {
-      case "list_pages":
-        return out(await pageList());
-      case "read_page": {
-        const md = await pageMarkdown(text(args["page_id"]));
-        return md ? out(md) : "No such page.";
+      case "read_current_page": {
+        if (!scope.currentPageId) return { content: "This chat is not attached to a note page." };
+        const md = await deps.pageMarkdown(scope.currentPageId);
+        return { content: md ? out(md) : "No such page." };
       }
-      case "search_book":
-        return out(
-          (await searchLinkTargets(text(args["query"]))).map((t) =>
-            t.blockId ? { block_id: t.blockId, page_id: t.pageId, page: t.title, text: t.snippet } : { page_id: t.pageId, title: t.title },
-          ),
-        );
-      case "search_library":
-        return out(
-          (await searchLibrary(text(args["query"]))).slice(0, 40).map((h) => ({
-            item_id: h.item.id,
-            title: h.item.title,
-            authors: h.item.authors,
-            year: h.item.year,
-            kind: h.item.kind,
-            ...(h.label ? { where: h.label } : {}),
-            ...(h.snippet ? { excerpt: h.snippet } : {}),
-          })),
-        );
-      case "read_library_item":
-        return out((await itemDetails(text(args["item_id"]))) ?? "No such item in the library.");
+      case "read_page": {
+        const id = text(args["page_id"]);
+        if (!id || !scope.pageIds.has(id)) return { content: unlinkedError("page", id) };
+        const md = await deps.pageMarkdown(id);
+        return { content: md ? out(md) : "No such page." };
+      }
+      case "read_block": {
+        const id = text(args["block_id"]);
+        if (!id) return { content: unlinkedError("block", id) };
+        const info = await deps.blockInfo(id);
+        if (!info) return { content: "No such block." };
+        const allowed = scope.blockIds.has(id) || (info.pageId !== null && scope.pageIds.has(info.pageId));
+        if (!allowed) return { content: unlinkedError("block", id) };
+        return { content: out({ block_id: id, page_id: info.pageId, type: info.type, text: info.text }) };
+      }
+      case "read_library_item": {
+        const id = text(args["item_id"]);
+        if (!id || !scope.libraryItemIds.has(id)) return { content: unlinkedError("library item", id) };
+        return { content: out((await itemDetails(id, deps)) ?? "No such item in the library.") };
+      }
+      case "search_linked_library": {
+        if (scope.libraryItemIds.size === 0) {
+          return { content: "No library items are linked in this chat yet. Ask the author to @-link a paper, book, or post first." };
+        }
+        const query = text(args["query"]);
+        const { hits, semanticUsed } = await deps.searchScopedLibrary(query, scope.libraryItemIds);
+        return {
+          content: out({
+            search_mode: semanticUsed ? "full-text + semantic" : "full-text",
+            linked_items: scope.libraryItemIds.size,
+            results: hits.slice(0, 40).map((h) => ({
+              item_id: h.item.id,
+              title: h.item.title,
+              authors: h.item.authors,
+              year: h.item.year,
+              kind: h.item.kind,
+              ...(h.label ? { where: h.label } : {}),
+              ...(h.loc ? { loc: h.loc } : {}),
+              ...(h.snippet ? { excerpt: h.snippet } : {}),
+            })),
+          }),
+        };
+      }
       case "read_pdf_pages": {
         const id = text(args["item_id"]);
+        if (!id || !scope.libraryItemIds.has(id)) return { content: unlinkedError("library item", id) };
         const from = Math.max(1, num(args["from_page"], 1));
         const to = Math.min(num(args["to_page"], from), from + PDF_PAGES_PER_READ - 1);
-        const r = await itemPdfText(id, from, to);
-        return out({ item_id: id, pages_in_pdf: r.pages, pages: r.text });
+        const r = await deps.itemPdfText(id, from, to);
+        return { content: out({ item_id: id, pages_in_pdf: r.pages, pages: r.text }) };
       }
       // Spec: ATL-10
       case "read_section": {
-        const s = await htmlSectionText(text(args["item_id"]), text(args["section_id"]) || null);
-        return s ? out(s) : "No such section: read_library_item lists an item's text_sections.";
+        const id = text(args["item_id"]);
+        if (!id || !scope.libraryItemIds.has(id)) return { content: unlinkedError("library item", id) };
+        const s = await deps.htmlSectionText(id, text(args["section_id"]) || null);
+        return { content: s ? out(s) : "No such section: read_library_item lists an item's text_sections." };
       }
-      case "read_person":
-        return out((await personView(text(args["person_id"]))) ?? "No such person in the library.");
-      case "read_institution":
-        return out((await institutionView(text(args["institution_id"]))) ?? "No such institution in the library.");
+      // Spec: ATL-7, ATL-8, ATL-11
+      case "view_pdf_page": {
+        const id = text(args["item_id"]);
+        if (!id || !scope.libraryItemIds.has(id)) return { content: unlinkedError("library item", id) };
+        const page = Math.max(1, num(args["page"], 1));
+        if (!ctx.canSeeImages) {
+          return {
+            content: out({
+              item_id: id,
+              page,
+              picture: "Your model can't read images, so no rendered page was attached. Use read_pdf_pages for the text instead.",
+            }),
+          };
+        }
+        const rendered = await deps.renderPdfPageImage(id, page, SCREENSHOT_WIDTH);
+        return {
+          content: out({
+            item_id: id,
+            page,
+            pages_in_pdf: rendered.pages,
+            width: rendered.width,
+            height: rendered.height,
+            picture: "A rendered image of this PDF page follows this result.",
+          }),
+          image: rendered.image,
+          imageCaption: `Rendered image of PDF page ${page} of ${id}, for view_pdf_page.`,
+        };
+      }
       case "remember": {
         const kind = args["kind"];
         const what = text(args["text"]);
-        if (!what) return "Nothing to remember: the text was empty.";
-        return `Remembered as ${await addMemory(isMemoryKind(kind) ? kind : "note", what)}.`;
+        if (!what) return { content: "Nothing to remember: the text was empty." };
+        return { content: `Remembered as ${await deps.addMemory(isMemoryKind(kind) ? kind : "note", what)}.` };
       }
       case "update_memory":
-        return (await updateMemory(text(args["memory_id"]), { text: text(args["text"]) })) ? "Updated." : "No such memory entry.";
+        return { content: (await deps.updateMemory(text(args["memory_id"]), { text: text(args["text"]) })) ? "Updated." : "No such memory entry." };
       case "forget":
-        return (await deleteMemory(text(args["memory_id"]))) ? "Forgotten." : "No such memory entry.";
+        return { content: (await deps.deleteMemory(text(args["memory_id"]))) ? "Forgotten." : "No such memory entry." };
       default:
-        return `There is no tool called ${name}.`;
+        return { content: `There is no tool called ${name}.` };
     }
   } catch (e) {
-    return `The tool failed: ${e instanceof Error ? e.message : String(e)}`;
+    return { content: `The tool failed: ${e instanceof Error ? e.message : String(e)}` };
   }
 }

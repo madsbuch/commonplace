@@ -12,6 +12,7 @@ import {
 } from "@blocknote/core";
 import type { DocBlock } from "../lib/bookModel";
 import { fieldsOf } from "../lib/guards";
+import { chat, chatBlockSpec } from "./chat";
 import { code, codeBlockSpec } from "./code";
 
 export { syntaxHighlighter } from "./code";
@@ -31,7 +32,7 @@ import { libraryLinkInlineSpec } from "./inline/libraryLink";
 import { dbId, editorId } from "./ids";
 import type { BlockType } from "./types";
 
-export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, code, quote, standout, math, lean, voice, page];
+export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, code, quote, standout, math, lean, voice, chat, page];
 
 export const schema = BlockNoteSchema.create({
   blockSpecs: {
@@ -46,6 +47,7 @@ export const schema = BlockNoteSchema.create({
     page: pageBlockSpec(),
     lean: leanBlockSpec(),
     voice: voiceBlockSpec(),
+    chatBlock: chatBlockSpec(),
     unknown: unknownBlockSpec(),
   },
   inlineContentSpecs: {

@@ -16,7 +16,11 @@ import { getItem, hasFile, hasHtml, isKind, KIND_NAMES, KINDS, LIBRARY_TABLES, r
 import type { TocEntry } from "../lib/schemas";
 import { useTablesVersion } from "../lib/live";
 import { beginningEntry, chapterAt, flatContents, listenEntries } from "../lib/audioModel";
+import { createNoteWithChatForItem } from "../lib/chatMigration";
+import { useAppLayout } from "../lib/chatPane";
+import { computeLayout, getViewportWidth } from "../lib/layout";
 import { listenFrom, makeSection, useReading } from "../lib/listening";
+import { pagePath } from "../lib/navigation";
 import { usePlayer } from "../lib/player";
 import { errorMessage } from "../lib/openrouter";
 import { note } from "../lib/diagnostics";
@@ -116,10 +120,10 @@ function DetailsInfo(props: { itemId: string }) {
 
 const CONTENTS_KEY = "library-contents-open";
 
-/** Whether the contents were open last time, on this device (on a phone they start closed). */
+/** Whether the contents were open last time, on this device (only starts open when `<main>` fits it pinned). */
 function contentsWanted(): boolean {
   try {
-    return localStorage.getItem(CONTENTS_KEY) !== "0" && !window.matchMedia("(max-width: 760px)").matches;
+    return localStorage.getItem(CONTENTS_KEY) !== "0" && computeLayout(getViewportWidth(), { chatPaneOpen: false }).tocMode === "pinned";
   } catch {
     return false;
   }
@@ -142,8 +146,14 @@ export default function LibraryItemPage() {
   const [item, setItem] = useState<LibraryItem | null | "missing">(null);
   const [fileHere, setFileHere] = useState<boolean | null>(null);
   const [htmlHere, setHtmlHere] = useState<boolean | null>(null);
+  const layout = useAppLayout();
   const [showDetails, setShowDetails] = useState(false);
+  const [discussing, setDiscussing] = useState(false);
   const [showContents, setShowContents] = useState(contentsWanted);
+  // If <main> becomes too narrow for a pinned TOC (e.g. a chat opens side by side), fold Contents out of the way.
+  useEffect(() => {
+    if (layout.tocMode === "overlay") setShowContents(false);
+  }, [layout.tocMode]);
   const [page, setPage] = useState(1);
   const [jump, setJump] = useState<{ itemId: string; page: number; seq: number } | null>(null);
 
@@ -180,7 +190,7 @@ export default function LibraryItemPage() {
   // Spec: LIB-25, LIB-26
   // Text or PDF: the address says; otherwise a phone reads text, a computer the PDF.
   const [viewParam, setView] = useQueryParam("view");
-  const phone = window.matchMedia("(max-width: 760px)").matches;
+  const phone = layout.compact;
   const hasPdf = fileHere === true || (item !== null && item !== "missing" && item.pages !== null);
   const view: "text" | "pdf" =
     htmlHere && (viewParam === "text" || (viewParam !== "pdf" && (phone || !hasPdf))) ? "text" : hasPdf || !htmlHere ? "pdf" : "text";
@@ -323,8 +333,8 @@ export default function LibraryItemPage() {
             const p = entry.page;
             setJump((j) => ({ itemId: id, page: p, seq: (j?.seq ?? 0) + 1 }));
           }
-          // On a phone the contents cover the page: get out of the way.
-          if (window.matchMedia("(max-width: 760px)").matches) setShowContents(false);
+          // When Contents overlays the reader, close it after jumping.
+          if (layout.tocMode === "overlay") setShowContents(false);
         }}
       />
     </aside>
@@ -372,6 +382,19 @@ export default function LibraryItemPage() {
           {item.title}
         </span>
         <div className="page-actions">
+          {/* Spec: CHAT-3 */}
+          <button
+            type="button"
+            disabled={discussing}
+            onClick={() => {
+              setDiscussing(true);
+              void createNoteWithChatForItem({ id: item.id, title: item.title })
+                .then(({ pageId }) => navigate(pagePath(pageId)))
+                .finally(() => setDiscussing(false));
+            }}
+          >
+            Discuss
+          </button>
           <button type="button" aria-pressed={showDetails} onClick={() => setShowDetails((s) => !s)}>
             Details
           </button>

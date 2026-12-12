@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Chat",
+  "summary": "An assistant conversation embedded as a block inside a page, expandable to full screen.",
+  "order": 10,
+  "description": "A chat block embeds a conversation with the writing assistant directly inside a page of notes. It sits as a compact scrollable card with a collapse toggle and an Expand button to open full screen at `/chats/<chat id>`. Its messages can `@`-link pages, blocks and library items, granting the assistant read, search and PDF screenshot access strictly to those linked items and the current page.",
+  "stories": [
+    {
+      "id": "US-35",
+      "as": "an author reading papers and taking notes on phone and desktop",
+      "want": "assistant chats to be blocks inside my pages that expand to full screen and read only what I @-link and the current page",
+      "soThat": "every conversation stays attached to my notes and sources instead of floating in a separate inbox",
+      "requirements": [
+        "#CHAT-1",
+        "#CHAT-2",
+        "#CHAT-3",
+        "#CHAT-9",
+        "#ATL-1",
+        "#ATL-11"
+      ]
+    }
+  ],
+  "requirements": [],
+  "related": [
+    "assistant/chats",
+    "assistant/tools"
+  ]
+}

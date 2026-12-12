@@ -1,8 +1,9 @@
-// The things an id can name in an assistant message (CHAT-7): a page or a
-// block, a library item, a person or an institution. Each has a title and an
-// address. Ids are TypeIDs, so the prefix says which.
+// The things an id can name in an assistant message or scope bar (CHAT-7, CHAT-9):
+// a page or a block, a library item, a person or an institution. Each has a
+// title and an address. Ids are TypeIDs, so the prefix says which.
 
 import { splitTypeIds } from "./ids";
+import { onTablesChanged } from "./live";
 import { blockInfo, getItem, institutionView, pageTitle, personView } from "./lookup";
 import { pagePath } from "./navigation";
 
@@ -13,21 +14,26 @@ export interface Entity {
   kind: "page" | "block" | "library item" | "person" | "institution";
 }
 
+export const ENTITY_TABLES = ["blocks", "library_items", "people", "institutions"] as const;
+
 const cache = new Map<string, Promise<Entity | null>>();
 
 async function resolveEntity(id: string): Promise<Entity | null> {
-  const prefix = id.slice(0, id.lastIndexOf("_"));
+  const cut = id.lastIndexOf("_");
+  if (cut <= 0) return null;
+  const prefix = id.slice(0, cut);
   if (prefix === "blk") {
     const b = await blockInfo(id);
     if (!b) return null;
-    if (b.type === "page") return { id, title: (await pageTitle(id)) ?? b.text, path: pagePath(id), kind: "page" };
+    if (b.type === "page") return { id, title: b.text || "Untitled", path: pagePath(id), kind: "page" };
     const page = b.pageId ? await pageTitle(b.pageId) : null;
     const snippet = b.text.length > 40 ? `${b.text.slice(0, 40)}…` : b.text;
-    return { id, title: page ? `${page} › ${snippet}` : snippet, path: b.pageId ? pagePath(b.pageId, id) : "/", kind: "block" };
+    const title = page && snippet ? `${page} › ${snippet}` : page || snippet || "Untitled";
+    return { id, title, path: b.pageId ? pagePath(b.pageId, id) : "/", kind: "block" };
   }
   if (prefix === "lib") {
     const item = await getItem(id);
-    return item ? { id, title: item.title, path: `/library/${id}`, kind: "library item" } : null;
+    return item ? { id, title: item.title || "Untitled", path: `/library/${id}`, kind: "library item" } : null;
   }
   if (prefix === "person") {
     const v = await personView(id);
@@ -40,11 +46,19 @@ async function resolveEntity(id: string): Promise<Entity | null> {
   return null;
 }
 
-/** What an id names, or null (cached for the session; titles change rarely). */
+/** What an id names, or null. Failed/missing lookups are not cached so newly created or synced items resolve immediately. */
 export function entityOf(id: string): Promise<Entity | null> {
   let p = cache.get(id);
   if (!p) {
-    p = resolveEntity(id).catch(() => null);
+    p = resolveEntity(id)
+      .then((e) => {
+        if (e === null && cache.get(id) === p) cache.delete(id);
+        return e;
+      })
+      .catch(() => {
+        if (cache.get(id) === p) cache.delete(id);
+        return null;
+      });
     cache.set(id, p);
   }
   return p;
@@ -54,5 +68,8 @@ export function entityOf(id: string): Promise<Entity | null> {
 export function clearEntityCache(): void {
   cache.clear();
 }
+
+// Keep cached entity titles fresh across page renames, new notes, and sync arrivals.
+onTablesChanged(ENTITY_TABLES, clearEntityCache);
 
 export { splitTypeIds };

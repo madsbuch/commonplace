@@ -10,6 +10,7 @@
 import { getDb, onDatabaseOpen } from "./db";
 import { notifyTablesChanged } from "./live";
 import { followAudio, resumeRecordings } from "./audio";
+import { migrateStandaloneChats } from "./chatMigration";
 import { followLeanChecks } from "./lean";
 import { startLibraryIndexing } from "./librarySearch";
 import { checkInstance, onSyncChanged, onSyncStatus, startSync } from "./sync";
@@ -31,6 +32,8 @@ onDatabaseOpen(async () => {
     .catch((e: unknown) => console.warn("Sync didn't start", e));
   // Spec: AUD-6
   resumeRecordings().catch((e: unknown) => console.warn("Recordings didn't resume", e));
+  // Spec: CHAT-1
+  migrateStandaloneChats().catch((e: unknown) => console.warn("Standalone chats didn't migrate", e));
   // Spec: SRCH-3, SRCH-4
   startLibraryIndexing();
 });

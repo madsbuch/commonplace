@@ -176,49 +176,67 @@ a {
 .muted {
   color: var(--muted);
 }
+/* Sidebar drawer mode (driven by src/lib/layout.ts: phone screens OR medium widths with a side-by-side chat pane) */
+.layout[data-sidebar="drawer"] .sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 20;
+  transform: translateX(-100%);
+  transition: transform 0.2s ease;
+  box-shadow: 0 0 24px rgb(0 0 0 / 0.2);
+}
+.layout[data-sidebar="drawer"].sidebar-open .sidebar {
+  transform: none;
+}
+.layout[data-sidebar="drawer"] .brand {
+  padding-left: 54px;
+}
+.layout[data-sidebar="drawer"] .sidebar .tree-header {
+  padding-left: 12px;
+}
+/* The menu button: an icon, centred in the 52px top bar where a screen has one. */
+.layout[data-sidebar="drawer"] .sidebar-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: fixed;
+  top: calc(6px + env(safe-area-inset-top));
+  left: 6px;
+  z-index: 30;
+  border: none;
+  padding: 0;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--fg);
+  border-radius: 10px;
+  width: 40px;
+  height: 40px;
+}
+.layout[data-sidebar="drawer"] .sidebar-toggle:active {
+  background: var(--hover);
+}
+.layout[data-sidebar="drawer"].sidebar-open .sidebar-scrim {
+  display: block;
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.3);
+  z-index: 15;
+}
+.layout[data-sidebar="drawer"] .screen {
+  padding-top: 56px;
+}
+.layout[data-sidebar="drawer"] .library-item-bar {
+  min-height: 52px;
+  padding-left: 52px;
+}
+
 @media (max-width: 760px) {
-  .sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 20;
-    transform: translateX(-100%);
-    transition: transform 0.2s ease;
-    box-shadow: 0 0 24px rgb(0 0 0 / 0.2);
-  }
-  .sidebar-open .sidebar {
-    transform: none;
-  }
-  .sidebar .tree-header {
-    padding-left: 44px;
-  }
-  /* The menu button: an icon, centred in the 52px top bar where a screen has one. */
-  .sidebar-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    position: fixed;
-    top: calc(6px + env(safe-area-inset-top));
-    left: 6px;
-    z-index: 30;
-    border: none;
-    padding: 0;
-    background: color-mix(in srgb, var(--bg) 82%, transparent);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    color: var(--fg);
-    border-radius: 10px;
-    width: 40px;
-    height: 40px;
-  }
-  .sidebar-toggle:active {
-    background: var(--hover);
-  }
   /* What's at the bottom stays above Android's navigation bar. */
   .main {
     padding-bottom: env(safe-area-inset-bottom);
   }
   .screen {
-    padding-top: 56px;
     /* Spec: BLK-6 — the width goes to the text. */
     padding-left: 14px;
     padding-right: 14px;
@@ -669,15 +687,6 @@ button.danger {
 .sidebar-scrim {
   display: none;
 }
-@media (max-width: 760px) {
-  .sidebar-open .sidebar-scrim {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: rgb(0 0 0 / 0.3);
-    z-index: 15;
-  }
-}
 
 /* Library */
 .library-screen.dropping {
@@ -960,10 +969,6 @@ button.danger {
   color: #b42318;
 }
 @media (max-width: 760px) {
-  .library-item-bar {
-    min-height: 52px;
-    padding-left: 52px;
-  }
   /* The title has the room: back is an arrow. */
   .library-item-bar .back-word {
     display: none;
@@ -1187,37 +1192,6 @@ button.danger {
   border-bottom: 1px solid var(--line);
 }
 
-/* The assistant beside every screen */
-.layout > .assistant {
-  height: 100%;
-  padding-top: env(safe-area-inset-top);
-}
-.dock-toggle {
-  position: fixed;
-  right: calc(16px + env(safe-area-inset-right));
-  bottom: calc(16px + env(safe-area-inset-bottom));
-  z-index: 25;
-  border-radius: 999px;
-  padding: 10px 16px;
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-  font-weight: 600;
-  box-shadow: 0 6px 18px rgb(0 0 0 / 0.2);
-}
-.dock-toggle:hover {
-  background: var(--accent);
-  filter: brightness(1.08);
-}
-@media (max-width: 760px) {
-  .layout > .assistant {
-    position: fixed;
-    inset: 0;
-    width: auto;
-    z-index: 40;
-    border-left: none;
-  }
-}
 .chat-screen {
   display: flex;
   flex-direction: column;
@@ -1523,12 +1497,6 @@ kbd {
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
-/* The assistant button */
-.dock-toggle {
-  gap: 6px;
-  padding: 9px 16px 9px 13px;
-}
-
 /* Buttons */
 .button-primary {
   border-radius: 8px;
@@ -1635,20 +1603,6 @@ kbd {
     animation: none;
   }
 }
-@media (max-width: 760px) {
-  .brand {
-    padding-left: 54px;
-  }
-  .sidebar .tree-header {
-    padding-left: 12px;
-  }
-  .sidebar-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-}
-
 /* Code blocks: always dark (the highlighting is a dark theme), but in the
    app's own ink, and set apart from the page in dark mode. */
 :root {
@@ -1873,6 +1827,7 @@ a.settings-row:hover {
 
 /* Spec: LIB-15 — a PDF's table of contents beside it */
 .library-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -1945,19 +1900,25 @@ a.settings-row:hover {
 .pdf-page-count {
   margin-right: auto;
 }
-@media (max-width: 760px) {
-  .toc-panel {
-    position: fixed;
-    inset: auto 0 0 0;
-    height: 70vh;
-    width: auto;
-    z-index: 45;
-    border-right: none;
-    border-top: 1px solid var(--line);
-    border-radius: 16px 16px 0 0;
-    box-shadow: var(--shadow);
-    padding-bottom: env(safe-area-inset-bottom);
-  }
+/* Library Contents overlay mode (driven by src/lib/layout.ts whenever <main> is narrower than minMainWithToc) */
+.layout[data-toc="overlay"] .toc-panel {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: min(280px, 85%);
+  z-index: 25;
+  box-shadow: var(--shadow);
+}
+.layout[data-compact="true"][data-toc="overlay"] .toc-panel {
+  position: fixed;
+  inset: auto 0 0 0;
+  height: 70vh;
+  width: auto;
+  z-index: 45;
+  border-right: none;
+  border-top: 1px solid var(--line);
+  border-radius: 16px 16px 0 0;
+  box-shadow: var(--shadow);
+  padding-bottom: env(safe-area-inset-bottom);
 }
 
 /* Spec: LIB-18, LIB-19, LIB-21 — reading a PDF */
@@ -2015,12 +1976,10 @@ a.settings-row:hover {
   .pdf-reading .pdf-toolbar {
     display: none;
   }
-  .sidebar-toggle,
-  .dock-toggle {
+  .sidebar-toggle {
     transition: opacity 160ms ease;
   }
-  .pdf-reading .sidebar-toggle,
-  .pdf-reading .dock-toggle {
+  .pdf-reading .sidebar-toggle {
     opacity: 0;
     pointer-events: none;
   }

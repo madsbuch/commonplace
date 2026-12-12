@@ -13,9 +13,11 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { replaceFragment } from "../lib/address";
+import { createNoteWithChatForItem } from "../lib/chatMigration";
 import { messageOf, note } from "../lib/diagnostics";
 import { removeItem, type LibraryItem } from "../lib/library";
 import { useTablesVersion } from "../lib/live";
+import { pagePath } from "../lib/navigation";
 import { readThread, refreshThread, THREAD_TABLES } from "../lib/threads";
 import { ago, earlierTexts, foundLine, isNew, parseHnId, threadTree, type SeenText, type StoredComment, type StoredThread, type ThreadNode } from "../lib/threadModel";
 import { hostOf } from "../lib/webModel";
@@ -134,6 +136,7 @@ export function ThreadScreen(props: { item: LibraryItem }) {
   const location = useLocation();
   const version = useTablesVersion(THREAD_TABLES);
   const [data, setData] = useState<{ thread: StoredThread | null; comments: StoredComment[]; texts: SeenText[] } | null>(null);
+  const [discussing, setDiscussing] = useState(false);
   useEffect(() => {
     let live = true;
     void readThread(item.id).then((d) => {
@@ -287,6 +290,19 @@ export function ThreadScreen(props: { item: LibraryItem }) {
           {item.title}
         </span>
         <div className="page-actions">
+          {/* Spec: CHAT-3 */}
+          <button
+            type="button"
+            disabled={discussing}
+            onClick={() => {
+              setDiscussing(true);
+              void createNoteWithChatForItem({ id: item.id, title: item.title })
+                .then(({ pageId }) => navigate(pagePath(pageId)))
+                .finally(() => setDiscussing(false));
+            }}
+          >
+            Discuss
+          </button>
           {/* Spec: LIB-8, LIB-33, APP-12 */}
           <MoreMenu
             label="More for this thread"

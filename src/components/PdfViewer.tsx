@@ -3,6 +3,7 @@ import { openPdf, renderTextLayer, type OpenPdf, type PdfDocument } from "../lib
 import { replaceFragment } from "../lib/address";
 import { setPdfInView } from "../lib/currentView";
 import { useNotedProblem } from "../lib/diagnostics";
+import { isCompactViewport } from "../lib/layout";
 
 /** How far outside the view a page starts rendering, so scrolling finds it drawn. */
 const RENDER_MARGIN = "1200px 0px";
@@ -14,14 +15,13 @@ export const DOUBLE_TAP_ZOOM = 2;
 /** The most pixels one page's canvas gets: zoomed far in, it draws at a lower density instead of running a phone out of memory. */
 const MAX_CANVAS_PIXELS = 12_000_000;
 const DOUBLE_TAP_MS = 300;
-const PHONE = "(max-width: 760px)";
 
 interface PageSize {
   width: number;
   height: number;
 }
 
-const isPhone = () => typeof window.matchMedia === "function" && window.matchMedia(PHONE).matches;
+const isPhone = () => isCompactViewport();
 
 // Spec: LIB-20
 const PAGE_KEY = (itemId: string) => `pdf-page:${itemId}`;
@@ -79,7 +79,7 @@ function PdfPage(props: { doc: PdfDocument; number: number; scale: number; size:
       const task = page.render({ canvas: c, viewport });
       cancel = () => task.cancel();
       await task.promise.catch(() => undefined);
-      // Spec: LIB-13, ATL-6
+      // Spec: LIB-13
       // The page's text over the picture, so it can be selected and copied.
       const layer = text.current;
       if (cancelled || !layer) return;

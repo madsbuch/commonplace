@@ -1,13 +1,10 @@
 /**
- * The open chat, driven outside React (CHAT-4): one module-level state
- * machine that owns the transcript, keeps going while no screen shows it,
- * saves after every round, and can retry a turn that failed. Screens only
- * subscribe and render. As in Tally.
- *
- * It holds whichever chat was last opened or started: the one the assistant
- * beside every screen shows (CHAT-3), remembered per device.
+ * Note-embedded chats, driven outside React (CHAT-4): a per-chat state map
+ * that owns each chat's transcript, keeps turns running while no screen shows
+ * them, saves after every round, and can retry a turn that failed. Multiple
+ * chat blocks on the same page subscribe independently to their own `chatId`.
  */
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import {
   ANSWERING_ELSEWHERE_MS,
   answeringElsewhereUntil,
@@ -19,11 +16,14 @@ import {
 } from "./assistant";
 import { getApiKey, getAssistantModel, loadCachedModels } from "./aiSettings";
 import { TOOLS, runTool, toolLabel } from "./assistantTools";
-import { chatVersion, createChat, deleteChat, getChat, lastChatId, rememberLastChat, saveChat, titleFrom } from "./chats";
+import { buildChatScope, type ChatScope } from "./chatModel";
+import { chatVersion, deleteChat, getChat, saveChat, titleFrom } from "./chats";
+import { flushOpenEditor } from "./editorBridge";
 import { onTablesChanged } from "./live";
+import { pageTitle } from "./lookup";
 import { listMemory, memoryNote } from "./memory";
 import { chatRound, errorMessage } from "./openrouter";
-import { parseToolArgs, type TranscriptMessage } from "./schemas";
+import { parseToolArgs, type ChatRef, type TranscriptMessage } from "./schemas";
 import { note } from "./diagnostics";
 import { beginWork } from "./work";
 
@@ -32,8 +32,8 @@ const MAX_ROUNDS = 16;
 
 export type RunStatus = "idle" | "running" | "error" | "elsewhere" | "no-key";
 
-export interface AssistantState {
-  chatId: string | null;
+export interface ChatSessionState {
+  chatId: string;
   title: string;
   messages: TranscriptMessage[];
   status: RunStatus;
@@ -42,29 +42,93 @@ export interface AssistantState {
   /** The tools used so far in the running turn. */
   activeTools: string[];
   error: string | null;
+  loaded: boolean;
 }
 
-let state: AssistantState = { chatId: null, title: "", messages: [], status: "idle", streaming: "", activeTools: [], error: null };
-const listeners = new Set<() => void>();
-let controller: AbortController | null = null;
-let elsewhereTimer: ReturnType<typeof setTimeout> | null = null;
-
-function set(patch: Partial<AssistantState>): void {
-  state = { ...state, ...patch };
-  for (const l of listeners) l();
+export interface ChatTurnContext {
+  pageId: string | null;
+  initialRefs?: readonly ChatRef[];
 }
 
-export function subscribeAssistant(fn: () => void): () => void {
-  listeners.add(fn);
-  return () => listeners.delete(fn);
+interface SessionEntry {
+  state: ChatSessionState;
+  listeners: Set<() => void>;
+  controller: AbortController | null;
+  elsewhereTimer: ReturnType<typeof setTimeout> | null;
+  loadPromise: Promise<void> | null;
 }
 
-export function getAssistantState(): AssistantState {
-  return state;
+const EMPTY_SESSION: ChatSessionState = {
+  chatId: "",
+  title: "",
+  messages: [],
+  status: "idle",
+  streaming: "",
+  activeTools: [],
+  error: null,
+  loaded: false,
+};
+
+const sessions = new Map<string, SessionEntry>();
+
+function entryFor(chatId: string): SessionEntry {
+  let entry = sessions.get(chatId);
+  if (!entry) {
+    entry = {
+      state: {
+        chatId,
+        title: "",
+        messages: [],
+        status: "idle",
+        streaming: "",
+        activeTools: [],
+        error: null,
+        loaded: false,
+      },
+      listeners: new Set(),
+      controller: null,
+      elsewhereTimer: null,
+      loadPromise: null,
+    };
+    sessions.set(chatId, entry);
+  }
+  return entry;
 }
 
-export function useAssistant(): AssistantState {
-  return useSyncExternalStore(subscribeAssistant, getAssistantState);
+function update(chatId: string, patch: Partial<ChatSessionState>): void {
+  const entry = entryFor(chatId);
+  entry.state = { ...entry.state, ...patch };
+  for (const fn of entry.listeners) fn();
+}
+
+export function subscribeChatSession(chatId: string | null, fn: () => void): () => void {
+  if (!chatId) return () => undefined;
+  const entry = entryFor(chatId);
+  entry.listeners.add(fn);
+  return () => {
+    entry.listeners.delete(fn);
+  };
+}
+
+export function getChatSessionState(chatId: string | null): ChatSessionState {
+  if (!chatId) return EMPTY_SESSION;
+  return entryFor(chatId).state;
+}
+
+/** Subscribes a React component to one chat's live transcript and run state. */
+export function useChatSession(chatId: string | null): ChatSessionState {
+  const snapshot = useSyncExternalStore(
+    (fn) => subscribeChatSession(chatId, fn),
+    () => getChatSessionState(chatId),
+  );
+  useEffect(() => {
+    if (!chatId) return;
+    const entry = entryFor(chatId);
+    if (!entry.state.loaded && !entry.loadPromise) {
+      void loadChatSession(chatId);
+    }
+  }, [chatId]);
+  return snapshot;
 }
 
 // Spec: CHAT-5
@@ -77,62 +141,61 @@ async function answeredElsewhere(chatId: string, messages: readonly TranscriptMe
   return until > Date.now() ? until : 0;
 }
 
-/** Shows `chatId`'s transcript as stored, and whether its last question waits for an answer. */
-async function load(chatId: string): Promise<void> {
-  const chat = await getChat(chatId);
-  if (!chat) {
-    if (state.chatId === chatId) set({ chatId: null, title: "", messages: [], status: "idle", error: null });
+/** Loads `chatId`'s stored transcript into its session entry. */
+export async function loadChatSession(chatId: string): Promise<void> {
+  const entry = entryFor(chatId);
+  if (entry.state.status === "running") return;
+  const p = (async () => {
+    const chat = await getChat(chatId);
+    if (!sessions.has(chatId)) return;
+    if (entry.state.status === "running") return;
+    if (!chat) {
+      update(chatId, { title: "", messages: [], status: "idle", streaming: "", activeTools: [], error: null, loaded: true });
+      return;
+    }
+    const until = await answeredElsewhere(chatId, chat.messages);
+    if (entry.elsewhereTimer) clearTimeout(entry.elsewhereTimer);
+    entry.elsewhereTimer = null;
+    if (until > 0) {
+      entry.elsewhereTimer = setTimeout(() => void loadChatSession(chatId), Math.min(until - Date.now() + 500, ANSWERING_ELSEWHERE_MS));
+    }
+    const unanswered = until === 0 && awaitsAnswer(chat.messages);
+    update(chatId, {
+      title: chat.summary.title,
+      messages: chat.messages,
+      status: until > 0 ? "elsewhere" : unanswered ? "error" : "idle",
+      error: unanswered ? (entry.state.status === "error" && entry.state.error ? entry.state.error : "This question wasn't answered.") : null,
+      streaming: "",
+      activeTools: [],
+      loaded: true,
+    });
+  })();
+  entry.loadPromise = p;
+  try {
+    await p;
+  } finally {
+    if (entry.loadPromise === p) entry.loadPromise = null;
+  }
+}
+
+async function ensureLoaded(chatId: string): Promise<void> {
+  const entry = entryFor(chatId);
+  if (entry.loadPromise) {
+    await entry.loadPromise;
     return;
   }
-  if (state.chatId !== chatId) return;
-  if (state.status === "running") return;
-  const until = await answeredElsewhere(chatId, chat.messages);
-  if (elsewhereTimer) clearTimeout(elsewhereTimer);
-  elsewhereTimer = null;
-  if (until > 0) {
-    // Re-check when the other device's time is up.
-    elsewhereTimer = setTimeout(() => void load(chatId), Math.min(until - Date.now() + 500, ANSWERING_ELSEWHERE_MS));
+  if (!entry.state.loaded) {
+    await loadChatSession(chatId);
   }
-  const unanswered = until === 0 && awaitsAnswer(chat.messages);
-  set({
-    title: chat.summary.title,
-    messages: chat.messages,
-    status: until > 0 ? "elsewhere" : unanswered ? "error" : "idle",
-    // A turn that failed here keeps its own reason; one found unanswered says so.
-    error: unanswered ? (state.status === "error" && state.error ? state.error : "This question wasn't answered.") : null,
-    streaming: "",
-    activeTools: [],
-  });
-}
-
-// Spec: CHAT-1, CHAT-3
-/** Makes `chatId` the open chat (the one the assistant beside every screen shows). */
-export async function openChat(chatId: string): Promise<void> {
-  if (state.chatId === chatId) return;
-  if (state.status === "running") controller?.abort();
-  set({ chatId, title: "", messages: [], status: "idle", streaming: "", activeTools: [], error: null });
-  void rememberLastChat(chatId);
-  await load(chatId);
-}
-
-/** Opens the chat last open on this device, if there is one. */
-export async function openLastChat(): Promise<void> {
-  if (state.chatId) return;
-  const last = await lastChatId();
-  if (last && (await getChat(last))) await openChat(last);
-}
-
-/** Starts a new chat and opens it; returns its id. */
-export async function newChat(): Promise<string> {
-  const id = await createChat();
-  await openChat(id);
-  return id;
 }
 
 export async function removeChat(chatId: string): Promise<void> {
-  if (state.chatId === chatId) {
-    controller?.abort();
-    set({ chatId: null, title: "", messages: [], status: "idle", streaming: "", activeTools: [], error: null });
+  const entry = sessions.get(chatId);
+  if (entry) {
+    entry.controller?.abort();
+    if (entry.elsewhereTimer) clearTimeout(entry.elsewhereTimer);
+    update(chatId, { title: "", messages: [], status: "idle", streaming: "", activeTools: [], error: null, loaded: true });
+    sessions.delete(chatId);
   }
   await deleteChat(chatId);
 }
@@ -141,18 +204,49 @@ async function persist(chatId: string, messages: TranscriptMessage[]): Promise<v
   const title = titleFrom(messages, actionLabel);
   // Spec: ATL-7
   await saveChat(chatId, title, forStorage(messages));
-  if (state.chatId === chatId) set({ title });
+  if (sessions.has(chatId)) update(chatId, { title });
 }
 
-// Spec: CHAT-4, ATL-5, MEM-2
-/** Runs the open chat's turn until the assistant answers, saving after every round. */
-async function runTurn(): Promise<void> {
-  const chatId = state.chatId;
-  if (!chatId) return;
+async function buildScopeNote(scope: ChatScope): Promise<string> {
+  const lines: string[] = ["Scope for this chat (the ONLY page, blocks, and library items your tools may read):"];
+  if (scope.currentPageId) {
+    const title = (await pageTitle(scope.currentPageId).catch(() => null)) ?? "Untitled";
+    lines.push(`- Current page: ${title} (${scope.currentPageId})`);
+  } else {
+    lines.push("- Current page: none (detached chat)");
+  }
+  const linkedPages = scope.refs.filter((r) => r.kind === "page");
+  if (linkedPages.length > 0) {
+    lines.push("- Linked pages / blocks:");
+    for (const r of linkedPages) {
+      if (r.kind !== "page") continue;
+      const loc = r.blockId ? `block ${r.blockId} on page ${r.pageId}` : r.pageId;
+      lines.push(`  - ${r.title || "Untitled"} (${loc})`);
+    }
+  }
+  const linkedItems = scope.refs.filter((r) => r.kind === "library");
+  if (linkedItems.length > 0) {
+    lines.push("- Linked library items:");
+    for (const r of linkedItems) {
+      if (r.kind !== "library") continue;
+      lines.push(`  - ${r.title || "Untitled"} (${r.itemId})`);
+    }
+  }
+  if (linkedPages.length === 0 && linkedItems.length === 0) {
+    lines.push("- Linked items: none yet. Ask the author to @-link any other page or library document you need.");
+  }
+  return lines.join("\n");
+}
+
+// Spec: CHAT-4, ATL-1, ATL-5, ATL-7, ATL-11, MEM-2
+/** Runs `chatId`'s current turn until the assistant answers, saving after every round. */
+async function runTurn(chatId: string, ctx: ChatTurnContext): Promise<void> {
+  const entry = entryFor(chatId);
+  await flushOpenEditor().catch(() => undefined);
   const key = await getApiKey();
   if (!key) {
     note("warning", "assistant", "A question waits: there's no OpenRouter key (Settings → AI and models).");
-    set({ status: "no-key", error: null });
+    update(chatId, { status: "no-key", error: null });
     return;
   }
   const model = await getAssistantModel();
@@ -161,84 +255,116 @@ async function runTurn(): Promise<void> {
   const listed = (await loadCachedModels().catch(() => null))?.models.find((m) => m.id === model);
   const modalities = listed?.architecture?.input_modalities;
   const canSeeImages = modalities ? modalities.includes("image") : true;
-  controller = new AbortController();
+  const controller = new AbortController();
+  entry.controller = controller;
   const signal = controller.signal;
-  let messages = [...state.messages];
-  set({ status: "running", streaming: "", activeTools: [], error: null });
+  let messages = [...entry.state.messages];
+  update(chatId, { status: "running", streaming: "", activeTools: [], error: null });
   // Spec: WORK-1, DIAG-1
-  // It carries on with the app out of sight; the diagnostics note how it went.
   const work = beginWork("assistant", `Answering “${titleFrom(messages, actionLabel)}” (${model})`);
   try {
     for (let round = 0; round < MAX_ROUNDS; round++) {
-      const memory = memoryNote(await listMemory());
-      const result = await chatRound(key, model, [...systemMessages(memory), ...compactTranscript(messages)], round === MAX_ROUNDS - 1 ? [] : TOOLS, {
-        feature: "assistant",
-        signal,
-        onText: (text) => {
-          if (state.chatId === chatId) set({ streaming: text });
+      const scope = buildChatScope(ctx.pageId, ctx.initialRefs ?? [], messages);
+      const [memory, scopeNote] = await Promise.all([listMemory().then(memoryNote), buildScopeNote(scope)]);
+      const result = await chatRound(
+        key,
+        model,
+        [...systemMessages(memory, scopeNote), ...compactTranscript(messages)],
+        round === MAX_ROUNDS - 1 ? [] : TOOLS,
+        {
+          feature: "assistant",
+          signal,
+          onText: (text) => {
+            if (sessions.has(chatId)) update(chatId, { streaming: text });
+          },
         },
-      });
+      );
       if (result.toolCalls.length === 0) {
         messages = [...messages, { role: "assistant", content: result.text }];
         await persist(chatId, messages);
-        if (state.chatId === chatId) set({ messages, status: "idle", streaming: "", activeTools: [] });
+        if (sessions.has(chatId)) update(chatId, { messages, status: "idle", streaming: "", activeTools: [] });
         work.done();
         return;
       }
       messages = [...messages, { role: "assistant", content: result.text.trim() || null, tool_calls: result.toolCalls }];
-      const pictures: string[] = [];
+      const pictures: { image: string; caption: string }[] = [];
       for (const call of result.toolCalls) {
-        if (state.chatId === chatId) set({ activeTools: [...new Set([...state.activeTools, toolLabel(call.function.name)])], streaming: "" });
-        const r = await runTool(call.function.name, parseToolArgs(call.function.arguments), { canSeeImages });
+        if (sessions.has(chatId)) {
+          update(chatId, { activeTools: [...new Set([...entry.state.activeTools, toolLabel(call.function.name)])], streaming: "" });
+        }
+        const r = await runTool(call.function.name, parseToolArgs(call.function.arguments), { canSeeImages, scope });
         messages = [...messages, { role: "tool", tool_call_id: call.id, content: r.content }];
-        if (r.image) pictures.push(r.image);
+        if (r.image) {
+          pictures.push({ image: r.image, caption: r.imageCaption ?? "Rendered PDF page image, for view_pdf_page." });
+        }
       }
-      // Spec: ATL-1, ATL-7
-      // Pictures go after the tool results, as the author's side of the round; they're never stored.
-      for (const image of pictures) {
-        messages = [...messages, { role: "user", content: "The picture of the screen, for look_at_screen.", attachment: "screenshot", image }];
+      // Spec: ATL-7, ATL-11
+      // Rendered PDF page images go after the tool results and are never persisted.
+      for (const pic of pictures) {
+        messages = [...messages, { role: "user", content: pic.caption, attachment: "screenshot", image: pic.image }];
       }
       await persist(chatId, messages);
-      if (state.chatId === chatId) set({ messages });
+      if (sessions.has(chatId)) update(chatId, { messages });
       if (signal.aborted) throw new Error("Stopped");
     }
   } catch (e) {
     if (signal.aborted) work.stopped();
     else work.failed(e);
     await persist(chatId, messages).catch(() => undefined);
-    if (state.chatId === chatId) {
-      set({ messages, status: "error", streaming: "", activeTools: [], error: signal.aborted ? "Stopped." : errorMessage(e) });
+    if (sessions.has(chatId)) {
+      update(chatId, {
+        messages,
+        status: "error",
+        streaming: "",
+        activeTools: [],
+        error: signal.aborted ? "Stopped." : errorMessage(e),
+      });
     }
   } finally {
-    // Ended once: whatever ended it otherwise has already said how.
     work.done();
-    controller = null;
+    if (entry.controller === controller) entry.controller = null;
   }
 }
 
-/** Sends the author's message (or an action) in the open chat, starting one if none is open. */
-export async function send(text: string, action?: string): Promise<void> {
-  if (state.status === "running" || state.status === "elsewhere") return;
-  const chatId = state.chatId ?? (await newChat());
-  const message: TranscriptMessage = action ? { role: "user", content: text, action } : { role: "user", content: text };
-  const messages = [...state.messages, message];
-  set({ messages });
+// Spec: CHAT-1, CHAT-4, CHAT-9
+/** Sends the author's message (with optional `@`-linked refs or action) in `chatId`. */
+export async function sendInChat(
+  chatId: string,
+  text: string,
+  opts: ChatTurnContext & { action?: string; refs?: readonly ChatRef[] },
+): Promise<void> {
+  await ensureLoaded(chatId);
+  const entry = entryFor(chatId);
+  if (entry.state.status === "running" || entry.state.status === "elsewhere") return;
+  const refs = opts.refs && opts.refs.length > 0 ? [...opts.refs] : undefined;
+  const message: TranscriptMessage = {
+    role: "user",
+    content: text,
+    ...(opts.action ? { action: opts.action } : {}),
+    ...(refs ? { refs } : {}),
+  };
+  const messages = [...entry.state.messages, message];
+  update(chatId, { messages });
   await persist(chatId, messages);
-  await runTurn();
+  await runTurn(chatId, opts);
 }
 
 // Spec: CHAT-4
-/** Runs the unanswered question again. */
-export async function retry(): Promise<void> {
-  if (state.status === "running" || !awaitsAnswer(state.messages)) return;
-  await runTurn();
+/** Runs the unanswered question in `chatId` again. */
+export async function retryInChat(chatId: string, ctx: ChatTurnContext): Promise<void> {
+  await ensureLoaded(chatId);
+  const entry = entryFor(chatId);
+  if (entry.state.status === "running" || !awaitsAnswer(entry.state.messages)) return;
+  await runTurn(chatId, ctx);
 }
 
-export function stop(): void {
-  controller?.abort();
+export function stopInChat(chatId: string): void {
+  sessions.get(chatId)?.controller?.abort();
 }
 
-// Another device's rounds arrive through sync: show them when not running here.
+// Another device's rounds arrive through sync: refresh every tracked idle session.
 onTablesChanged(["chats"], () => {
-  if (state.chatId && state.status !== "running") void load(state.chatId);
+  for (const [chatId, entry] of sessions) {
+    if (entry.state.status !== "running") void loadChatSession(chatId);
+  }
 });

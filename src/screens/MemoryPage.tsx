@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { InfoButton } from "../components/InfoButton";
+import { BackToSettings } from "../components/SettingsRows";
 import { useTablesVersion } from "../lib/live";
 import { deleteMemory, isMemoryKind, listMemory, MEMORY_KIND_NAMES, MEMORY_KINDS, updateMemory, addMemory, type MemoryEntry } from "../lib/memory";
 
@@ -56,9 +56,7 @@ export default function MemoryPage() {
 
   return (
     <div className="screen">
-      <Link to="/chats" className="back-link">
-        ← Chats
-      </Link>
+      <BackToSettings />
       <div className="with-info">
         <h1>Memory</h1>
         {/* Spec: APP-9 */}

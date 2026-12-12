@@ -6,13 +6,18 @@
 
 import { loadBlock, loadPage, loadPageTree, pageMarkdown, pageOfBlock, plainText, searchLinkTargets, type LinkTarget } from "./book";
 import { flattenTree, parseContent, parseProps, titleOf } from "./bookModel";
-import { getItem, listItems, readFile, readHtml, type LibraryItem } from "./library";
-import { getLibraryText, searchLibraryFts } from "./librarySearch";
+import { getItem, readFile, readHtml, type LibraryItem } from "./library";
+import { getLibraryText, searchLibraryHybrid } from "./librarySearch";
+import { searchLinkChoices, type LinkChoice, type LinkChoiceTarget } from "./linkMenu";
 import type { PdfDocument } from "./pdf";
 import { institutionView, itemAuthors, personView, type ItemAuthor } from "./people";
 
-export type { LibraryItem, LinkTarget, ItemAuthor };
-export { pageMarkdown, searchLinkTargets, getItem, itemAuthors, personView, institutionView };
+export type { LibraryItem, LinkTarget, ItemAuthor, LinkChoice, LinkChoiceTarget };
+export { pageMarkdown, searchLinkTargets, searchLinkChoices, getItem, itemAuthors, personView, institutionView };
+
+// Spec: ATL-8
+/** `assistant.screenshot-width` in the spec: max pixel width for rendered PDF page images. */
+export const SCREENSHOT_WIDTH = 1280;
 
 /** Every page, depth first: id, title, and depth in the tree. */
 export async function pageList(): Promise<{ id: string; title: string; depth: number }[]> {
@@ -40,37 +45,117 @@ export interface LibraryLookupHit {
   snippet?: string;
 }
 
-// Spec: SRCH-1, ATL-3
-/** Full-text search over library titles, authors, institutions and document contents (all items, newest first, when empty). */
-export async function searchLibrary(query: string): Promise<LibraryLookupHit[]> {
-  const q = query.trim();
-  const items = await listItems();
-  if (q === "") return items.map((item) => ({ item }));
-  try {
-    const fts = await searchLibraryFts(q, "all", 40);
-    if (fts.length > 0) {
-      const byId = new Map(items.map((i) => [i.id, i]));
-      const out: LibraryLookupHit[] = [];
-      for (const h of fts) {
-        const item = byId.get(h.itemId);
-        if (!item) continue;
-        const cleanSnippet = h.snippet.replace(/[\u0001\u0002]/g, "").trim();
-        out.push({
+function snippetAround(haystack: string, needle: string): string {
+  const idx = haystack.toLowerCase().indexOf(needle.toLowerCase());
+  if (idx < 0) return haystack.slice(0, 220).trim();
+  const start = Math.max(0, idx - 80);
+  const end = Math.min(haystack.length, idx + needle.length + 140);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < haystack.length ? "…" : "";
+  return `${prefix}${haystack.slice(start, end).replace(/\s+/g, " ").trim()}${suffix}`;
+}
+
+async function fallbackHitInItem(item: LibraryItem, query: string): Promise<LibraryLookupHit | null> {
+  const terms = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+  if (terms.length === 0) return null;
+
+  const meta = `${item.title} ${item.authors} ${item.year ?? ""}`;
+  if (terms.every((t) => meta.toLowerCase().includes(t))) {
+    return { item, label: "Details", snippet: meta.trim() };
+  }
+
+  const pages = await getLibraryText(item.id).catch(() => null);
+  if (pages && pages.length > 0) {
+    for (let i = 0; i < pages.length; i++) {
+      const pageText = pages[i] ?? "";
+      const lower = pageText.toLowerCase();
+      if (terms.every((t) => lower.includes(t))) {
+        return {
           item,
-          ...(h.label ? { label: h.label } : {}),
-          ...(h.loc ? { loc: h.loc } : {}),
-          ...(cleanSnippet ? { snippet: cleanSnippet } : {}),
-        });
+          loc: `page:${i + 1}`,
+          label: `p. ${i + 1}`,
+          snippet: snippetAround(pageText, terms[0] ?? query),
+        };
       }
-      if (out.length > 0) return out;
+    }
+  }
+
+  const sections = await htmlSections(item.id).catch(() => null);
+  if (sections && sections.length > 0) {
+    for (const sec of sections) {
+      const content = await htmlSectionText(item.id, sec.id).catch(() => null);
+      if (!content) continue;
+      const lower = content.text.toLowerCase();
+      if (terms.every((t) => lower.includes(t))) {
+        return {
+          item,
+          loc: `section:${sec.id}`,
+          label: sec.title || content.title || sec.id,
+          snippet: snippetAround(content.text, terms[0] ?? query),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+// Spec: ATL-1, ATL-3, SRCH-1, SRCH-4
+/**
+ * Searches strictly within the given linked library item ids using FTS5 and
+ * on-device semantic embeddings (when available), with a per-item scan
+ * fallback so linked items are never crowded out by unlinked library hits.
+ */
+export async function searchScopedLibrary(
+  query: string,
+  allowedItemIds: ReadonlySet<string>,
+): Promise<{ hits: LibraryLookupHit[]; semanticUsed: boolean }> {
+  if (allowedItemIds.size === 0) return { hits: [], semanticUsed: false };
+  const loaded = await Promise.all([...allowedItemIds].map((id) => getItem(id)));
+  const allowedItems = loaded.filter((item): item is LibraryItem => item !== null);
+  if (allowedItems.length === 0) return { hits: [], semanticUsed: false };
+
+  const q = query.trim();
+  if (q === "") {
+    return { hits: allowedItems.map((item) => ({ item })), semanticUsed: false };
+  }
+
+  const byId = new Map(allowedItems.map((i) => [i.id, i]));
+  const hits: LibraryLookupHit[] = [];
+  const seen = new Set<string>();
+  let semanticUsed = false;
+
+  try {
+    const hybrid = await searchLibraryHybrid(q, { limit: 200 });
+    semanticUsed = hybrid.semanticUsed;
+    for (const m of hybrid.matches) {
+      const item = byId.get(m.itemId);
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      const cleanSnippet = m.snippet.replace(/[\u0001\u0002]/g, "").trim();
+      hits.push({
+        item,
+        ...(m.label ? { label: m.label } : {}),
+        ...(m.loc ? { loc: m.loc } : {}),
+        ...(cleanSnippet ? { snippet: cleanSnippet } : {}),
+      });
     }
   } catch {
-    // Fall back to metadata substring search if FTS isn't available.
+    // Fall through to direct per-item text scan below.
   }
-  const lower = q.toLowerCase();
-  return items
-    .filter((i) => `${i.title} ${i.authors} ${i.year ?? ""}`.toLowerCase().includes(lower))
-    .map((item) => ({ item }));
+
+  for (const item of allowedItems) {
+    if (seen.has(item.id)) continue;
+    const extra = await fallbackHitInItem(item, q);
+    if (extra) {
+      seen.add(item.id);
+      hits.push(extra);
+    }
+  }
+
+  return { hits, semanticUsed };
 }
 
 /** The text of pages `from`..`to` (1-based, inclusive) of an open PDF. */
@@ -98,9 +183,48 @@ export async function itemPdfText(itemId: string, from: number, to: number): Pro
     return { pages: cached.length, text };
   }
   const { openPdf } = await import("./pdf");
-  const pdf = await openPdf(await readFile(itemId));
+  const pdf = await openPdf((await readFile(itemId)).slice());
   try {
     return { pages: pdf.doc.numPages, text: await pdfText(pdf.doc, from, to) };
+  } finally {
+    pdf.close();
+  }
+}
+
+// Spec: ATL-8, ATL-11
+/** Renders one 1-based page of a PDF item to a JPEG data URL, capped at `maxWidth` pixels wide. */
+export async function renderPdfPageImage(
+  itemId: string,
+  pageNumber: number,
+  maxWidth = SCREENSHOT_WIDTH,
+): Promise<{ image: string; pages: number; width: number; height: number }> {
+  const { openPdf } = await import("./pdf");
+  const bytes = await readFile(itemId);
+  const pdf = await openPdf(bytes.slice());
+  try {
+    const pages = pdf.doc.numPages;
+    if (pageNumber < 1 || pageNumber > pages) {
+      throw new Error(`Page ${pageNumber} is out of range: this PDF has ${pages} ${pages === 1 ? "page" : "pages"}.`);
+    }
+    const page = await pdf.doc.getPage(pageNumber);
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.min(2, maxWidth / Math.max(base.width, 1));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.min(maxWidth, Math.round(viewport.width)));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    await page.render({ canvas, viewport }).promise;
+    return {
+      image: canvas.toDataURL("image/jpeg", 0.85),
+      pages,
+      width: canvas.width,
+      height: canvas.height,
+    };
   } finally {
     pdf.close();
   }

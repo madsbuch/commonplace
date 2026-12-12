@@ -1,9 +1,9 @@
 {
   "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
   "title": "Chats",
-  "summary": "Conversations with the assistant are kept, synced, and can be opened beside any screen.",
+  "summary": "Conversations with the assistant live as chat blocks inside pages of the book, expandable side by side on wide screens or full screen.",
   "order": 1,
-  "description": "The assistant is a conversation that goes on: chats are kept and continued later, on any device, and the current one opens beside whatever the author is looking at.",
+  "description": "Every conversation with the assistant belongs in a page of the book as a chat block — right beside the notes, quotes and ideas it relates to — with no separate Chats section in the sidebar. A chat block sits compactly inline in a page and expands side by side with the content on wide screens (staying open when following links to PDFs or other notes while studying) or full screen on narrow screens.",
   "stories": [
     {
       "id": "US-13",
@@ -19,11 +19,13 @@
     },
     {
       "id": "US-14",
-      "as": "an author reading a paper or writing a page",
-      "want": "to ask the assistant about it without leaving it",
-      "soThat": "the question comes while the thought is fresh",
+      "as": "an author writing notes and reading papers",
+      "want": "chats to live directly inside my pages with explicit @-links to the pages and library items I want the assistant to read",
+      "soThat": "every chat stays grounded in its context and works smoothly on both phone and desktop",
       "requirements": [
+        "#CHAT-1",
         "#CHAT-3",
+        "#CHAT-9",
         "#ATL-1"
       ]
     }
@@ -31,15 +33,33 @@
   "requirements": [
     {
       "id": "CHAT-1",
-      "text": "Conversations with the assistant are kept as chats, which the author can reopen, continue and delete."
+      "text": "Conversations with the assistant are kept as chat blocks inside pages of the book (there is no standalone Chats section in the sidebar); each chat's transcript syncs, can be reopened, continued and deleted, and existing standalone chats are migrated into an \"Earlier chats\" page as chat blocks.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "Conversations with the assistant are kept as chats, which the author can reopen, continue and delete.",
+          "reason": "Standalone chats floated without context and the mobile Ask overlay felt cramped; chats now live solely as blocks inside pages.",
+          "date": "2026-12-12"
+        }
+      ]
     },
     {
       "id": "CHAT-2",
-      "text": "A chat has its own address, `/chats/<chat id>`."
+      "text": "A chat has its own full-screen address, `/chats/<chat id>`, with a link back to the page and block it sits in."
     },
     {
       "id": "CHAT-3",
-      "text": "The assistant opens beside any screen, on the chat that was last open."
+      "text": "Inside a page, a chat block shows as a compact scrollable card with a collapse toggle, an `@`-link composer, and an expand action that opens it side by side with the content on wide screens (staying open across linked PDFs and notes while studying) or full screen on narrow screens; from a library item, \"Discuss in a note\" creates a page with a chat block pre-linked to that item.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "The assistant opens beside any screen, on the chat that was last open.",
+          "reason": "Replaced the floating Ask dock and sidebar Chats screen with inline chat blocks inside pages (expandable side by side on wide screens or full screen on narrow screens) and a \"Discuss in a note\" action on library items.",
+          "date": "2026-12-12"
+        }
+      ]
     },
     {
       "id": "CHAT-4",
@@ -65,6 +85,17 @@
       "text": "An app address in an assistant message is a link that opens it in the app, such as a PDF at a page.",
       "related": [
         "#APP-10"
+      ]
+    },
+    {
+      "id": "CHAT-9",
+      "text": "In chat messages, the author can `@`-link pages, blocks and library items; each linked reference renders as a clickable chip, grants the assistant read access to that item, and counts as a backlink from that page to linked library items.",
+      "related": [
+        "#LNK-1",
+        "#LNK-4",
+        "#LNK-5",
+        "#LNK-6",
+        "#ATL-1"
       ]
     }
   ],

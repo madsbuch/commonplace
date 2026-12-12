@@ -499,11 +499,14 @@ export function libraryLinksIn(content: unknown): string[] {
   return out;
 }
 
-// Spec: LNK-6, QUOTE-3
-/** Every library item a block links to, in its body or a quote's attribution. */
+// Spec: LNK-6, QUOTE-3, CHAT-9
+/** Every library item a block links to, in its body, a quote's attribution, or a chat's refs. */
 export function blockLibraryLinks(content: unknown, props: Record<string, unknown>): string[] {
   const out = libraryLinksIn(content);
   for (const id of libraryLinksIn(props["attribution"])) {
+    if (!out.includes(id)) out.push(id);
+  }
+  for (const id of libraryLinksIn(props["refs"])) {
     if (!out.includes(id)) out.push(id);
   }
   return out;
@@ -572,6 +575,9 @@ export function toMarkdown(blocks: readonly DocBlock[], pageTitle: (id: string) 
       case PAGE_TYPE:
         lines.push(`${indent}[[${pageTitle(b.id)}]]`);
         break;
+      // Spec: CHAT-1
+      case "chat":
+        continue;
       case "paragraph":
         lines.push(`${indent}${text}`);
         break;

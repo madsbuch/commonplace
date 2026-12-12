@@ -11,10 +11,11 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { replaceFragment } from "../lib/address";
 import { setHtmlInView } from "../lib/currentView";
+import { isCompactViewport } from "../lib/layout";
 import { readablePaper, sectionsOf } from "../lib/paperHtml";
 import type { TocEntry } from "../lib/schemas";
 
-const isPhone = () => typeof window.matchMedia === "function" && window.matchMedia("(max-width: 760px)").matches;
+const isPhone = () => isCompactViewport();
 
 function anchors(toc: readonly TocEntry[], out: string[] = []): string[] {
   for (const e of toc) {

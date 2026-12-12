@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { installSelectionTracking, setPath } from "../lib/currentView";
-import { toggleDock, useDockOpen } from "../lib/dock";
+import { setPath } from "../lib/currentView";
+import { useAppLayout, useOpenChatPane } from "../lib/chatPane";
 import { setNavigate } from "../lib/navigation";
 import { takeShares } from "../lib/share";
-import { AssistantDock } from "./AssistantDock";
-import { ChatIcon, HeadphonesIcon, LibraryIcon, SearchIcon, SettingsIcon, SparkIcon } from "./Icons";
+import { ChatSidePane } from "./ChatSidePane";
+import { HeadphonesIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./Icons";
 import { LastSync } from "./LastSync";
 import { MiniPlayer } from "./MiniPlayer";
 import { Logo } from "./Logo";
@@ -19,15 +19,19 @@ export function Layout() {
   const [quick, setQuick] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const dock = useDockOpen();
+  const chatPane = useOpenChatPane();
+  const onChatScreen = location.pathname.startsWith("/chats/");
+  const layout = useAppLayout(onChatScreen);
+  const showChatPane = chatPane !== null && !onChatScreen;
+  useEffect(() => {
+    if (layout.sidebarMode === "pinned") setOpen(false);
+  }, [layout.sidebarMode]);
   useEffect(() => setNavigate((to) => void navigate(to)), [navigate]);
   // Spec: LIB-30
   // After navigate is set: what was shared opens the Library.
   useEffect(() => takeShares(), []);
-  // Spec: ATL-1
+  // Spec: APP-10
   useEffect(() => setPath(location.pathname, `${location.pathname}${location.search}${location.hash}`), [location.pathname, location.search, location.hash]);
-  // Spec: ATL-6
-  useEffect(() => installSelectionTracking(), []);
   // Spec: APP-7
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -39,12 +43,15 @@ export function Layout() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  // A chat on its own screen needs no assistant beside it.
-  const onChatScreen = location.pathname.startsWith("/chats/");
-  const showDock = dock && !onChatScreen;
 
   return (
-    <div className={[open ? "layout sidebar-open" : "layout", showDock ? "dock-open" : ""].join(" ")}>
+    <div
+      className={open ? "layout sidebar-open" : "layout"}
+      data-sidebar={layout.sidebarMode}
+      data-chat-pane={layout.chatPaneMode}
+      data-toc={layout.tocMode}
+      data-compact={layout.compact ? "true" : "false"}
+    >
       <button type="button" className="sidebar-toggle" aria-label="Pages" onClick={() => setOpen((o) => !o)}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
           <path d="M4 7h16M4 12h16M4 17h16" />
@@ -74,10 +81,6 @@ export function Layout() {
             <LibraryIcon />
             Library
           </NavLink>
-          <NavLink to="/chats">
-            <ChatIcon />
-            Chats
-          </NavLink>
           {/* Spec: AUD-1 */}
           <NavLink to="/audio">
             <HeadphonesIcon />
@@ -98,13 +101,7 @@ export function Layout() {
         <Outlet />
       </main>
       <MiniPlayer />
-      {showDock ? <AssistantDock /> : null}
-      {!showDock && !onChatScreen ? (
-        <button type="button" className="dock-toggle" aria-label="Open the assistant" title="Assistant" onClick={toggleDock}>
-          <SparkIcon />
-          Ask
-        </button>
-      ) : null}
+      {showChatPane ? <ChatSidePane pane={chatPane} layout={layout} /> : null}
       <QuickOpen open={quick} onClose={() => setQuick(false)} />
     </div>
   );

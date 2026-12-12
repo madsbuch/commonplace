@@ -35,6 +35,7 @@ import {
   type PageNode,
   type RevisionRow,
   type RowWrite,
+  type Skeleton,
   type Snapshot,
 } from "./bookModel";
 
@@ -104,15 +105,18 @@ const SkeletonSchema = z.object({
 // Reading
 // ---------------------------------------------------------------------------
 
+/** Every live block's skeleton row (id, type, parentId, position, title). */
+export async function loadSkeleton(): Promise<Skeleton[]> {
+  const rows = await store({ op: "skeleton" });
+  return z
+    .array(SkeletonSchema)
+    .parse(rows)
+    .map((r) => ({ id: r.id, type: r.type, parentId: r.parent_id, position: r.position, title: r.title }));
+}
+
 /** The book's pages as a tree. */
 export async function loadPageTree(): Promise<PageNode[]> {
-  const rows = await store({ op: "skeleton" });
-  return pageTree(
-    z
-      .array(SkeletonSchema)
-      .parse(rows)
-      .map((r) => ({ id: r.id, type: r.type, parentId: r.parent_id, position: r.position, title: r.title })),
-  );
+  return pageTree(await loadSkeleton());
 }
 
 /** One block's row, deleted or not. */
@@ -341,6 +345,14 @@ function snapshotOfRow(r: BlockRow): Snapshot {
 /** A new page at the end of `parentPageId` (or of the top level). Returns its id. */
 export async function createPage(parentPageId: string | null, title = ""): Promise<string> {
   const id = newId("blocks");
+  await createPageWithId(id, parentPageId, title);
+  return id;
+}
+
+/** Creates a page with a specific id if no row with that id exists (deleted or live). */
+export async function createPageWithId(id: string, parentPageId: string | null, title: string): Promise<boolean> {
+  const existing = await loadBlock(id);
+  if (existing !== null) return false;
   const at = nowIso();
   const w: RowWrite = {
     id,
@@ -353,7 +365,54 @@ export async function createPage(parentPageId: string | null, title = ""): Promi
   };
   await upsertBlock(w, at);
   await writeRevision(id, parentPageId, w, false, at);
-  return id;
+  return true;
+}
+
+/** Creates a non-page block with a specific id at the end of `parentId` if no row with that id exists. */
+export async function createBlockWithId(opts: {
+  id: string;
+  type: string;
+  parentId: string;
+  pageId: string;
+  props: Record<string, unknown>;
+  content: unknown;
+}): Promise<boolean> {
+  const existing = await loadBlock(opts.id);
+  if (existing !== null) return false;
+  const at = nowIso();
+  const w: RowWrite = {
+    id: opts.id,
+    isNew: true,
+    type: opts.type,
+    parentId: opts.parentId,
+    position: await endPosition(opts.parentId),
+    props: canonical(opts.props),
+    content: canonical(opts.content),
+  };
+  await upsertBlock(w, at);
+  await writeRevision(opts.id, opts.pageId, w, false, at);
+  return true;
+}
+
+// Spec: CHAT-1, CHAT-9
+/** Updates a `chat` block's stored props outside the editor (e.g. from the full-screen chat view). */
+export async function updateChatBlockProps(
+  blockId: string,
+  patch: { chatId?: string; collapsed?: boolean; refs?: unknown[] },
+): Promise<boolean> {
+  const row = await loadBlock(blockId);
+  if (!row || row.type !== "chat" || row.deletedAt !== null) return false;
+  const props = { ...parseProps(row.props) };
+  if (patch.chatId !== undefined) props["chatId"] = patch.chatId;
+  if (patch.collapsed !== undefined) props["collapsed"] = patch.collapsed;
+  if (patch.refs !== undefined) props["refs"] = patch.refs;
+  const nextProps = canonical(props);
+  if (nextProps === canonical(parseProps(row.props))) return true;
+  const at = nowIso();
+  const s: Snapshot = { ...snapshotOfRow(row), props: nextProps };
+  await store({ op: "set_props", id: blockId, props: nextProps, at });
+  await writeRevision(blockId, await pageOfBlock(blockId), s, false, at);
+  return true;
 }
 
 /** Gives a page a new title. */

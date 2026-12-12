@@ -18,7 +18,6 @@ const LibraryPage = lazy(() => import("./screens/LibraryPage"));
 const LibraryItemPage = lazy(() => import("./screens/LibraryItemPage"));
 const PersonPage = lazy(() => import("./screens/PersonPage"));
 const InstitutionPage = lazy(() => import("./screens/InstitutionPage"));
-const ChatsPage = lazy(() => import("./screens/ChatsPage"));
 const ChatPage = lazy(() => import("./screens/ChatPage"));
 const MemoryPage = lazy(() => import("./screens/MemoryPage"));
 const AudioPage = lazy(() => import("./screens/AudioPage"));
@@ -35,7 +34,7 @@ function screen(node: ReactNode) {
  * - `/page/:id/history`: the page as it was
  * - `/library`, `/library/:id`: the papers and books, and one of them
  * - `/library/people/:id`, `/library/institutions/:id`: a person, an institution
- * - `/chats`, `/chats/:id`, `/memory`: the assistant's chats, one chat, its memory
+ * - `/chats/:id`, `/memory`: one chat block expanded full screen, and the assistant's memory
  * - `/audio`, `/audio/:id`: the audio library, and one recording in the player
  * - `/settings`, and nested in it `/settings/ai`, `/settings/lean`,
  *   `/settings/voice`, `/settings/sync`, `/settings/costs` and `/settings/diagnostics`
@@ -52,7 +51,6 @@ export const router = createBrowserRouter([
       { path: "/library/:id", element: screen(<LibraryItemPage />) },
       { path: "/library/people/:id", element: screen(<PersonPage />) },
       { path: "/library/institutions/:id", element: screen(<InstitutionPage />) },
-      { path: "/chats", element: screen(<ChatsPage />) },
       { path: "/chats/:id", element: screen(<ChatPage />) },
       { path: "/memory", element: screen(<MemoryPage />) },
       // Spec: AUD-1, AUD-12

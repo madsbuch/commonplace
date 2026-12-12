@@ -1,0 +1,78 @@
+import { describe, expect, test } from "bun:test";
+import { computeLayout, LAYOUT, SPLIT_CHAT_MIN_WIDTH, THREE_PANE_MIN_WIDTH } from "../src/lib/layout";
+
+describe("unified responsive layout width-budget solver", () => {
+  // Spec: CHAT-3
+  test("never squeezes <main> below minMainWithChat across every viewport width from 320px to 2000px", () => {
+    for (const desiredChatWidth of [200, LAYOUT.chatPaneDefault, 600, 1200]) {
+      for (let vw = 320; vw <= 2000; vw++) {
+        const closed = computeLayout(vw, { chatPaneOpen: false, desiredChatWidth });
+        expect(closed.chatPaneMode).toBe("none");
+        expect(closed.chatPaneWidth).toBe(0);
+        const closedSidebar = closed.sidebarMode === "pinned" ? LAYOUT.sidebarWidth : 0;
+        expect(closedSidebar + closed.mainWidth).toBe(vw);
+        if (closed.tocMode === "pinned") {
+          expect(closed.mainWidth).toBeGreaterThanOrEqual(LAYOUT.minMainWithToc);
+        }
+
+        const open = computeLayout(vw, { chatPaneOpen: true, desiredChatWidth });
+        if (open.chatPaneMode === "side") {
+          const openSidebar = open.sidebarMode === "pinned" ? LAYOUT.sidebarWidth : 0;
+          expect(open.mainWidth).toBeGreaterThanOrEqual(LAYOUT.minMainWithChat);
+          expect(open.chatPaneWidth).toBeGreaterThanOrEqual(LAYOUT.chatPaneMin);
+          expect(open.chatPaneWidth).toBeLessThanOrEqual(LAYOUT.chatPaneMax);
+          expect(openSidebar + open.mainWidth + open.chatPaneWidth).toBe(vw);
+          if (vw < THREE_PANE_MIN_WIDTH) {
+            expect(open.sidebarMode).toBe("drawer");
+          }
+        } else {
+          expect(open.chatPaneMode).toBe("overlay");
+          expect(vw).toBeLessThan(SPLIT_CHAT_MIN_WIDTH);
+        }
+        if (open.tocMode === "pinned") {
+          expect(open.mainWidth).toBeGreaterThanOrEqual(LAYOUT.minMainWithToc);
+        }
+      }
+    }
+  });
+
+  test("collapses sidebar to drawer at 980px when a chat is opened side by side so <main> keeps 560px", () => {
+    const before = computeLayout(980, { chatPaneOpen: false });
+    expect(before.sidebarMode).toBe("pinned");
+    expect(before.canSplitChat).toBe(true);
+    expect(before.mainWidth).toBe(980 - LAYOUT.sidebarWidth);
+
+    const split = computeLayout(980, { chatPaneOpen: true });
+    expect(split.sidebarMode).toBe("drawer");
+    expect(split.chatPaneMode).toBe("side");
+    expect(split.chatPaneWidth).toBe(LAYOUT.chatPaneDefault);
+    expect(split.mainWidth).toBe(980 - LAYOUT.chatPaneDefault);
+    expect(split.mainWidth).toBeGreaterThanOrEqual(LAYOUT.minMainWithChat);
+    expect(split.tocMode).toBe("overlay");
+  });
+
+  test("pins all three panes once viewport reaches THREE_PANE_MIN_WIDTH (1124px) and clamps chat width", () => {
+    const atEdge = computeLayout(THREE_PANE_MIN_WIDTH, { chatPaneOpen: true, desiredChatWidth: 500 });
+    expect(atEdge.sidebarMode).toBe("pinned");
+    expect(atEdge.chatPaneMode).toBe("side");
+    expect(atEdge.chatPaneWidth).toBe(LAYOUT.chatPaneMin);
+    expect(atEdge.mainWidth).toBe(LAYOUT.minMainWithChat);
+
+    const laptop = computeLayout(1360, { chatPaneOpen: true });
+    expect(laptop.sidebarMode).toBe("pinned");
+    expect(laptop.chatPaneMode).toBe("side");
+    expect(laptop.chatPaneWidth).toBe(LAYOUT.chatPaneDefault);
+    expect(laptop.mainWidth).toBe(1360 - LAYOUT.sidebarWidth - LAYOUT.chatPaneDefault);
+    expect(laptop.tocMode).toBe("overlay");
+
+    const desktop = computeLayout(1500, { chatPaneOpen: true });
+    expect(desktop.mainWidth).toBe(1500 - LAYOUT.sidebarWidth - LAYOUT.chatPaneDefault);
+    expect(desktop.tocMode).toBe("pinned");
+  });
+
+  test("uses full-screen chat expansion below SPLIT_CHAT_MIN_WIDTH", () => {
+    const narrow = computeLayout(SPLIT_CHAT_MIN_WIDTH - 1, { chatPaneOpen: true });
+    expect(narrow.canSplitChat).toBe(false);
+    expect(narrow.chatPaneMode).toBe("overlay");
+  });
+});

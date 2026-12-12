@@ -11,6 +11,8 @@ export const SETTING_KEYS = {
   lastPage: "last_page",
   /** The chat last open, which the assistant opens on (this device only). */
   lastChat: "last_chat",
+  /** Set to "1" once pre-existing standalone chats have been moved into "Earlier chats" (synced). */
+  chatsMigrated: "chats_migrated_v1",
 } as const;
 
 // Spec: tandem.SYN-15

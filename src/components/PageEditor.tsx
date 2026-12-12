@@ -21,6 +21,7 @@ import { fromEditorBlocks, schema, syntaxHighlighter, toEditorBlocks } from "../
 import { dbId, editorId } from "../blocks/ids";
 import { applySave, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
 import { planSave, type DocBlock, type Snapshot } from "../lib/bookModel";
+import { createChat } from "../lib/chats";
 import { searchLinkChoices } from "../lib/linkMenu";
 import { CurrentPageIdContext } from "../lib/pageContext";
 import { replaceFragment } from "../lib/address";
@@ -307,6 +308,26 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
             const [inserted] = editor.insertBlocks([{ type: "page", props: { title: "" } }], at, "after");
             if (!inserted) return;
             void flush().then(() => go(pagePath(dbId(inserted.id))));
+          },
+        },
+        // Spec: CHAT-1
+        {
+          title: "Chat",
+          subtext: "An assistant chat scoped to this page and @-linked items",
+          aliases: ["chat", "ask", "assistant", "ai", "discuss"],
+          group: "Book",
+          onItemClick: () => {
+            const at = editor.getTextCursorPosition().block;
+            const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;
+            void createChat().then((chatId) => {
+              const block = { type: "chatBlock" as const, props: { chatId, collapsed: false, refs: "[]" } };
+              const [inserted] = empty ? editor.replaceBlocks([at], [block]).insertedBlocks : editor.insertBlocks([block], at, "after");
+              if (!inserted) return;
+              setTimeout(() => {
+                const el = document.querySelector(`.bn-editor [data-id="${inserted.id}"] .chat-composer-input`);
+                if (el instanceof HTMLTextAreaElement) el.focus();
+              }, 50);
+            });
           },
         },
         // Spec: STAND-1, STAND-2
