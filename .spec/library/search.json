@@ -1,0 +1,86 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Library search",
+  "summary": "Full-text search across every device, with on-device semantic search computed on computers.",
+  "order": 2,
+  "description": "Every document in the library can be found by what is inside it, not only by its title or authors. Computers extract PDF text and compute on-device semantic embeddings in the background, syncing both to the book's other devices; phones stay light and search offline over the full-text index.",
+  "stories": [
+    {
+      "id": "US-34",
+      "as": "an author with a growing library of papers, books, posts and threads",
+      "want": "to search inside every document by keywords or meaning, without weighing down my phone",
+      "soThat": "I can find the exact passage or paper I remember in seconds",
+      "requirements": [
+        "#SRCH-1",
+        "#SRCH-2",
+        "#SRCH-3",
+        "#SRCH-4",
+        "#SRCH-5",
+        "#SRCH-6",
+        "#SRCH-7"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "SRCH-1",
+      "text": "Searching the library matches an item's title, authors, institutions, table of contents, arXiv identifier, and full text (PDF pages, HTML sections and discussion comments), ranked by relevance, offline on every platform in `app.platforms`.",
+      "related": [
+        "#APP-2",
+        "#LIB-1",
+        "#ATL-3"
+      ]
+    },
+    {
+      "id": "SRCH-2",
+      "text": "Each full-text match shows a highlighted excerpt from the passage that matched and opens the item directly at that page, section or comment.",
+      "related": [
+        "#LIB-22",
+        "#LIB-26",
+        "#LIB-31"
+      ]
+    },
+    {
+      "id": "SRCH-3",
+      "text": "Computers extract the text of each PDF's pages in the background and store it in the database so it syncs to every device of the book, phones included.",
+      "related": [
+        "#LIB-7",
+        "#WORK-1"
+      ]
+    },
+    {
+      "id": "SRCH-4",
+      "text": "On a computer with `search.embedding-model`, the app computes semantic embeddings of each item's passages on the device and combines semantic similarity with full-text ranking when searching. Nothing leaves the device other than downloading the model and syncing with the book's other devices.",
+      "related": [
+        "#WORK-1"
+      ]
+    },
+    {
+      "id": "SRCH-5",
+      "text": "Each item's semantic embeddings are stored compactly in the database and sync to the book's other devices, so another computer uses them without recomputing.",
+      "related": [
+        "#tandem.SYN-10"
+      ]
+    },
+    {
+      "id": "SRCH-6",
+      "text": "Phones never download or run the embedding model, and the app for phones carries no embedding runtime; phones search offline using the full-text index, including PDF text extracted by computers."
+    },
+    {
+      "id": "SRCH-7",
+      "text": "Settings has a Library search page (`/settings/search`) showing indexing coverage and, on computers, letting the author download or remove `search.embedding-model`.",
+      "related": [
+        "#APP-8",
+        "#APP-9"
+      ]
+    }
+  ],
+  "values": [
+    {
+      "id": "search.embedding-model",
+      "type": "text",
+      "value": "intfloat/multilingual-e5-small (quantized int8 ONNX)",
+      "description": "The on-device embedding model for semantic library search on computers, about 135 MB to download: 384-dimensional multilingual embeddings covering English, Danish and 98 other languages."
+    }
+  ]
+}

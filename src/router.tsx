@@ -11,6 +11,7 @@ const SettingsPage = lazy(() => import("./screens/SettingsPage"));
 const AiSettingsPage = lazy(() => import("./screens/AiSettingsPage"));
 const LeanSettingsPage = lazy(() => import("./screens/LeanSettingsPage"));
 const VoiceSettingsPage = lazy(() => import("./screens/VoiceSettingsPage"));
+const SearchSettingsPage = lazy(() => import("./screens/SearchSettingsPage"));
 const SyncPage = lazy(() => import("./screens/SyncPage"));
 const CostsPage = lazy(() => import("./screens/CostsPage"));
 const LibraryPage = lazy(() => import("./screens/LibraryPage"));
@@ -63,6 +64,8 @@ export const router = createBrowserRouter([
       { path: "/settings/lean", element: screen(<LeanSettingsPage />) },
       // Spec: VOICE-4
       { path: "/settings/voice", element: screen(<VoiceSettingsPage />) },
+      // Spec: SRCH-7
+      { path: "/settings/search", element: screen(<SearchSettingsPage />) },
       { path: "/settings/sync", element: screen(<SyncPage />) },
       { path: "/settings/costs", element: screen(<CostsPage />) },
       // Spec: DIAG-3

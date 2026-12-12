@@ -577,3 +577,87 @@ export function parseAttributionJson(raw: string): AttributionRun[] {
     return [];
   }
 }
+
+// ---------------------------------------------------------------------------
+// Library search and on-device semantic embeddings (SRCH-1 to SRCH-7)
+// ---------------------------------------------------------------------------
+
+// Spec: SRCH-4, SRCH-7
+export const EmbeddingModelStatusSchema = z.object({
+  name: z.string(),
+  present: z.boolean(),
+  bytes: z.number(),
+  received: z.number(),
+  downloading: z.boolean(),
+});
+export type EmbeddingModelStatus = z.infer<typeof EmbeddingModelStatusSchema>;
+
+export const EmbeddingModelEventSchema = z.object({
+  received: z.number(),
+  bytes: z.number(),
+  downloading: z.boolean(),
+  present: z.boolean().optional(),
+  error: z.string().nullable().optional(),
+});
+
+// Spec: SRCH-7
+export const SearchCoverageSchema = z.object({
+  totalItems: z.number(),
+  pdfItems: z.number(),
+  pdfTextItems: z.number(),
+  embeddedItems: z.number(),
+});
+export type SearchCoverage = z.infer<typeof SearchCoverageSchema>;
+
+export const EmbeddingStateSchema = z.object({
+  itemId: z.string(),
+  contentHash: z.string(),
+});
+export type EmbeddingState = z.infer<typeof EmbeddingStateSchema>;
+
+// Spec: SRCH-1, SRCH-2
+export const FtsHitSchema = z.object({
+  itemId: z.string(),
+  loc: z.string(),
+  label: z.string(),
+  snippet: z.string(),
+  score: z.number(),
+});
+export type FtsHit = z.infer<typeof FtsHitSchema>;
+
+// Spec: SRCH-4, SRCH-5
+export const VectorHitSchema = z.object({
+  itemId: z.string(),
+  loc: z.string(),
+  label: z.string(),
+  excerpt: z.string(),
+  score: z.number(),
+});
+export type VectorHit = z.infer<typeof VectorHitSchema>;
+
+// Spec: SRCH-3
+/** Stored JSON array of extracted PDF page texts, or null if malformed. */
+export function parseLibraryPages(raw: string | null): string[] | null {
+  if (raw === null) return null;
+  try {
+    const r = z.array(z.string()).safeParse(parseJson(raw));
+    return r.success ? r.data : null;
+  } catch {
+    return null;
+  }
+}
+
+const TokenizerJsonSchema = z.object({
+  added_tokens: z.array(z.object({ id: z.number(), content: z.string() })).optional(),
+  model: z.object({
+    unk_id: z.number().optional(),
+    vocab: z.array(z.unknown()),
+  }),
+});
+export type ParsedTokenizerJson = z.infer<typeof TokenizerJsonSchema>;
+
+// Spec: SRCH-4
+/** Parses Hugging Face `tokenizer.json` at the JSON boundary. */
+export function parseTokenizerJson(raw: string): ParsedTokenizerJson {
+  return TokenizerJsonSchema.parse(parseJson(raw));
+}

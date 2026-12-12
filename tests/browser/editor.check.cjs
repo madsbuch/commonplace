@@ -831,6 +831,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     });
     await page.goto(APP + "/library");
     await page.waitForTimeout(800);
+    await page.getByRole("button", { name: "Add to library" }).click();
     await page.getByLabel("arXiv number or web address").fill("arXiv:1706.03762v5");
     await page.getByRole("button", { name: "Add from arXiv" }).click();
     await page.waitForURL(/\/library\/lib_/, { timeout: 15000 });
@@ -891,6 +892,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     // Spec: LIB-23
     await page.goto(APP + "/library");
     await page.waitForTimeout(600);
+    await page.getByRole("button", { name: "Add to library" }).click();
     await page.getByLabel("arXiv number or web address").fill("https://arxiv.org/abs/1706.03762");
     await page.getByRole("button", { name: "Add from arXiv" }).click();
     await page.waitForURL(/\/library\/lib_/, { timeout: 15000 });
@@ -928,6 +930,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("the sidebar says how this device stands in sync", (await page.locator(".sidebar-sync").innerText().catch(() => "")).includes("Only on this device"));
     await page.goto(APP + "/library");
     await page.waitForTimeout(600);
+    await page.getByRole("button", { name: "Add to library" }).click();
     await page.getByLabel("arXiv number or web address").fill("2101.99999");
     await page.getByRole("button", { name: "Add from arXiv" }).click();
     await page.waitForTimeout(1500);
@@ -950,6 +953,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     });
     await page.goto(APP + "/library");
     await page.waitForTimeout(600);
+    await page.getByRole("button", { name: "Add to library" }).click();
     await page.getByLabel("arXiv number or web address").fill("blog.example.com/posts/on-compilers");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.waitForURL(/\/library\/lib_/, { timeout: 15000 });
@@ -968,6 +972,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.goto(APP + "/library");
     await page.waitForTimeout(600);
     check("the library lists it as a blog post from its site", (await page.locator(".library-row", { hasText: "On Compilers" }).innerText()).includes("Blog post · blog.example.com"));
+    await page.getByRole("button", { name: "Add to library" }).click();
     await page.getByLabel("arXiv number or web address").fill("https://blog.example.com/posts/on-compilers#front-ends");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.waitForURL(/\/library\/lib_/, { timeout: 15000 });
@@ -980,6 +985,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     });
     await page.goto(APP + "/library");
     await page.waitForTimeout(600);
+    await page.getByRole("button", { name: "Add to library" }).click();
     await page.getByLabel("arXiv number or web address").fill("https://spa.example.com/blog/loops");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.waitForURL(/\/library\/lib_/, { timeout: 15000 });
@@ -992,6 +998,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("the model reads the post and the page around it (where its date is)", spaRequest.includes("blog post in my library") && spaRequest.includes("Looping, paragraph 1") && spaRequest.includes("2026-11-23"), spaRequest.slice(0, 300));
     await page.goto(APP + "/library");
     await page.waitForTimeout(600);
+    await page.getByRole("button", { name: "Add to library" }).click();
     await page.getByLabel("arXiv number or web address").fill("https://nowhere.example.net/post");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.waitForTimeout(1500);
@@ -1000,6 +1007,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     // Spec: LIB-29
     await page.goto(APP + "/library");
     await page.waitForTimeout(600);
+    await page.getByRole("button", { name: "Add to library" }).click();
     await page.getByLabel("arXiv number or web address").fill("https://papers.example.com/files/on-loops.pdf");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.waitForURL(/\/library\/lib_/, { timeout: 15000 });
@@ -1044,6 +1052,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await hn([story, ada, bob, cy]);
     await page.goto(APP + "/library");
     await page.waitForTimeout(600);
+    await page.getByRole("button", { name: "Add to library" }).click();
     await page.getByLabel("arXiv number or web address").fill("https://news.ycombinator.com/item?id=4242");
     check("a Hacker News address is offered as one", (await page.getByRole("button", { name: "Add from Hacker News" }).count()) === 1);
     await page.getByRole("button", { name: "Add from Hacker News" }).click();

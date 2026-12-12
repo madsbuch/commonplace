@@ -266,6 +266,9 @@ export async function addFile(file: File, extra: Extra = {}): Promise<string> {
   // The model reads the rest in the background; the item is there meanwhile.
   const metadataAuthors = known ? known.authors.join(", ") : details.authors;
   void import("./libraryDetails").then(({ readDetails }) => readDetails(id, { bytes, metadataAuthors, ...(known ? { known } : {}) }));
+  // Spec: SRCH-3
+  // Computers extract full per-page PDF text in the background so every device searches inside it.
+  void import("./librarySearch").then(({ extractAndSavePdfText }) => extractAndSavePdfText(id, bytes)).catch(() => undefined);
   return id;
 }
 

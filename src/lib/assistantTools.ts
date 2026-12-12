@@ -61,7 +61,8 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "search_library",
-    description: "Papers, books and blog posts whose title or authors contain the words (all, newest first, for an empty query).",
+    description:
+      "Full-text search across papers, books, blog posts and Hacker News threads — titles, authors, institutions, tables of contents and document contents (all, newest first, for an empty query).",
     parameters: obj({ query: str("Words to look for; may be empty.") }, ["query"]),
   },
   {
@@ -269,7 +270,15 @@ async function runReadTool(name: string, args: Record<string, unknown>): Promise
         );
       case "search_library":
         return out(
-          (await searchLibrary(text(args["query"]))).slice(0, 40).map((i) => ({ item_id: i.id, title: i.title, authors: i.authors, year: i.year, kind: i.kind })),
+          (await searchLibrary(text(args["query"]))).slice(0, 40).map((h) => ({
+            item_id: h.item.id,
+            title: h.item.title,
+            authors: h.item.authors,
+            year: h.item.year,
+            kind: h.item.kind,
+            ...(h.label ? { where: h.label } : {}),
+            ...(h.snippet ? { excerpt: h.snippet } : {}),
+          })),
         );
       case "read_library_item":
         return out((await itemDetails(text(args["item_id"]))) ?? "No such item in the library.");

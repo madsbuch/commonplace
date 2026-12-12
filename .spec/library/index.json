@@ -361,6 +361,16 @@
         "#LIB-31",
         "#LIB-33"
       ]
+    },
+    {
+      "id": "LIB-36",
+      "text": "Adding to the library sits behind one button in the library header: opening it reveals the address field (for arXiv numbers, web pages, PDFs and Hacker News threads) and the file picker, while dropping files onto the library still adds them directly.",
+      "related": [
+        "#LIB-2",
+        "#LIB-23",
+        "#LIB-28",
+        "#LIB-31"
+      ]
     }
   ],
   "values": [

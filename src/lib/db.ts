@@ -185,6 +185,18 @@ export type StoreRequest =
   | { op: "pieces"; id: string }
   | { op: "listening"; id: string }
   | { op: "save_listening"; id: string; position: number; piece: string | null; at: string }
+  // Library search and indexing
+  | { op: "save_library_text"; itemId: string; pages: string; at: string }
+  | { op: "library_text"; itemId: string }
+  | { op: "items_missing_text" }
+  | {
+      op: "save_library_embeddings";
+      args: { itemId: string; model: string; contentHash: string; dims: number; chunks: string; vectorsB64: string; at: string };
+    }
+  | { op: "library_embedding_states"; model: string }
+  | { op: "library_search_coverage"; model: string }
+  | { op: "search_library_fts"; query: string; kind: string | null; limit: number }
+  | { op: "search_library_vectors"; model: string; query: number[]; kind: string | null; limit: number }
   // Threads
   | { op: "thread"; itemId: string }
   | { op: "comments"; itemId: string }

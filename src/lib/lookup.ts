@@ -7,6 +7,7 @@
 import { loadBlock, loadPage, loadPageTree, pageMarkdown, pageOfBlock, plainText, searchLinkTargets, type LinkTarget } from "./book";
 import { flattenTree, parseContent, parseProps, titleOf } from "./bookModel";
 import { getItem, listItems, readFile, readHtml, type LibraryItem } from "./library";
+import { getLibraryText, searchLibraryFts } from "./librarySearch";
 import type { PdfDocument } from "./pdf";
 import { institutionView, itemAuthors, personView, type ItemAuthor } from "./people";
 
@@ -32,10 +33,44 @@ export async function blockInfo(id: string): Promise<{ pageId: string | null; ty
   return { pageId: await pageOfBlock(id), type: row.type, text: plainText(parseContent(row.content)) };
 }
 
-/** Library items whose title or authors contain `query` (all of them, newest first, when it's empty). */
-export async function searchLibrary(query: string): Promise<LibraryItem[]> {
-  const q = query.trim().toLowerCase();
-  return (await listItems()).filter((i) => q === "" || `${i.title} ${i.authors} ${i.year ?? ""}`.toLowerCase().includes(q));
+export interface LibraryLookupHit {
+  item: LibraryItem;
+  label?: string;
+  loc?: string;
+  snippet?: string;
+}
+
+// Spec: SRCH-1, ATL-3
+/** Full-text search over library titles, authors, institutions and document contents (all items, newest first, when empty). */
+export async function searchLibrary(query: string): Promise<LibraryLookupHit[]> {
+  const q = query.trim();
+  const items = await listItems();
+  if (q === "") return items.map((item) => ({ item }));
+  try {
+    const fts = await searchLibraryFts(q, "all", 40);
+    if (fts.length > 0) {
+      const byId = new Map(items.map((i) => [i.id, i]));
+      const out: LibraryLookupHit[] = [];
+      for (const h of fts) {
+        const item = byId.get(h.itemId);
+        if (!item) continue;
+        const cleanSnippet = h.snippet.replace(/[\u0001\u0002]/g, "").trim();
+        out.push({
+          item,
+          ...(h.label ? { label: h.label } : {}),
+          ...(h.loc ? { loc: h.loc } : {}),
+          ...(cleanSnippet ? { snippet: cleanSnippet } : {}),
+        });
+      }
+      if (out.length > 0) return out;
+    }
+  } catch {
+    // Fall back to metadata substring search if FTS isn't available.
+  }
+  const lower = q.toLowerCase();
+  return items
+    .filter((i) => `${i.title} ${i.authors} ${i.year ?? ""}`.toLowerCase().includes(lower))
+    .map((item) => ({ item }));
 }
 
 /** The text of pages `from`..`to` (1-based, inclusive) of an open PDF. */
@@ -50,6 +85,18 @@ export async function pdfText(doc: PdfDocument, from: number, to: number): Promi
 
 /** The text of pages of a library item's PDF, and how many pages it has. */
 export async function itemPdfText(itemId: string, from: number, to: number): Promise<{ pages: number; text: { page: number; text: string }[] }> {
+  // Spec: SRCH-3
+  // Use already-extracted text when present so phones and quick reads avoid opening pdf.js.
+  const cached = await getLibraryText(itemId).catch(() => null);
+  if (cached && cached.length > 0) {
+    const start = Math.max(1, from);
+    const end = Math.min(to, cached.length);
+    const text: { page: number; text: string }[] = [];
+    for (let n = start; n <= end; n++) {
+      text.push({ page: n, text: cached[n - 1] ?? "" });
+    }
+    return { pages: cached.length, text };
+  }
   const { openPdf } = await import("./pdf");
   const pdf = await openPdf(await readFile(itemId));
   try {

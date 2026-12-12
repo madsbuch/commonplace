@@ -6,9 +6,10 @@ import { loadUsageRows } from "../lib/aiUsage";
 import { useTablesVersion } from "../lib/live";
 import { listMemory } from "../lib/memory";
 import { copyLine, copyState, getSyncStatus, onSyncStatus } from "../lib/sync";
-import { ChatIcon, CostIcon, KeyIcon, LeanIcon, MicIcon, PulseIcon, SyncIcon } from "./Icons";
+import { ChatIcon, CostIcon, KeyIcon, LeanIcon, MicIcon, PulseIcon, SearchIcon, SyncIcon } from "./Icons";
 import { failuresSince } from "../lib/diagnostics";
 import { leanStatus, leanVersion, runsLean } from "../lib/lean";
+import { runsEmbeddings, useEmbeddingModel, useSearchCoverage } from "../lib/librarySearch";
 import { useVoiceModel } from "../lib/voice";
 import { ThemeSwitch } from "./ThemeSwitch";
 
@@ -39,6 +40,20 @@ export function SettingsRows() {
   // Spec: VOICE-8
   const { status: speech } = useVoiceModel();
   const voice = speech === null ? null : speech.present ? "Transcribed on this device" : speech.downloading ? "Downloading the speech model…" : "No speech model on this device yet";
+  // Spec: SRCH-6, SRCH-7
+  const { status: embedding } = useEmbeddingModel();
+  const coverage = useSearchCoverage();
+  const search = !runsEmbeddings()
+    ? coverage && coverage.pdfItems > 0
+      ? `Full-text offline · ${coverage.pdfTextItems} of ${coverage.pdfItems} PDFs indexed`
+      : "Full-text offline"
+    : embedding?.downloading
+      ? "Downloading the embedding model…"
+      : embedding?.present
+        ? coverage && coverage.totalItems > 0
+          ? `Full-text + semantic · ${coverage.embeddedItems} of ${coverage.totalItems} embedded`
+          : "Full-text + semantic on this computer"
+        : "Full-text · semantic model not downloaded";
   const version = useTablesVersion(["ai_usage", "assistant_memory", "settings", "diagnostics"]);
 
   useEffect(() => {
@@ -104,6 +119,7 @@ export function SettingsRows() {
       <Row to="/settings/ai" icon={<KeyIcon />} title="AI and models" line={ai} />
       <Row to="/settings/lean" icon={<LeanIcon />} title="Lean" line={lean} />
       <Row to="/settings/voice" icon={<MicIcon />} title="Voice notes" line={voice} />
+      <Row to="/settings/search" icon={<SearchIcon />} title="Library search" line={search} />
       <Row to="/settings/sync" icon={<SyncIcon />} title="Sync" line={sync} />
       <Row to="/settings/costs" icon={<CostIcon />} title="AI costs" line={spend} />
       <Row to="/memory" icon={<ChatIcon />} title="The assistant's memory" line={memory} />

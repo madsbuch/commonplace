@@ -56,9 +56,55 @@ function pdfjsResources(): Plugin {
   };
 }
 
+/**
+ * Serve onnxruntime-web's CPU WASM runtime from our own origin at /ort/,
+ * and copy it into desktop bundles only (phones never run embeddings, SRCH-6).
+ */
+// Spec: SRCH-4, SRCH-6
+function ortResources(): Plugin {
+  const require = createRequire(import.meta.url);
+  const distDir = join(dirname(require.resolve("onnxruntime-web/package.json")), "dist");
+  const files = ["ort-wasm-simd-threaded.wasm", "ort-wasm-simd-threaded.mjs"];
+  const base = "/ort/";
+  return {
+    name: "commonplace-ort-resources",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = (req.url ?? "").split("?")[0] ?? "";
+        if (!url.startsWith(base)) return next();
+        const name = decodeURIComponent(url.slice(base.length));
+        if (!files.includes(name)) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        const file = resolve(distDir, name);
+        void readFile(file).then(
+          (buf) => {
+            res.setHeader("Content-Type", name.endsWith(".wasm") ? "application/wasm" : "text/javascript");
+            res.end(buf);
+          },
+          () => {
+            res.statusCode = 404;
+            res.end();
+          },
+        );
+      });
+    },
+    async generateBundle() {
+      // Spec: SRCH-6
+      // The Android APK carries no embedding runtime.
+      if (process.env.TAURI_ENV_PLATFORM === "android") return;
+      for (const name of files) {
+        this.emitFile({ type: "asset", fileName: `ort/${name}`, source: await readFile(join(distDir, name)) });
+      }
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react(), pdfjsResources()],
+  plugins: [react(), pdfjsResources(), ortResources()],
 
   build: {
     // pdf.js and the editor are the large chunks; both load lazily with the

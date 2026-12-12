@@ -289,6 +289,45 @@ export const libraryFiles = sqliteTable("library_files", {
   data: blob("data", { mode: "buffer" }).notNull(),
 });
 
+// Spec: SRCH-3
+/**
+ * Extracted plain text of a library PDF: one row per item, `pages` as a JSON
+ * string array (1-based page N is index N-1). Extracted on computers and synced
+ * so every device, phones included, searches inside PDFs offline.
+ */
+export const libraryText = sqliteTable("library_text", {
+  itemId: text("item_id").primaryKey(),
+  pages: text("pages").notNull(),
+  extractedAt: text("extracted_at").notNull(),
+});
+
+// Spec: SRCH-4, SRCH-5
+/**
+ * Compact semantic embeddings of a library item's passages, computed on
+ * computers with `search.embedding-model` and synced so other computers use
+ * them without recomputing. `chunks` is JSON `[{ loc, label, excerpt }]`;
+ * `vectors` packs `[f32_le scale, i8 * dims]` per chunk in the same order.
+ */
+export const libraryEmbeddings = sqliteTable("library_embeddings", {
+  itemId: text("item_id").primaryKey(),
+  model: text("model").notNull(),
+  contentHash: text("content_hash").notNull(),
+  dims: integer("dims").notNull(),
+  chunks: text("chunks").notNull(),
+  vectors: blob("vectors", { mode: "buffer" }).notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+// Spec: SRCH-1
+/**
+ * Per-device record of what is indexed in the local FTS5 table `library_fts`,
+ * keyed by `item_id` with a fingerprint of its indexed content. Never synced.
+ */
+export const libraryIndexState = sqliteTable("library_index_state", {
+  itemId: text("item_id").primaryKey(),
+  fingerprint: text("fingerprint").notNull(),
+});
+
 // Spec: PPL-1, PPL-5
 /**
  * An author, linked from every item they wrote (`authorships`). Two people

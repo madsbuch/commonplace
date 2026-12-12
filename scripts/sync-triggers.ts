@@ -39,6 +39,16 @@ export const LOCAL_TABLES = [
   // What happened in the app on this device.
   // Spec: DIAG-1
   "diagnostics",
+  // Local full-text index of the library (FTS5 virtual table, its shadow
+  // tables, and per-item indexing fingerprints): rebuilt locally per device.
+  // Spec: SRCH-1
+  "library_index_state",
+  "library_fts",
+  "library_fts_data",
+  "library_fts_idx",
+  "library_fts_content",
+  "library_fts_docsize",
+  "library_fts_config",
 ];
 
 /**

@@ -127,6 +127,18 @@ diesel::table! {
 }
 
 diesel::table! {
+    library_embeddings (item_id) {
+        item_id -> Text,
+        model -> Text,
+        content_hash -> Text,
+        dims -> BigInt,
+        chunks -> Text,
+        vectors -> Binary,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
     library_files (item_id) {
         item_id -> Text,
         media_type -> Text,
@@ -144,6 +156,13 @@ diesel::table! {
 }
 
 diesel::table! {
+    library_index_state (item_id) {
+        item_id -> Text,
+        fingerprint -> Text,
+    }
+}
+
+diesel::table! {
     library_items (id) {
         id -> Text,
         kind -> Text,
@@ -157,6 +176,14 @@ diesel::table! {
         updated_at -> Text,
         toc -> Nullable<Text>,
         arxiv_id -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    library_text (item_id) {
+        item_id -> Text,
+        pages -> Text,
+        extracted_at -> Text,
     }
 }
 
@@ -374,9 +401,12 @@ diesel::allow_tables_to_appear_in_same_query!(
     diagnostics,
     institutions,
     lean_checks,
+    library_embeddings,
     library_files,
     library_html,
+    library_index_state,
     library_items,
+    library_text,
     listening,
     people,
     recording_files,

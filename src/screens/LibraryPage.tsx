@@ -4,6 +4,8 @@ import { useQueryParam } from "../lib/address";
 import { listInstitutions, listPeople, PEOPLE_TABLES, type Counted } from "../lib/people";
 import { CountedList } from "./PersonPage";
 import { addFile, isKind, KIND_NAMES, LIBRARY_TABLES, listItems, problemWith, sizeText, type Kind, type LibraryItem } from "../lib/library";
+import { searchLibraryHybrid, SEARCH_TABLES } from "../lib/librarySearch";
+import { itemHitUrl, splitHighlight, type LibrarySearchMatch } from "../lib/searchModel";
 import { useTablesVersion } from "../lib/live";
 import { importArxiv } from "../lib/arxiv";
 import { parseArxivId } from "../lib/arxivModel";
@@ -42,10 +44,37 @@ function Browse(props: { tab: "people" | "institutions"; query: string }) {
   );
 }
 
-// Spec: LIB-1, LIB-2
-/** The papers, books and posts: search, filter by kind, add PDFs by choosing or dropping them, or arXiv papers and posts by address. */
+// Spec: SRCH-2
+/** Renders a search hit's excerpt with highlighted matches and location badge. */
+function HitExcerpt(props: { match: LibrarySearchMatch }) {
+  const { match } = props;
+  const parts = splitHighlight(match.snippet);
+  const badge =
+    match.label || (match.via === "semantic" && !match.loc ? "Related" : "");
+  if (parts.length === 0 && !badge) return null;
+  return (
+    <span className="library-hit">
+      {badge ? (
+        <span className={match.via === "semantic" ? "library-hit-loc semantic" : "library-hit-loc"}>
+          {badge}
+          {match.via === "semantic" && match.label ? " · meaning" : ""}
+        </span>
+      ) : null}
+      {parts.map((part, idx) =>
+        part.hit ? (
+          <mark key={idx}>{part.text}</mark>
+        ) : (
+          <span key={idx}>{part.text}</span>
+        ),
+      )}
+    </span>
+  );
+}
+
+// Spec: LIB-1, LIB-2, LIB-36, SRCH-1, SRCH-2, SRCH-4
+/** The papers, books, posts and threads: full-text and semantic search, filter by kind, and compressed Add menu. */
 export default function LibraryPage() {
-  const version = useTablesVersion(LIBRARY_TABLES);
+  const version = useTablesVersion([...LIBRARY_TABLES, ...SEARCH_TABLES]);
   const navigate = useNavigate();
   const [items, setItems] = useState<LibraryItem[] | null>(null);
   // Spec: APP-10
@@ -59,7 +88,10 @@ export default function LibraryPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const addBoxRef = useRef<HTMLDivElement>(null);
+  const addressRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -71,36 +103,122 @@ export default function LibraryPage() {
     };
   }, [version]);
 
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return (items ?? []).filter(
-      (i) => (filter === "all" || i.kind === filter) && (q === "" || `${i.title} ${i.authors} ${i.year ?? ""}`.toLowerCase().includes(q)),
-    );
-  }, [items, query, filter]);
+  // Spec: LIB-36
+  // Close the compressed Add popover on outside click or Escape.
+  useEffect(() => {
+    if (!addOpen) return;
+    addressRef.current?.focus();
+    const onDown = (e: MouseEvent) => {
+      if (addBoxRef.current && e.target instanceof Node && !addBoxRef.current.contains(e.target)) {
+        setAddOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAddOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [addOpen]);
+
+  // Spec: SRCH-1, SRCH-2, SRCH-4
+  // When searching items, query FTS5 immediately and fuse desktop semantic hits.
+  const [searchMatches, setSearchMatches] = useState<LibrarySearchMatch[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const trimmedQuery = query.trim();
+
+  useEffect(() => {
+    if (tab !== "items" || trimmedQuery === "") {
+      setSearchMatches(null);
+      setSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
+    const timer = setTimeout(() => {
+      void searchLibraryHybrid(trimmedQuery, {
+        kind: filter,
+        limit: 50,
+        onFts: (ftsOnly) => {
+          if (!cancelled) setSearchMatches(ftsOnly);
+        },
+        isCancelled: () => cancelled,
+      })
+        .then((res) => {
+          if (!cancelled) {
+            setSearchMatches(res.matches);
+            setSearching(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSearchMatches(null);
+            setSearching(false);
+          }
+        });
+    }, 80);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [tab, trimmedQuery, filter, version]);
+
+  const byId = useMemo(() => new Map((items ?? []).map((i) => [i.id, i])), [items]);
+
+  const shownRows = useMemo((): { item: LibraryItem; match: LibrarySearchMatch | null }[] => {
+    const list = items ?? [];
+    if (trimmedQuery === "") {
+      return list
+        .filter((i) => filter === "all" || i.kind === filter)
+        .map((item) => ({ item, match: null }));
+    }
+    if (searchMatches !== null && searchMatches.length > 0) {
+      const out: { item: LibraryItem; match: LibrarySearchMatch }[] = [];
+      for (const m of searchMatches) {
+        const item = byId.get(m.itemId);
+        if (item && (filter === "all" || item.kind === filter)) {
+          out.push({ item, match: m });
+        }
+      }
+      return out;
+    }
+    // While an initial FTS query is still returning, or for mid-word/punctuation substrings FTS doesn't tokenize,
+    // fall back to instant metadata substring filtering.
+    const q = trimmedQuery.toLowerCase();
+    return list
+      .filter((i) => (filter === "all" || i.kind === filter) && `${i.title} ${i.authors} ${i.year ?? ""}`.toLowerCase().includes(q))
+      .map((item) => ({ item, match: null }));
+  }, [items, byId, trimmedQuery, filter, searchMatches]);
 
   // Spec: LIB-23, LIB-28, LIB-31
   // An arXiv number (or arXiv address) adds the paper; a Hacker News address, the thread; any other web address, the post there.
   const [addressInput, setAddressInput] = useState("");
   const arxivId = parseArxivId(addressInput);
   const hnId = arxivId ? null : parseHnId(addressInput);
-  const fromAddress = async (input: string) => {
-    const arxiv = parseArxivId(input);
-    const hn = arxiv ? null : parseHnId(input);
+  const fromAddress = async (rawInput: string) => {
+    const arxiv = parseArxivId(rawInput);
+    const hn = arxiv ? null : parseHnId(rawInput);
     setProblems([]);
     try {
       if (hn !== null) {
-        const { itemId, comment } = await importHnThread(input, setBusy);
+        const { itemId, comment } = await importHnThread(rawInput, setBusy);
         setAddressInput("");
+        setAddOpen(false);
         void navigate(`/library/${itemId}${comment ? `#c${comment}` : ""}`);
         return;
       }
-      const id = arxiv ? await importArxiv(input, setBusy) : await importWebPage(input, setBusy);
+      const id = arxiv ? await importArxiv(rawInput, setBusy) : await importWebPage(rawInput, setBusy);
       setAddressInput("");
+      setAddOpen(false);
       void navigate(`/library/${id}`);
     } catch (e) {
       // Spec: DIAG-1
       note("error", "library", `Adding ${arxiv ? "from arXiv" : hn !== null ? "from Hacker News" : "from the web"} failed: ${messageOf(e)}`, detailsOf(e));
       setProblems([messageOf(e)]);
+      setAddOpen(true);
     } finally {
       setBusy(null);
     }
@@ -126,7 +244,10 @@ export default function LibraryPage() {
     // Spec: DIAG-1
     for (const issue of issues) note("warning", "library", issue);
     setProblems(issues);
-    if (files.length === 1 && last) void navigate(`/library/${last}`);
+    if (files.length === 1 && last) {
+      setAddOpen(false);
+      void navigate(`/library/${last}`);
+    }
   };
 
   // Spec: LIB-30
@@ -144,7 +265,10 @@ export default function LibraryPage() {
         }
         setAddressInput(share.address ?? share.text);
         if (share.address) await fromAddress(share.address);
-        else setProblems(["What was shared has no web address or arXiv number in it."]);
+        else {
+          setAddOpen(true);
+          setProblems(["What was shared has no web address or arXiv number in it."]);
+        }
       }
     } finally {
       adding.current = false;
@@ -176,9 +300,63 @@ export default function LibraryPage() {
     >
       <div className="library-head">
         <h1>Library</h1>
-        <button type="button" className="button-primary" disabled={busy !== null} onClick={() => input.current?.click()}>
-          Add PDF or HTML
-        </button>
+        {/* Spec: LIB-36 — compressed Add control hiding URL/arXiv/HN input and file picker behind a second click. */}
+        <div className="library-add" ref={addBoxRef}>
+          <button
+            type="button"
+            className="button-primary library-add-toggle"
+            aria-label="Add to library"
+            aria-expanded={addOpen}
+            aria-haspopup="dialog"
+            disabled={busy !== null}
+            onClick={() => setAddOpen((o) => !o)}
+          >
+            + Add <span className="library-add-caret" aria-hidden>{addOpen ? "▴" : "▾"}</span>
+          </button>
+          {addOpen ? (
+            <div className="library-add-panel" role="dialog" aria-label="Add to library">
+              {/* Spec: LIB-23, LIB-28, LIB-31 */}
+              <form
+                className="arxiv-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void fromAddress(addressInput);
+                }}
+              >
+                <input
+                  ref={addressRef}
+                  value={addressInput}
+                  onChange={(e) => setAddressInput(e.target.value)}
+                  placeholder="arXiv number or web address"
+                  aria-label="arXiv number or web address"
+                  inputMode="url"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  disabled={busy !== null}
+                />
+                <button type="submit" disabled={busy !== null || (arxivId === null && webAddress(addressInput) === null)}>
+                  {arxivId ? "Add from arXiv" : hnId !== null ? "Add from Hacker News" : "Add"}
+                </button>
+              </form>
+              <div className="library-add-divider" aria-hidden>
+                <span>or</span>
+              </div>
+              <button
+                type="button"
+                className="library-add-file"
+                disabled={busy !== null}
+                onClick={() => {
+                  setAddOpen(false);
+                  input.current?.click();
+                }}
+              >
+                Add PDF or HTML file…
+              </button>
+              <p className="library-add-hint muted">Or drop files anywhere on this screen.</p>
+            </div>
+          ) : null}
+        </div>
         <input
           ref={input}
           type="file"
@@ -192,76 +370,58 @@ export default function LibraryPage() {
           }}
         />
       </div>
-      {/* Spec: LIB-23, LIB-28 */}
-      <form
-        className="arxiv-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void fromAddress(addressInput);
-        }}
-      >
-        <input
-          value={addressInput}
-          onChange={(e) => setAddressInput(e.target.value)}
-          placeholder="arXiv number or web address"
-          aria-label="arXiv number or web address"
-          inputMode="url"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          disabled={busy !== null}
-        />
-        <button type="submit" disabled={busy !== null || (arxivId === null && webAddress(addressInput) === null)}>
-          {arxivId ? "Add from arXiv" : hnId !== null ? "Add from Hacker News" : "Add"}
-        </button>
-      </form>
       {busy ? <p className="muted">{busy}</p> : null}
       {problems.map((p) => (
         <p key={p} className="library-problem">
           {p}
         </p>
       ))}
-      <div className="segmented library-tabs" role="tablist">
-        {(["items", "people", "institutions"] as const).map((k) => (
-          <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k === "items" ? null : k)}>
-            {k === "items" ? "Items" : k === "people" ? "People" : "Institutions"}
-          </button>
-        ))}
-      </div>
-      <div className="library-filters">
-        <input
-          className="library-search"
-          placeholder={tab === "items" ? "Search titles and authors" : tab === "people" ? "Search people" : "Search institutions"}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        {tab === "items" ? (
-          <div className="segmented" role="tablist">
-            {(["all", "paper", "book", "post", "thread"] as const).map((f) => (
-              <button key={f} type="button" role="tab" aria-selected={filter === f} onClick={() => setKind(f === "all" ? null : f)}>
-                {f === "all" ? "All" : `${KIND_NAMES[f]}s`}
-              </button>
-            ))}
-          </div>
-        ) : null}
+      <div className="library-controls">
+        <div className="segmented library-tabs" role="tablist">
+          {(["items", "people", "institutions"] as const).map((k) => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k === "items" ? null : k)}>
+              {k === "items" ? "Items" : k === "people" ? "People" : "Institutions"}
+            </button>
+          ))}
+        </div>
+        <div className="library-filters">
+          <input
+            className="library-search"
+            placeholder={tab === "items" ? "Search library…" : tab === "people" ? "Search people" : "Search institutions"}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {tab === "items" ? (
+            <div className="segmented" role="tablist">
+              {(["all", "paper", "book", "post", "thread"] as const).map((f) => (
+                <button key={f} type="button" role="tab" aria-selected={filter === f} onClick={() => setKind(f === "all" ? null : f)}>
+                  {f === "all" ? "All" : `${KIND_NAMES[f]}s`}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
       </div>
       {tab !== "items" ? (
         <Browse tab={tab} query={query} />
       ) : (
         <>
           {items && items.length === 0 ? (
-            <p className="muted library-empty">Nothing here yet. Add a PDF or drop one here, or give an arXiv number or a post's address.</p>
+            <p className="muted library-empty">Nothing here yet. Use Add above, or drop a PDF or HTML file here.</p>
+          ) : trimmedQuery !== "" && !searching && shownRows.length === 0 ? (
+            <p className="muted library-empty">No matching items.</p>
           ) : null}
           <ul className="library-list">
-            {shown.map((i) => (
+            {shownRows.map(({ item: i, match }) => (
               <li key={i.id}>
-                <Link to={`/library/${i.id}`} className="library-row">
+                <Link to={match ? itemHitUrl(i.id, match.loc) : `/library/${i.id}`} className="library-row">
                   <span className="library-title">{i.title}</span>
                   <span className="library-meta muted">
                     {[i.authors || null, i.year, KIND_NAMES[i.kind], i.pages ? `${i.pages} pages` : null, i.kind === "post" || i.kind === "thread" ? hostOf(i.filename) : sizeText(i.fileSize)]
                       .filter((x) => x !== null && x !== "")
                       .join(" · ")}
                   </span>
+                  {match ? <HitExcerpt match={match} /> : null}
                 </Link>
               </li>
             ))}

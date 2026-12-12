@@ -13,6 +13,7 @@ mod book;
 pub(crate) mod library;
 pub(crate) mod misc;
 pub mod models;
+pub(crate) mod search;
 
 use crate::db::{self, Conn};
 use crate::schema::{sync_rows, sync_state};
@@ -128,6 +129,15 @@ pub enum Request {
     Pieces { id: String },
     Listening { id: String },
     SaveListening { id: String, position: f64, piece: Option<String>, at: String },
+    // Library search and indexing (SRCH-1 to SRCH-5)
+    SaveLibraryText { item_id: String, pages: String, at: String },
+    LibraryText { item_id: String },
+    ItemsMissingText,
+    SaveLibraryEmbeddings { args: search::SaveEmbeddingsArgs },
+    LibraryEmbeddingStates { model: String },
+    LibrarySearchCoverage { model: String },
+    SearchLibraryFts { query: String, kind: Option<String>, limit: i64 },
+    SearchLibraryVectors { model: String, query: Vec<f32>, kind: Option<String>, limit: i64 },
     // Threads
     Thread { item_id: String },
     Comments { item_id: String },
@@ -234,6 +244,14 @@ pub fn handle(c: &mut Conn, r: Request) -> QueryResult<Value> {
         R::Pieces { id } => json(library::pieces(c, &id)?),
         R::Listening { id } => json(library::listening_at(c, &id)?),
         R::SaveListening { id, position, piece, at } => json(library::save_listening(c, &id, position, piece.as_deref(), &at)?),
+        R::SaveLibraryText { item_id, pages, at } => json(search::save_library_text(c, &item_id, &pages, &at)?),
+        R::LibraryText { item_id } => json(search::get_library_text(c, &item_id)?),
+        R::ItemsMissingText => json(search::items_missing_text(c)?),
+        R::SaveLibraryEmbeddings { args } => json(search::save_library_embeddings(c, &args)?),
+        R::LibraryEmbeddingStates { model } => json(search::library_embedding_states(c, &model)?),
+        R::LibrarySearchCoverage { model } => json(search::search_coverage(c, &model)?),
+        R::SearchLibraryFts { query, kind, limit } => json(search::search_library_fts(c, &query, kind.as_deref(), limit)?),
+        R::SearchLibraryVectors { model, query, kind, limit } => json(search::search_library_vectors(c, &model, &query, kind.as_deref(), limit)?),
         R::Thread { item_id } => json(library::thread(c, &item_id)?),
         R::Comments { item_id } => json(library::comments(c, &item_id)?),
         R::Texts { item_id } => json(library::texts(c, &item_id)?),

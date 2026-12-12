@@ -6,6 +6,9 @@ mod diagnostics;
 // Spec: APP-13
 #[cfg(desktop)]
 mod earlier;
+// Spec: SRCH-4, SRCH-6
+#[cfg(desktop)]
+mod embeddings;
 mod hn;
 // Spec: LEAN-7
 #[cfg(desktop)]
@@ -53,6 +56,7 @@ pub(crate) fn migrations() -> Vec<db::Migration> {
         db::Migration { version: 13, description: "recording_provenance", sql: include_str!("../migrations/0012_recording_provenance.sql") },
         db::Migration { version: 14, description: "threads", sql: include_str!("../migrations/0013_threads.sql") },
         db::Migration { version: 15, description: "voice_audio", sql: include_str!("../migrations/0014_voice_audio.sql") },
+        db::Migration { version: 16, description: "library_search", sql: include_str!("../migrations/0015_library_search.sql") },
     ]
 }
 
@@ -309,6 +313,71 @@ async fn voice_model_remove(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Semantic search model (src/embeddings.rs): computers only, phones stay light
+// ---------------------------------------------------------------------------
+
+// Spec: SRCH-6
+#[cfg(mobile)]
+const EMBEDDINGS_ELSEWHERE: &str = "Semantic search runs on your computers.";
+
+#[cfg(desktop)]
+fn embedding_service(app: &tauri::AppHandle) -> std::sync::Arc<embeddings::EmbeddingService> {
+    app.state::<std::sync::Arc<embeddings::EmbeddingService>>().inner().clone()
+}
+
+// Spec: SRCH-4, SRCH-6, SRCH-7
+/// Whether the search embedding model is on this computer.
+#[tauri::command]
+async fn embedding_model_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(desktop)]
+    return serde_json::to_value(embedding_service(&app).model_status(&app)?).map_err(|e| e.to_string());
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        Err(EMBEDDINGS_ELSEWHERE.into())
+    }
+}
+
+// Spec: SRCH-4, SRCH-7
+/// Downloads the search embedding model (`embedding-model` says how it goes).
+#[tauri::command]
+async fn embedding_model_download(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    return embedding_service(&app).download_model(app.clone());
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        Err(EMBEDDINGS_ELSEWHERE.into())
+    }
+}
+
+// Spec: SRCH-7
+/// Removes the search embedding model from this computer.
+#[tauri::command]
+async fn embedding_model_remove(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    return embedding_service(&app).remove_model(&app);
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        Err(EMBEDDINGS_ELSEWHERE.into())
+    }
+}
+
+// Spec: SRCH-4
+/// Reads one verified file of the search embedding model (`"model"` or `"tokenizer"`) as raw bytes.
+#[tauri::command]
+async fn embedding_model_file(app: tauri::AppHandle, name: String) -> Result<tauri::ipc::Response, String> {
+    #[cfg(desktop)]
+    return Ok(tauri::ipc::Response::new(embedding_service(&app).read_file(&app, &name).await?));
+    #[cfg(mobile)]
+    {
+        let _ = (app, name);
+        Err(EMBEDDINGS_ELSEWHERE.into())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Lean (src/lean/): computers check Lean blocks; phones only show verdicts
 // ---------------------------------------------------------------------------
 
@@ -562,7 +631,9 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     // Spec: LEAN-7
     #[cfg(desktop)]
-    let builder = builder.manage(std::sync::Arc::new(lean::service::LeanService::default()));
+    let builder = builder
+        .manage(std::sync::Arc::new(lean::service::LeanService::default()))
+        .manage(std::sync::Arc::new(embeddings::EmbeddingService::default()));
 
     builder
         .setup(|app| {
@@ -651,6 +722,10 @@ pub fn run() {
             voice_model_status,
             voice_model_download,
             voice_model_remove,
+            embedding_model_status,
+            embedding_model_download,
+            embedding_model_remove,
+            embedding_model_file,
             lean_status,
             lean_set_up,
             lean_check,

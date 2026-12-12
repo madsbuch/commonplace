@@ -216,3 +216,59 @@ async fn settings_the_ledger_diagnostics_chats_memory_and_lean() {
     assert_eq!(ask(c, json!({ "op": "lean_blocks" })).0, json!([{ "id": "blk_l", "name": "Peano", "source": "theorem t : True := trivial" }]));
     assert_eq!(ask(c, json!({ "op": "lean_check", "blockId": "blk_l" })).0, Value::Null);
 }
+
+// Spec: SRCH-1, SRCH-2, SRCH-3, SRCH-4, SRCH-5
+#[tokio::test]
+async fn library_full_text_and_vector_search() {
+    use base64::Engine as _;
+    let scratch = Scratch::new();
+    let db = migrated_db(&scratch).await;
+    let c = &mut *db.get().unwrap();
+    let at = "2026-12-01T10:00:00.000Z";
+
+    ask(c, json!({ "op": "add_item", "item": { "id": "lib_pdf", "kind": "paper", "title": "On Computable Numbers", "authors": "Alan Turing", "year": 1936, "filename": "turing.pdf", "fileSize": 100, "pages": 2, "toc": "[]", "arxivId": null, "addedAt": at, "updatedAt": at } }));
+    let (_, changed) = ask(c, json!({ "op": "save_library_text", "itemId": "lib_pdf", "pages": r#"["Introduction to machines.","The Entscheidungsproblem is unsolvable."]"#, "at": at }));
+    assert!(changed.contains(&"library_text".to_string()));
+    assert_eq!(ask(c, json!({ "op": "library_text", "itemId": "lib_pdf" })).0, r#"["Introduction to machines.","The Entscheidungsproblem is unsolvable."]"#);
+
+    let (hits, _) = ask(c, json!({ "op": "search_library_fts", "query": "Entscheidungsproblem", "kind": null, "limit": 10 }));
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    assert_eq!(hits[0]["itemId"], "lib_pdf");
+    assert_eq!(hits[0]["loc"], "page:2");
+    assert_eq!(hits[0]["label"], "p. 2");
+    assert!(hits[0]["snippet"].as_str().unwrap().contains('\u{0001}'));
+
+    // HTML section search.
+    ask(c, json!({ "op": "add_item", "item": { "id": "lib_html", "kind": "post", "title": "Compilers", "authors": "Grace Hopper", "year": 2024, "filename": "https://example.com/compilers", "fileSize": 0, "pages": null, "toc": "[]", "arxivId": null, "addedAt": at, "updatedAt": at } }));
+    ask(c, json!({ "op": "save_html", "itemId": "lib_html", "html": "<section id=\"s-opt\"><h2>Optimization</h2><p>Register allocation uses graph coloring.</p></section>", "sourceUrl": "https://example.com/compilers", "at": at }));
+    let (html_hits, _) = ask(c, json!({ "op": "search_library_fts", "query": "graph coloring", "kind": "post", "limit": 10 }));
+    assert_eq!(html_hits.as_array().unwrap().len(), 1);
+    assert_eq!(html_hits[0]["itemId"], "lib_html");
+    assert_eq!(html_hits[0]["loc"], "sec:s-opt");
+    assert_eq!(html_hits[0]["label"], "Optimization");
+
+    // Quantized int8 vector search: 2-dim vectors [1, 0] for lib_pdf and [0, 1] for lib_html.
+    let pack = |v0: i8, v1: i8| -> String {
+        let mut buf = Vec::with_capacity(6);
+        buf.extend_from_slice(&(1.0f32 / 127.0).to_le_bytes());
+        buf.push(v0 as u8);
+        buf.push(v1 as u8);
+        base64::engine::general_purpose::STANDARD.encode(&buf)
+    };
+    let (_, emb_changed) = ask(c, json!({ "op": "save_library_embeddings", "args": { "itemId": "lib_pdf", "model": "test-m", "contentHash": "h1", "dims": 2, "chunks": r#"[{"loc":"page:2","label":"p. 2","excerpt":"unsolvable"}]"#, "vectorsB64": pack(127, 0), "at": at } }));
+    assert!(emb_changed.contains(&"library_embeddings".to_string()));
+    ask(c, json!({ "op": "save_library_embeddings", "args": { "itemId": "lib_html", "model": "test-m", "contentHash": "h2", "dims": 2, "chunks": r#"[{"loc":"sec:s-opt","label":"Optimization","excerpt":"coloring"}]"#, "vectorsB64": pack(0, 127), "at": at } }));
+
+    let (vhits, _) = ask(c, json!({ "op": "search_library_vectors", "model": "test-m", "query": [0.95, 0.05], "kind": null, "limit": 5 }));
+    assert_eq!(vhits[0]["itemId"], "lib_pdf");
+    assert_eq!(vhits[0]["loc"], "page:2");
+
+    let (cov, _) = ask(c, json!({ "op": "library_search_coverage", "model": "test-m" }));
+    assert_eq!(cov["totalItems"], 2);
+    assert_eq!(cov["pdfTextItems"], 1);
+    assert_eq!(cov["embeddedItems"], 2);
+
+    ask(c, json!({ "op": "remove_item", "id": "lib_pdf" }));
+    let (after, _) = ask(c, json!({ "op": "search_library_fts", "query": "Entscheidungsproblem", "kind": null, "limit": 10 }));
+    assert!(after.as_array().unwrap().is_empty());
+}

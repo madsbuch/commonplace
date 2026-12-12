@@ -107,10 +107,13 @@ pub fn retitle(c: &mut SqliteConnection, id: &str, title: &str, was: &str, at: &
         .execute(c)
 }
 
-/// An item and what's kept with it: its PDF, its HTML version, a thread's comments.
+/// An item and what's kept with it: its PDF, its HTML version, extracted text, embeddings, a thread's comments.
 pub fn remove_item(c: &mut SqliteConnection, id: &str) -> QueryResult<()> {
     diesel::delete(library_files::table.find(id)).execute(c)?;
     diesel::delete(library_html::table.find(id)).execute(c)?;
+    diesel::delete(library_text::table.find(id)).execute(c)?;
+    diesel::delete(library_embeddings::table.find(id)).execute(c)?;
+    super::search::remove_indexed_item(c, id)?;
     diesel::delete(thread_comment_versions::table.filter(thread_comment_versions::item_id.eq(id))).execute(c)?;
     diesel::delete(thread_comments::table.filter(thread_comments::item_id.eq(id))).execute(c)?;
     diesel::delete(threads::table.find(id)).execute(c)?;
