@@ -7,7 +7,6 @@ import {
   SideMenu,
   SideMenuController,
   SuggestionMenuController,
-  getDefaultReactSlashMenuItems,
   useBlockNoteEditor,
   useComponentsContext,
   useCreateBlockNote,
@@ -19,9 +18,9 @@ import "@blocknote/mantine/style.css";
 import { useLocation } from "react-router-dom";
 import { fromEditorBlocks, schema, syntaxHighlighter, toEditorBlocks } from "../blocks";
 import { dbId, editorId } from "../blocks/ids";
+import { buildSlashMenuItems } from "../blocks/slashMenu";
 import { applySave, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
 import { planSave, type DocBlock, type Snapshot } from "../lib/bookModel";
-import { createChat } from "../lib/chats";
 import { searchLinkChoices } from "../lib/linkMenu";
 import { CurrentPageIdContext } from "../lib/pageContext";
 import { replaceFragment } from "../lib/address";
@@ -29,8 +28,8 @@ import { installBlockTouchDrag } from "./blockTouchDrag";
 import { registerEditor, setDraggedBlock } from "../lib/editorBridge";
 import { setCursorBlock } from "../lib/currentView";
 import { useTablesVersion } from "../lib/live";
-import { go, pagePath } from "../lib/navigation";
 import { useColorScheme } from "../lib/theme";
+import { LibraryIcon, ParagraphIcon, SubpageIcon } from "./Icons";
 import { PagePicker } from "./PagePicker";
 
 /** How long typing pauses before it is saved. */
@@ -295,125 +294,8 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   }, [pageId]);
 
   const slashItems = useCallback(
-    async (query: string): Promise<DefaultReactSuggestionItem[]> => {
-      const items: DefaultReactSuggestionItem[] = [
-        ...getDefaultReactSlashMenuItems(editor),
-        {
-          title: "Page",
-          subtext: "A new page inside this one",
-          aliases: ["page", "subpage"],
-          group: "Book",
-          onItemClick: () => {
-            const at = editor.getTextCursorPosition().block;
-            const [inserted] = editor.insertBlocks([{ type: "page", props: { title: "" } }], at, "after");
-            if (!inserted) return;
-            void flush().then(() => go(pagePath(dbId(inserted.id))));
-          },
-        },
-        // Spec: CHAT-1
-        {
-          title: "Chat",
-          subtext: "An assistant chat scoped to this page and @-linked items",
-          aliases: ["chat", "ask", "assistant", "ai", "discuss"],
-          group: "Book",
-          onItemClick: () => {
-            const at = editor.getTextCursorPosition().block;
-            const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;
-            void createChat().then((chatId) => {
-              const block = { type: "chatBlock" as const, props: { chatId, collapsed: false, refs: "[]" } };
-              const [inserted] = empty ? editor.replaceBlocks([at], [block]).insertedBlocks : editor.insertBlocks([block], at, "after");
-              if (!inserted) return;
-              setTimeout(() => {
-                const el = document.querySelector(`.bn-editor [data-id="${inserted.id}"] .chat-composer-input`);
-                if (el instanceof HTMLTextAreaElement) el.focus();
-              }, 50);
-            });
-          },
-        },
-        // Spec: STAND-1, STAND-2
-        {
-          title: "Standout",
-          subtext: "A framed callout box in a chosen tone",
-          aliases: ["standout", "callout", "note", "insight", "question", "warning", "aside", "highlight", "box"],
-          group: "Book",
-          onItemClick: () => {
-            const at = editor.getTextCursorPosition().block;
-            const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;
-            const block = { type: "standout" as const, props: { tone: "note" } };
-            const [inserted] = empty ? editor.replaceBlocks([at], [block]).insertedBlocks : editor.insertBlocks([block], at, "after");
-            if (!inserted) return;
-            editor.setTextCursorPosition(inserted.id, "end");
-            editor.focus();
-          },
-        },
-        // Spec: MATH-1
-        {
-          title: "Display maths",
-          subtext: "A centered LaTeX equation (or type $$ )",
-          aliases: ["math", "maths", "equation", "display math", "latex", "tex", "formula", "align", "$$"],
-          group: "Book",
-          onItemClick: () => {
-            const at = editor.getTextCursorPosition().block;
-            const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;
-            const block = { type: "mathBlock" as const, props: { latex: "" } };
-            const [inserted] = empty ? editor.replaceBlocks([at], [block]).insertedBlocks : editor.insertBlocks([block], at, "after");
-            if (!inserted) return;
-            setTimeout(() => {
-              const el = document.querySelector(`.bn-editor [data-id="${inserted.id}"] .math-block-input`);
-              if (el instanceof HTMLTextAreaElement) el.focus();
-            }, 0);
-          },
-        },
-        // Spec: LEAN-1
-        {
-          title: "Lean",
-          subtext: "Lean 4, verified on your computers",
-          aliases: ["lean", "lean4", "proof", "theorem"],
-          group: "Book",
-          onItemClick: () => {
-            const at = editor.getTextCursorPosition().block;
-            const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;
-            const block = { type: "lean" as const, props: { name: "", source: "" } };
-            const [inserted] = empty ? editor.replaceBlocks([at], [block]).insertedBlocks : editor.insertBlocks([block], at, "after");
-            if (!inserted) return;
-            // Into its source, ready to type.
-            setTimeout(() => {
-              const el = document.querySelector(`.bn-editor [data-id="${inserted.id}"] .lean-input`);
-              if (el instanceof HTMLTextAreaElement) el.focus();
-            }, 0);
-          },
-        },
-        // Spec: VOICE-1
-        {
-          title: "Voice note",
-          subtext: "Say it, and it's written down on this device",
-          aliases: ["voice", "record", "recording", "dictate", "transcribe", "audio", "speech", "optag", "tale"],
-          group: "Book",
-          onItemClick: () => {
-            const at = editor.getTextCursorPosition().block;
-            const empty = at.type === "paragraph" && Array.isArray(at.content) && at.content.length === 0;
-            const block = { type: "voice" as const, props: { text: "", seconds: 0, language: "", model: "" } };
-            if (empty) editor.replaceBlocks([at], [block]);
-            else editor.insertBlocks([block], at, "after");
-          },
-        },
-        {
-          title: "Inline maths",
-          subtext: "LaTeX in the text (or type $…$)",
-          aliases: ["math", "maths", "latex", "tex"],
-          group: "Book",
-          onItemClick: () => editor.insertInlineContent([{ type: "math", props: { latex: "" } }]),
-        },
-        {
-          title: "Link to a page or item",
-          subtext: "A page, a block, or something in the library (or type @)",
-          aliases: ["link", "page link", "mention", "library", "paper", "cite"],
-          group: "Book",
-          onItemClick: () => editor.insertInlineContent(["@"]),
-        },
-      ];
-      return filterSuggestionItems(items, query);
-    },
+    async (query: string): Promise<DefaultReactSuggestionItem[]> =>
+      filterSuggestionItems(buildSlashMenuItems(editor, flush), query),
     [editor, flush],
   );
 
@@ -425,6 +307,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
         title: c.title,
         subtext: c.subtext,
         group: c.group,
+        icon: c.group === "Library" ? <LibraryIcon /> : c.group === "Blocks" ? <ParagraphIcon /> : <SubpageIcon />,
         onItemClick: () =>
           editor.insertInlineContent([
             c.target.kind === "pageLink"

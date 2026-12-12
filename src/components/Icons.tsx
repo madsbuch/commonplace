@@ -119,3 +119,84 @@ export const ListenIcon = () => (
     <path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" />
   </svg>
 );
+
+/* Slash-menu block icons (all matching the 18×18, 1.7px stroke system). */
+
+export const Heading1Icon = () => (
+  <Icon>
+    <path d="M4 6v12M12 6v12M4 12h8" />
+    <path d="M17 10l2-2v10" />
+  </Icon>
+);
+export const Heading2Icon = () => (
+  <Icon>
+    <path d="M3.5 6v12M11 6v12M3.5 12H11" />
+    <path d="M15.5 10a2.5 2.5 0 0 1 5 0c0 2-5 4-5 8h5" />
+  </Icon>
+);
+export const Heading3Icon = () => (
+  <Icon>
+    <path d="M3.5 6v12M11 6v12M3.5 12H11" />
+    <path d="M15.5 9.5a2.3 2.3 0 0 1 4.5.7 2.2 2.2 0 0 1-2.2 2.3 2.4 2.4 0 0 1 2.4 2.5 2.5 2.5 0 0 1-4.7 1" />
+  </Icon>
+);
+export const ParagraphIcon = () => (
+  <Icon>
+    <path d="M4 7h16M4 12h16M4 17h10" />
+  </Icon>
+);
+export const BulletListIcon = () => (
+  <Icon>
+    <path d="M9 7h11M9 12h11M9 17h11" />
+    <circle cx="4.5" cy="7" r="1" fill="currentColor" />
+    <circle cx="4.5" cy="12" r="1" fill="currentColor" />
+    <circle cx="4.5" cy="17" r="1" fill="currentColor" />
+  </Icon>
+);
+export const NumberedListIcon = () => (
+  <Icon>
+    <path d="M10 7h10M10 12h10M10 17h10" />
+    <path d="M4 6l1.5-1v4M4 11.5c.3-.5 1-.7 1.5-.3.6.4.4 1.2-.2 1.8L4 14.2h2M4 16.8c.5-.4 1.8-.4 1.8.6 0 .6-.6.8-1 .9.6.1 1.1.5 1.1 1 0 .9-1.3 1.1-1.9.6" />
+  </Icon>
+);
+export const QuoteIcon = () => (
+  <Icon>
+    <path d="M5 6v12" strokeWidth={2.2} />
+    <path d="M10 8h10M10 12h8M10 16h9" />
+  </Icon>
+);
+export const StandoutIcon = () => (
+  <Icon>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+    <path d="M12 9v3.5" />
+    <circle cx="12" cy="15.5" r="0.6" fill="currentColor" />
+  </Icon>
+);
+export const DisplayMathIcon = () => (
+  <Icon>
+    <path d="M18 5H7l6 7-6 7h11" />
+  </Icon>
+);
+export const InlineMathIcon = () => (
+  <Icon>
+    <path d="M5 17 11 7M5 7l6 10" />
+    <path d="M14.5 9.5a2 2 0 0 1 4 0c0 1.4-4 2.8-4 5h4" />
+  </Icon>
+);
+export const CodeIcon = () => (
+  <Icon>
+    <path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5.5l-3 13" />
+  </Icon>
+);
+export const SubpageIcon = () => (
+  <Icon>
+    <path d="M6 3.5h8l4 4V20.5H6z" />
+    <path d="M14 3.5v4h4M9.5 12h5M9.5 15.5h3.5" />
+  </Icon>
+);
+export const LinkItemIcon = () => (
+  <Icon>
+    <circle cx="12" cy="12" r="3.5" />
+    <path d="M15.5 8.5v4.2a2.3 2.3 0 0 0 4.5.5 8 8 0 1 0-3.2 6.4" />
+  </Icon>
+);
