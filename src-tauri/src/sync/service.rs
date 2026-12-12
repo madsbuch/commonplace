@@ -658,7 +658,7 @@ pub async fn remove_device(pool: &Db, id: &str) -> Result<(), String> {
         return Err("a device can't remove itself".into());
     }
     pool.with(|c| {
-        c.transaction(|c| {
+        c.immediate_transaction(|c| {
             let key: Option<String> = book_devices::table.find(id).select(book_devices::public_key).first(c).optional()?;
             if let Some(key) = key {
                 diesel::insert_into(book_revocations::table)

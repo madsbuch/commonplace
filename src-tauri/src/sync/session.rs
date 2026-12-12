@@ -331,7 +331,7 @@ use super::now_iso;
 async fn record_outcome(pool: &Db, peer: &str, epoch: &str, addr: Option<SocketAddr>, complete: bool) -> Result<()> {
     let now = now_iso();
     pool.with(|c| {
-        c.transaction(|c| {
+        c.immediate_transaction(|c| {
             // An address and a completion stand until there's a new one.
             let before: Option<(Option<String>, Option<String>)> =
                 sync_peers::table.find(peer).select((sync_peers::last_addr, sync_peers::last_complete_at)).first(c).optional()?;

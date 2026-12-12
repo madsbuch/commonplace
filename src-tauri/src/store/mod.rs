@@ -274,9 +274,131 @@ fn seq(c: &mut Conn) -> QueryResult<Option<i64>> {
     sync_state::table.find(1).select(sync_state::seq).first(c).optional()
 }
 
+impl Request {
+    /// Whether handling this request may write to the database (including
+    /// device-local tables like the FTS5 index). Write requests use
+    /// `BEGIN IMMEDIATE` so SQLite's `busy_timeout` queues concurrent writers
+    /// instead of failing immediately on a read→write lock upgrade deadlock.
+    fn writes(&self) -> bool {
+        use Request as R;
+        match self {
+            R::Setting { .. }
+            | R::UsageByDay
+            | R::Diagnostics { .. }
+            | R::FailuresSince { .. }
+            | R::Chats
+            | R::Chat { .. }
+            | R::ChatVersion { .. }
+            | R::Memory
+            | R::LeanCheck { .. }
+            | R::LeanBlocks
+            | R::Skeleton
+            | R::Block { .. }
+            | R::PageRows { .. }
+            | R::NestedBlocks { .. }
+            | R::PageTitles
+            | R::PageOfBlock { .. }
+            | R::LinkingBlocks { .. }
+            | R::PagesMatching { .. }
+            | R::BlocksMatching { .. }
+            | R::Children { .. }
+            | R::PageRevisions { .. }
+            | R::Items
+            | R::SearchItems { .. }
+            | R::Item { .. }
+            | R::HasFile { .. }
+            | R::HasHtml { .. }
+            | R::Html { .. }
+            | R::ItemByArxiv { .. }
+            | R::ItemBySource { .. }
+            | R::ItemLines { .. }
+            | R::People
+            | R::Institutions
+            | R::AuthorshipsOf { .. }
+            | R::AffiliationsOf { .. }
+            | R::LastPosition { .. }
+            | R::ItemsOfPeople { .. }
+            | R::ItemsOfInstitutions { .. }
+            | R::PeopleCounts
+            | R::InstitutionCounts
+            | R::Recordings
+            | R::Recording { .. }
+            | R::HasRecordingFile { .. }
+            | R::Pieces { .. }
+            | R::Listening { .. }
+            | R::LibraryText { .. }
+            | R::ItemsMissingText
+            | R::LibraryEmbeddingStates { .. }
+            | R::LibrarySearchCoverage { .. }
+            | R::SearchLibraryVectors { .. }
+            | R::Thread { .. }
+            | R::Comments { .. }
+            | R::Texts { .. }
+            | R::FindThread { .. } => false,
+
+            R::SetSetting { .. }
+            | R::DeleteSetting { .. }
+            | R::AddUsage { .. }
+            | R::AddDiagnostics { .. }
+            | R::TrimDiagnostics { .. }
+            | R::EmptyDiagnostics
+            | R::AddChat { .. }
+            | R::SaveChat { .. }
+            | R::DeleteChat { .. }
+            | R::AddMemory { .. }
+            | R::UpdateMemory { .. }
+            | R::DeleteMemory { .. }
+            | R::AddRevision { .. }
+            | R::UpsertBlock { .. }
+            | R::MarkDeleted { .. }
+            | R::SetProps { .. }
+            | R::MoveBlock { .. }
+            | R::SaveHtml { .. }
+            | R::AddItem { .. }
+            | R::UpdateItem { .. }
+            | R::SetToc { .. }
+            | R::Retitle { .. }
+            | R::RemoveItem { .. }
+            | R::SetAuthorsLine { .. }
+            | R::AddPerson { .. }
+            | R::AddInstitution { .. }
+            | R::RenamePerson { .. }
+            | R::RenameInstitution { .. }
+            | R::MergePerson { .. }
+            | R::MergeInstitution { .. }
+            | R::RemoveAuthorships { .. }
+            | R::AddAuthorship { .. }
+            | R::RemoveAuthorship { .. }
+            | R::AddAffiliation { .. }
+            | R::RemoveAffiliation { .. }
+            | R::AddRecording { .. }
+            | R::Revoice { .. }
+            | R::RecordingFailed { .. }
+            | R::RecordingWriting { .. }
+            | R::SetProvenance { .. }
+            | R::SetRecordingTitle { .. }
+            | R::SetScript { .. }
+            | R::RemoveRecording { .. }
+            | R::SaveListening { .. }
+            | R::SaveLibraryText { .. }
+            | R::SaveLibraryEmbeddings { .. }
+            | R::SearchLibraryFts { .. }
+            | R::AddTexts { .. }
+            | R::PutComments { .. }
+            | R::PutThread { .. } => true,
+        }
+    }
+}
+
 /// Does what `r` asks in one transaction, and says which synced tables changed.
 pub fn run(c: &mut Conn, r: Request) -> db::Result<Answer> {
-    db::transaction(c, |c| {
+    if !r.writes() {
+        return db::transaction(c, |c| {
+            let value = handle(c, r).map_err(|e| e.to_string())?;
+            Ok(Answer { value, changed: Vec::new() })
+        });
+    }
+    db::immediate(c, |c| {
         let before = seq(c).map_err(|e| e.to_string())?;
         let value = handle(c, r).map_err(|e| e.to_string())?;
         let changed = match before {

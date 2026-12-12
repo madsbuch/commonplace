@@ -272,3 +272,53 @@ async fn library_full_text_and_vector_search() {
     let (after, _) = ask(c, json!({ "op": "search_library_fts", "query": "Entscheidungsproblem", "kind": null, "limit": 10 }));
     assert!(after.as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn concurrent_chat_save_and_usage_writes_never_lock_deadlock() {
+    let scratch = Scratch::new();
+    let db = migrated_db(&scratch).await;
+    let at = "2026-12-12T16:00:00.000Z";
+    db.run(move |c| {
+        let r: Request = serde_json::from_value(json!({ "op": "add_chat", "id": "chat_busy", "title": "Chat", "at": at })).unwrap();
+        run(c, r).map(|_| ())
+    })
+    .await
+    .unwrap();
+
+    // Exercises the exact collision between `save_chat`, `add_usage`, and
+    // concurrent reads across the connection pool that previously deadlocked
+    // on DEFERRED read->write lock upgrades.
+    let mut handles = Vec::new();
+    for i in 0..24 {
+        let pool = db.clone();
+        handles.push(tokio::spawn(async move {
+            let req = match i % 3 {
+                0 => json!({
+                    "op": "save_chat",
+                    "id": "chat_busy",
+                    "title": format!("Chat {i}"),
+                    "messages": format!("[{{\"role\":\"user\",\"content\":\"turn {i}\"}}]"),
+                    "at": at,
+                }),
+                1 => json!({
+                    "op": "add_usage",
+                    "usage": {
+                        "id": format!("ai_usage_{i}"),
+                        "feature": "assistant",
+                        "model": "test/model",
+                        "promptTokens": 100,
+                        "completionTokens": 40,
+                        "cost": 0.01,
+                        "createdAt": at,
+                    },
+                }),
+                _ => json!({ "op": "chat", "id": "chat_busy" }),
+            };
+            let r: Request = serde_json::from_value(req).unwrap();
+            pool.run(move |c| run(c, r)).await
+        }));
+    }
+    for h in handles {
+        h.await.unwrap().expect("concurrent store op should wait rather than return database is locked");
+    }
+}

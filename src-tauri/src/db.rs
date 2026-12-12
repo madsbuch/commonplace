@@ -46,7 +46,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 /// How long a statement waits for another connection's write to finish.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Connections kept open at most.
 const POOL_SIZE: u32 = 10;
 
@@ -351,10 +351,27 @@ pub fn immediate<T>(c: &mut Conn, f: impl FnOnce(&mut Conn) -> Result<T>) -> Res
 // Opening it
 // ---------------------------------------------------------------------------
 
-/// Settings every connection starts with: foreign keys enforced, and a wait
-/// rather than an error while another connection writes.
+/// Settings every connection starts with: foreign keys enforced, WAL-friendly
+/// durability, and a wait rather than an error while another connection writes.
 fn prepare(c: &mut Conn, wait: Duration) -> Result<()> {
-    batch(c, &format!("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = {};", wait.as_millis()))
+    batch(
+        c,
+        &format!(
+            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = {};",
+            wait.as_millis()
+        ),
+    )
+}
+
+/// Switches a file-backed database to write-ahead logging (persistent on the
+/// database file) if it isn't already active, so readers and writers don't
+/// block each other.
+fn enable_wal(c: &mut Conn) -> Result<()> {
+    let mode: String = scalar(c, "PRAGMA journal_mode", &[])?;
+    if !mode.eq_ignore_ascii_case("wal") && !mode.eq_ignore_ascii_case("memory") {
+        batch(c, "PRAGMA journal_mode = WAL;")?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -504,6 +521,10 @@ impl Db {
             .connection_customizer(Box::new(Prepare(wait)))
             .build(ConnectionManager::<Conn>::new(url))
             .map_err(err)?;
+        {
+            let mut c = pool.get().map_err(err)?;
+            enable_wal(&mut c)?;
+        }
         Ok(Db { pool, path: path.to_path_buf() })
     }
 
@@ -651,10 +672,11 @@ mod tests {
     }
 
     #[test]
-    fn foreign_keys_are_enforced() {
+    fn foreign_keys_and_wal_are_enforced() {
         let scratch = Scratch::new();
         let db = Db::open_as_is(&scratch.0.join("a.db")).unwrap();
         let c = &mut *db.get().unwrap();
         assert!(scalar::<bool>(c, "PRAGMA foreign_keys", &[]).unwrap());
+        assert_eq!(scalar::<String>(c, "PRAGMA journal_mode", &[]).unwrap().to_ascii_lowercase(), "wal");
     }
 }
