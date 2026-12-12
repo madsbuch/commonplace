@@ -813,3 +813,19 @@ export const ReadImageSchema = z.object({
   height: z.number().nullable(),
 });
 export type ReadImage = z.infer<typeof ReadImageSchema>;
+
+const ViewedImageToolResultSchema = z.object({
+  block_id: z.string(),
+  image_id: z.string().optional(),
+});
+
+/** Extracts `{ blockId, imageId }` from a stored `view_image` tool result JSON, if present. */
+export function parseViewedImageResult(raw: string): { blockId: string; imageId: string } | null {
+  try {
+    const parsed = ViewedImageToolResultSchema.safeParse(parseJson(raw));
+    if (!parsed.success || !parsed.data.image_id) return null;
+    return { blockId: parsed.data.block_id, imageId: parsed.data.image_id };
+  } catch {
+    return null;
+  }
+}

@@ -188,6 +188,7 @@ describe("assistant view_image tool", () => {
     expect(res.image).toBe("data:image/png;base64,iVBORw0KGgo=");
     expect(res.imageCaption).toContain("Whiteboard notes");
     expect(res.content).toContain("Whiteboard notes");
+    expect(res.content).toContain('"image_id": "img_1"');
   });
 
   // Spec: ATL-1, ATL-13

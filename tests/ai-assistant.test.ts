@@ -9,13 +9,18 @@ import {
   answeringElsewhereUntil,
   awaitsAnswer,
   compactTranscript,
+  detectPageChanges,
+  diffPageMarkdown,
   forStorage,
+  formatPageChangeNote,
+  lastCurrentPageRead,
   PICTURE_GONE,
   systemMessages,
   transcriptToUi,
 } from "../src/lib/assistant";
 import { TOOLS, PDF_PAGES_PER_READ } from "../src/lib/assistantTools";
 import { ROUTES, viewOfPath } from "../src/lib/currentView";
+import { flushOpenEditor, registerEditor, registerTitleFlusher } from "../src/lib/editorBridge";
 import { SCREENSHOT_WIDTH } from "../src/lib/lookup";
 import { splitTypeIds } from "../src/lib/ids";
 import { foldToolCalls } from "../src/lib/openrouter";
@@ -99,12 +104,97 @@ describe("transcripts", () => {
     expect(answeringElsewhereUntil("nonsense")).toBe(0);
   });
 
-  test("long tool results from earlier turns are shortened and linked refs are surfaced to the model", () => {
+  test("long tool results from earlier turns are shortened clearly without misleading the model", () => {
     const c = compactTranscript(t);
     const tool = c[2];
     expect(tool?.role === "tool" && tool.content.length < 400).toBe(true);
+    expect(tool?.role === "tool" && tool.content.includes("you saw the full text then")).toBe(true);
     const lastUser = c[4];
     expect(lastUser?.role === "user" && lastUser.content.includes("Paper A (lib_1)")).toBe(true);
+  });
+
+  test("live page edits after an earlier read are detected and diffed, then clear after re-read", () => {
+    const before = [
+      "# Proof sketch",
+      "",
+      "Line one stays.",
+      "Line two stays.",
+      "Line three stays.",
+      "Old claim: every function halts.",
+      "Line five stays.",
+      "Line six stays.",
+      "![Sketch](image:blk_img_1)",
+    ].join("\n");
+    const after = [
+      "# Proof sketch",
+      "",
+      "Line one stays.",
+      "Line two stays.",
+      "Line three stays.",
+      "Revised claim: only total functions halt.",
+      "Line five stays.",
+      "Line six stays.",
+      "![Sketch](image:blk_img_1)",
+    ].join("\n");
+
+    const turn1: TranscriptMessage[] = [
+      { role: "user", content: "Check my proof" },
+      { role: "assistant", content: null, tool_calls: [call("read_current_page", "c_read_1"), call("view_image", "c_img_1")] },
+      { role: "tool", tool_call_id: "c_read_1", content: before },
+      { role: "tool", tool_call_id: "c_img_1", content: JSON.stringify({ block_id: "blk_img_1", image_id: "img_v1", caption: "Sketch" }) },
+      { role: "assistant", content: "Not every function halts." },
+      { role: "user", content: "Try reading again" },
+    ];
+
+    expect(lastCurrentPageRead(turn1)).toEqual({ content: before, inCurrentTurn: false });
+    expect(diffPageMarkdown(before, before)).toBeNull();
+    expect(detectPageChanges(turn1, before, [{ blockId: "blk_img_1", imageId: "img_v1", caption: "Sketch" }])).toBeNull();
+
+    // Text edit + replaced image with the same block id.
+    const changes = detectPageChanges(turn1, after, [{ blockId: "blk_img_1", imageId: "img_v2", caption: "Sketch" }]);
+    expect(changes).not.toBeNull();
+    expect(changes?.diff).toContain("- Old claim: every function halts.");
+    expect(changes?.diff).toContain("+ Revised claim: only total functions halt.");
+    expect(changes?.replacedImages).toEqual([{ blockId: "blk_img_1", imageId: "img_v2", caption: "Sketch" }]);
+
+    const note = changes ? formatPageChangeNote(changes) : "";
+    expect(note).toContain("the author edited this page");
+    expect(note).toContain("blk_img_1");
+    expect(note).toContain("view_image");
+
+    // Once the model re-reads the page and views the new image in Round 0, Round 1 sees no stale diff.
+    const afterReread: TranscriptMessage[] = [
+      ...turn1,
+      { role: "assistant", content: null, tool_calls: [call("read_current_page", "c_read_2"), call("view_image", "c_img_2")] },
+      { role: "tool", tool_call_id: "c_read_2", content: after },
+      { role: "tool", tool_call_id: "c_img_2", content: JSON.stringify({ block_id: "blk_img_1", image_id: "img_v2", caption: "Sketch" }) },
+    ];
+    expect(lastCurrentPageRead(afterReread)?.inCurrentTurn).toBe(true);
+    expect(detectPageChanges(afterReread, after, [{ blockId: "blk_img_1", imageId: "img_v2", caption: "Sketch" }])).toBeNull();
+  });
+
+  test("flushOpenEditor flushes both pending title edits and editor blocks", async () => {
+    const flushed: string[] = [];
+    const unregTitle = registerTitleFlusher({
+      pageId: "blk_page_1",
+      flush: async () => {
+        flushed.push("title");
+      },
+    });
+    const unregEditor = registerEditor({
+      pageId: "blk_page_1",
+      flush: async () => {
+        flushed.push("body");
+      },
+      moveBlockOut: async () => undefined,
+    });
+    try {
+      await flushOpenEditor();
+      expect(flushed.sort()).toEqual(["body", "title"]);
+    } finally {
+      unregTitle();
+      unregEditor();
+    }
   });
 
   // Spec: CHAT-1

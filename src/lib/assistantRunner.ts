@@ -10,6 +10,10 @@ import {
   answeringElsewhereUntil,
   awaitsAnswer,
   compactTranscript,
+  detectPageChanges,
+  formatPageChangeNote,
+  lastCurrentPageRead,
+  lastViewedImages,
   systemMessages,
   actionLabel,
   forStorage,
@@ -20,7 +24,7 @@ import { buildChatScope, type ChatScope } from "./chatModel";
 import { chatVersion, deleteChat, getChat, nextChatTitle, saveChat } from "./chats";
 import { flushOpenEditor } from "./editorBridge";
 import { onTablesChanged } from "./live";
-import { pageTitle } from "./lookup";
+import { pageImages, pageMarkdown, pageTitle } from "./lookup";
 import { listMemory, memoryNote } from "./memory";
 import { chatRound, errorMessage } from "./openrouter";
 import { parseToolArgs, type ChatRef, type TranscriptMessage } from "./schemas";
@@ -208,11 +212,22 @@ async function persist(chatId: string, messages: TranscriptMessage[]): Promise<v
   if (sessions.has(chatId)) update(chatId, { title });
 }
 
-async function buildScopeNote(scope: ChatScope): Promise<string> {
+async function buildScopeNote(scope: ChatScope, messages: readonly TranscriptMessage[]): Promise<string> {
   const lines: string[] = ["Scope for this chat (the ONLY page, blocks, and library items your tools may read):"];
   if (scope.currentPageId) {
     const title = (await pageTitle(scope.currentPageId).catch(() => null)) ?? "Untitled";
     lines.push(`- Current page: ${title} (${scope.currentPageId})`);
+    const needsCheck = lastCurrentPageRead(messages) !== null || lastViewedImages(messages).size > 0;
+    if (needsCheck) {
+      const [md, imgs] = await Promise.all([
+        pageMarkdown(scope.currentPageId).catch(() => null),
+        pageImages(scope.currentPageId).catch(() => []),
+      ]);
+      if (md !== null) {
+        const changes = detectPageChanges(messages, md, imgs);
+        if (changes) lines.push(formatPageChangeNote(changes));
+      }
+    }
   } else {
     lines.push("- Current page: none (detached chat)");
   }
@@ -266,7 +281,7 @@ async function runTurn(chatId: string, ctx: ChatTurnContext): Promise<void> {
   try {
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const scope = buildChatScope(ctx.pageId, ctx.initialRefs ?? [], messages);
-      const [memory, scopeNote] = await Promise.all([listMemory().then(memoryNote), buildScopeNote(scope)]);
+      const [memory, scopeNote] = await Promise.all([listMemory().then(memoryNote), buildScopeNote(scope, messages)]);
       const result = await chatRound(
         key,
         model,

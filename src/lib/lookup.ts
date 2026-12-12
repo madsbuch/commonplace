@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import { loadBlock, loadPage, loadPageTree, pageMarkdown, pageOfBlock, plainText, searchLinkTargets, type LinkTarget } from "./book";
-import { flattenTree, parseContent, parseProps, titleOf } from "./bookModel";
+import { flattenTree, parseContent, parseProps, titleOf, type DocBlock } from "./bookModel";
 import { imageToMarkdown } from "./imageModel";
 import { readImageDataUrl } from "./images";
 import { getItem, readFile, readHtml, type LibraryItem } from "./library";
@@ -30,6 +30,25 @@ export async function pageList(): Promise<{ id: string; title: string; depth: nu
 export async function pageTitle(id: string): Promise<string | null> {
   const loaded = await loadPage(id);
   return loaded ? loaded.title : null;
+}
+
+/** Every populated image block on `pageId` (in document order), for change detection. */
+export async function pageImages(pageId: string): Promise<{ blockId: string; imageId: string; caption: string }[]> {
+  const loaded = await loadPage(pageId);
+  if (!loaded) return [];
+  const out: { blockId: string; imageId: string; caption: string }[] = [];
+  const walk = (blocks: readonly DocBlock[]) => {
+    for (const b of blocks) {
+      if (b.type === "image") {
+        const imageId = typeof b.props["imageId"] === "string" ? b.props["imageId"] : "";
+        const caption = typeof b.props["caption"] === "string" ? b.props["caption"] : "";
+        if (imageId) out.push({ blockId: b.id, imageId, caption });
+      }
+      if (b.children.length > 0) walk(b.children);
+    }
+  };
+  walk(loaded.blocks);
+  return out;
 }
 
 /** A block: its page and its text (for a page: its title; for an image: its caption and reference). */

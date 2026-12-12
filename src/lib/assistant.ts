@@ -10,7 +10,7 @@
  * modules away from the book's data layer.
  */
 import { formatUserMessageForModel } from "./chatModel";
-import type { ChatRef, TranscriptMessage } from "./schemas";
+import { parseViewedImageResult, type ChatRef, type TranscriptMessage } from "./schemas";
 
 /** Follows the spec's `book.topics`. */
 export const BOOK_TOPICS = ["Type theory", "Ontologies", "Epistemology", "Probabilistic reasoning", "Programming"] as const;
@@ -54,6 +54,7 @@ Strict scope and tools:
 - Use read_library_item, search_linked_library (which searches full text and semantic embeddings), read_pdf_pages, and read_section for @-linked papers, books, posts, and threads. Read sources rather than guess what they say; for long PDFs, search or check the table of contents first rather than reading every page.
 - Use view_pdf_page to inspect a rendered image of a specific page of an @-linked PDF whenever figures, diagrams, tables, plots, or complex layouts matter.
 - Use view_image to inspect an embedded image block (\`![…](image:blk_…)\`) on this page or an @-linked page.
+- The author edits this page live alongside this chat. Earlier tool results in the transcript may be trimmed after your previous reply to save space — you saw the full content on that turn. When the scope note reports page changes, or the author asks you to read again, treat differences as edits the author made after your earlier reply (not as an earlier truncation), and call read_current_page or view_image when you need the full updated page or a changed image.
 - Use set_chat_title to set or update this chat's title whenever the author asks to title or rename it.
 - Keep in your memory, with remember, what the author asks you to remember or tells you about how they want to be helped. Don't store anything else there.
 
@@ -73,6 +74,13 @@ export function systemMessages(memory: string, scopeNote?: string): { role: "sys
 
 /** Tool results this short are kept as they are in older turns. */
 export const KEEP_RESULT_CHARS = 600;
+/** Longer tool outputs are cut at this length when returned to the model. */
+export const MAX_TOOL_RESULT_CHARS = 24_000;
+
+/** Caps a tool result string identically to `assistantTools.ts`. */
+export function capToolResult(s: string, maxChars = MAX_TOOL_RESULT_CHARS): string {
+  return s.length > maxChars ? `${s.slice(0, maxChars)}\n…(cut: the result was longer than ${maxChars} characters)` : s;
+}
 
 /**
  * Prepares the transcript for a model round: appends explicit linked-item IDs
@@ -87,7 +95,10 @@ export function compactTranscript(messages: readonly TranscriptMessage[]): Trans
       return { ...m, content: formatUserMessageForModel(m.content, m.refs) };
     }
     if (i >= end || m.role !== "tool" || m.content.length <= KEEP_RESULT_CHARS) return m;
-    return { ...m, content: `${m.content.slice(0, 200)}…\n(Earlier result, shortened. Call the tool again for all of it.)` };
+    return {
+      ...m,
+      content: `${m.content.slice(0, 180)}…\n(Trimmed from history after your earlier reply to save space — you saw the full text then. Call the tool again for the current version.)`,
+    };
   });
 }
 
@@ -108,7 +119,221 @@ export function forStorage(messages: readonly TranscriptMessage[]): TranscriptMe
 }
 
 /** What stands in for a rendered PDF page or block image that's no longer there. */
-export const PICTURE_GONE = "(An attached image was here; images aren't kept. Call view_pdf_page or view_image again if you need to see it.)";
+export const PICTURE_GONE =
+  "(Image omitted from history after your earlier reply — you saw it then. Call view_pdf_page or view_image again if you need to see it now.)";
+
+/** Non-page responses from `read_current_page` that aren't Markdown snapshots. */
+const NON_PAGE_RESULTS = new Set(["No such page.", "This chat is not attached to a note page."]);
+
+/**
+ * Returns the full uncompacted text of the most recent `read_current_page`
+ * tool result in `messages`, or `null` if the page hasn't been read yet.
+ */
+export function lastCurrentPageRead(messages: readonly TranscriptMessage[]): { content: string; inCurrentTurn: boolean } | null {
+  const readCallIds = new Set<string>();
+  for (const m of messages) {
+    if (m.role === "assistant" && m.tool_calls) {
+      for (const c of m.tool_calls) {
+        if (c.function.name === "read_current_page") readCallIds.add(c.id);
+      }
+    }
+  }
+  if (readCallIds.size === 0) return null;
+  const turnStart = lastUserIndex(messages);
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role !== "tool" || !readCallIds.has(m.tool_call_id)) continue;
+    if (NON_PAGE_RESULTS.has(m.content) || m.content.startsWith("The tool failed:")) continue;
+    return { content: m.content, inCurrentTurn: i > turnStart };
+  }
+  return null;
+}
+
+/**
+ * Maps each image `block_id` to the `image_id` most recently returned by
+ * `view_image` in `messages`, so replaced images can be flagged.
+ */
+export function lastViewedImages(messages: readonly TranscriptMessage[]): Map<string, string> {
+  const viewCallIds = new Set<string>();
+  for (const m of messages) {
+    if (m.role === "assistant" && m.tool_calls) {
+      for (const c of m.tool_calls) {
+        if (c.function.name === "view_image") viewCallIds.add(c.id);
+      }
+    }
+  }
+  const viewed = new Map<string, string>();
+  if (viewCallIds.size === 0) return viewed;
+  for (const m of messages) {
+    if (m.role !== "tool" || !viewCallIds.has(m.tool_call_id)) continue;
+    const parsed = parseViewedImageResult(m.content);
+    if (parsed) viewed.set(parsed.blockId, parsed.imageId);
+  }
+  return viewed;
+}
+
+type DiffOp = { kind: "=" | "-" | "+"; line: string };
+
+const MAX_LCS_CELLS = 250_000;
+
+/**
+ * Produces a compact unified line diff between two Markdown snapshots of a
+ * page (1 line of context around each changed hunk), capped at `maxChars`.
+ * Returns `null` when both snapshots are identical.
+ */
+export function diffPageMarkdown(before: string, after: string, maxChars = 4_000): string | null {
+  const aNorm = before.replace(/\r\n?/g, "\n").trimEnd();
+  const bNorm = after.replace(/\r\n?/g, "\n").trimEnd();
+  if (aNorm === bNorm) return null;
+
+  const aLines = aNorm === "" ? [] : aNorm.split("\n");
+  const bLines = bNorm === "" ? [] : bNorm.split("\n");
+
+  // Strip unchanged prefix and suffix lines first to keep the LCS table small.
+  let prefix = 0;
+  while (prefix < aLines.length && prefix < bLines.length && aLines[prefix] === bLines[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < aLines.length - prefix &&
+    suffix < bLines.length - prefix &&
+    aLines[aLines.length - 1 - suffix] === bLines[bLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const aMid = aLines.slice(prefix, aLines.length - suffix);
+  const bMid = bLines.slice(prefix, bLines.length - suffix);
+
+  const ops: DiffOp[] = [];
+  for (let i = 0; i < prefix; i++) ops.push({ kind: "=", line: aLines[i] ?? "" });
+
+  if (aMid.length * bMid.length > MAX_LCS_CELLS) {
+    return "The page changed substantially since your last read — call read_current_page for the full updated page.";
+  }
+
+  // Standard DP LCS over the changed middle slice.
+  const rows = aMid.length + 1;
+  const cols = bMid.length + 1;
+  const dp = new Uint32Array(rows * cols);
+  for (let i = aMid.length - 1; i >= 0; i--) {
+    for (let j = bMid.length - 1; j >= 0; j--) {
+      if (aMid[i] === bMid[j]) {
+        dp[i * cols + j] = (dp[(i + 1) * cols + (j + 1)] ?? 0) + 1;
+      } else {
+        const down = dp[(i + 1) * cols + j] ?? 0;
+        const right = dp[i * cols + (j + 1)] ?? 0;
+        dp[i * cols + j] = down >= right ? down : right;
+      }
+    }
+  }
+
+  let i = 0;
+  let j = 0;
+  while (i < aMid.length && j < bMid.length) {
+    if (aMid[i] === bMid[j]) {
+      ops.push({ kind: "=", line: aMid[i] ?? "" });
+      i++;
+      j++;
+    } else if ((dp[(i + 1) * cols + j] ?? 0) >= (dp[i * cols + (j + 1)] ?? 0)) {
+      ops.push({ kind: "-", line: aMid[i] ?? "" });
+      i++;
+    } else {
+      ops.push({ kind: "+", line: bMid[j] ?? "" });
+      j++;
+    }
+  }
+  while (i < aMid.length) ops.push({ kind: "-", line: aMid[i++] ?? "" });
+  while (j < bMid.length) ops.push({ kind: "+", line: bMid[j++] ?? "" });
+
+  for (let k = aLines.length - suffix; k < aLines.length; k++) ops.push({ kind: "=", line: aLines[k] ?? "" });
+
+  // Keep only changed lines plus 1 line of surrounding context.
+  const keep = new Uint8Array(ops.length);
+  for (let idx = 0; idx < ops.length; idx++) {
+    if (ops[idx]?.kind !== "=") {
+      keep[idx] = 1;
+      if (idx > 0) keep[idx - 1] = 1;
+      if (idx + 1 < ops.length) keep[idx + 1] = 1;
+    }
+  }
+
+  const formatted: string[] = [];
+  let skipping = false;
+  for (let idx = 0; idx < ops.length; idx++) {
+    const op = ops[idx];
+    if (!op) continue;
+    if (!keep[idx]) {
+      skipping = true;
+      continue;
+    }
+    if (skipping && formatted.length > 0) formatted.push("…");
+    skipping = false;
+    const prefixChar = op.kind === "=" ? "  " : `${op.kind} `;
+    formatted.push(`${prefixChar}${op.line}`);
+  }
+
+  const joined = formatted.join("\n");
+  if (joined.length <= maxChars) return joined;
+  return `${joined.slice(0, maxChars)}\n…(more changes; call read_current_page for the full updated page)`;
+}
+
+export interface PageImageRef {
+  blockId: string;
+  imageId: string;
+  caption: string;
+}
+
+export interface PageChangeSummary {
+  /** Compact diff of the page Markdown since the last `read_current_page`, if text changed. */
+  diff: string | null;
+  /** Image block ids whose underlying image was replaced since the model last called `view_image`. */
+  replacedImages: PageImageRef[];
+}
+
+/**
+ * Checks whether the current page's Markdown or any previously viewed image
+ * changed since the assistant last read/viewed it in `messages`.
+ */
+export function detectPageChanges(
+  messages: readonly TranscriptMessage[],
+  currentMarkdown: string,
+  currentImages: readonly PageImageRef[],
+): PageChangeSummary | null {
+  const prevRead = lastCurrentPageRead(messages);
+  const diff = prevRead ? diffPageMarkdown(prevRead.content, capToolResult(currentMarkdown)) : null;
+
+  const viewed = lastViewedImages(messages);
+  const replacedImages: PageImageRef[] = [];
+  for (const img of currentImages) {
+    const seenImageId = viewed.get(img.blockId);
+    if (seenImageId && img.imageId && seenImageId !== img.imageId) {
+      replacedImages.push(img);
+    }
+  }
+
+  if (diff === null && replacedImages.length === 0) return null;
+  return { diff, replacedImages };
+}
+
+/** Formats detected live page edits as a clear section for the turn's scope note. */
+export function formatPageChangeNote(changes: PageChangeSummary): string {
+  const lines: string[] = [
+    "- Live page updates since your last read (the author edited this page after your previous reply):",
+  ];
+  if (changes.diff) {
+    lines.push("```diff");
+    lines.push(changes.diff);
+    lines.push("```");
+  }
+  for (const img of changes.replacedImages) {
+    const label = img.caption ? `${img.blockId} (“${img.caption}”)` : img.blockId;
+    lines.push(`  - Image ${label} was replaced with a new image since you last viewed it — call view_image to inspect it.`);
+  }
+  lines.push("  Treat these as edits the author made after your earlier reply. Call read_current_page if you need the full updated page.");
+  return lines.join("\n");
+}
 
 /** Whether the last question has no answer yet. */
 export function awaitsAnswer(messages: readonly TranscriptMessage[]): boolean {

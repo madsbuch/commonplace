@@ -10,7 +10,13 @@ interface OpenEditor {
   moveBlockOut: (editorBlockId: string, targetPageId: string) => Promise<void>;
 }
 
+interface OpenTitle {
+  pageId: string;
+  flush: () => Promise<void>;
+}
+
 let open: OpenEditor | null = null;
+let openTitle: OpenTitle | null = null;
 
 /** The block being dragged by its handle, while it is. */
 let dragged: { editorBlockId: string; pageId: string } | null = null;
@@ -22,8 +28,15 @@ export function registerEditor(e: OpenEditor): () => void {
   };
 }
 
+export function registerTitleFlusher(t: OpenTitle): () => void {
+  openTitle = t;
+  return () => {
+    if (openTitle === t) openTitle = null;
+  };
+}
+
 export async function flushOpenEditor(): Promise<void> {
-  await open?.flush();
+  await Promise.all([openTitle?.flush(), open?.flush()]);
 }
 
 export function setDraggedBlock(d: { editorBlockId: string; pageId: string } | null): void {

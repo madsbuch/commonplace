@@ -5,7 +5,7 @@ import { MoreMenu } from "../components/MoreMenu";
 import { PagePicker } from "../components/PagePicker";
 import { createPage, deletePage, loadPage, movePage, renamePage, type LoadedPage } from "../lib/book";
 import { setSetting } from "../lib/db";
-import { flushOpenEditor } from "../lib/editorBridge";
+import { flushOpenEditor, registerTitleFlusher } from "../lib/editorBridge";
 import { pagePath } from "../lib/navigation";
 import { breadcrumbs, usePageIndex } from "../lib/pageIndex";
 import { SETTING_KEYS } from "../lib/settings";
@@ -17,6 +17,7 @@ const TITLE_DELAY_MS = 500;
 function TitleInput(props: { pageId: string; title: string }) {
   const [value, setValue] = useState(props.title === UNTITLED ? "" : props.title);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chain = useRef<Promise<void>>(Promise.resolve());
   const focused = useRef(false);
   const latest = useRef(value);
 
@@ -25,15 +26,22 @@ function TitleInput(props: { pageId: string; title: string }) {
     if (!focused.current) setValue(props.title === UNTITLED ? "" : props.title);
   }, [props.title]);
 
-  const save = useCallback(() => {
-    if (timer.current) clearTimeout(timer.current);
+  const flush = useCallback((): Promise<void> => {
+    if (!timer.current) return chain.current;
+    clearTimeout(timer.current);
     timer.current = null;
-    void renamePage(props.pageId, latest.current.trim());
+    const nextTitle = latest.current.trim();
+    chain.current = chain.current
+      .then(() => renamePage(props.pageId, nextTitle))
+      .catch((e: unknown) => console.error("Saving the page title failed", e));
+    return chain.current;
   }, [props.pageId]);
 
+  useEffect(() => registerTitleFlusher({ pageId: props.pageId, flush }), [props.pageId, flush]);
+
   useEffect(() => () => {
-    if (timer.current) save();
-  }, [save]);
+    if (timer.current) void flush();
+  }, [flush]);
 
   return (
     <input
@@ -43,13 +51,13 @@ function TitleInput(props: { pageId: string; title: string }) {
       onFocus={() => (focused.current = true)}
       onBlur={() => {
         focused.current = false;
-        if (timer.current) save();
+        if (timer.current) void flush();
       }}
       onChange={(e) => {
         setValue(e.target.value);
         latest.current = e.target.value;
         if (timer.current) clearTimeout(timer.current);
-        timer.current = setTimeout(save, TITLE_DELAY_MS);
+        timer.current = setTimeout(() => void flush(), TITLE_DELAY_MS);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") {

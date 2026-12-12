@@ -5,6 +5,7 @@
 // lib/lookup.ts, which has no writes (ATL-5).
 // ---------------------------------------------------------------------------
 
+import { capToolResult } from "./assistant";
 import type { ChatScope } from "./chatModel";
 import {
   blockInfo,
@@ -26,8 +27,6 @@ import type { TocEntry } from "./schemas";
 // Spec: ATL-3
 /** `assistant.pdf-pages-per-read` in the spec. */
 export const PDF_PAGES_PER_READ = 10;
-/** Longer results are cut, with a note saying so. */
-const MAX_RESULT_CHARS = 24_000;
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
   type: "object",
@@ -159,7 +158,7 @@ function num(v: unknown, fallback: number): number {
 
 function out(value: unknown): string {
   const s = typeof value === "string" ? value : JSON.stringify(value, null, 1);
-  return s.length > MAX_RESULT_CHARS ? `${s.slice(0, MAX_RESULT_CHARS)}\n…(cut: the result was longer than ${MAX_RESULT_CHARS} characters)` : s;
+  return capToolResult(s);
 }
 
 // Spec: ATL-9
@@ -380,6 +379,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         return {
           content: out({
             block_id: id,
+            image_id: info.imageId,
             caption: info.caption,
             picture: "The image from this block follows this result.",
           }),
