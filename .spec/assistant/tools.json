@@ -156,6 +156,14 @@
         "#ATL-7",
         "#ATL-8"
       ]
+    },
+    {
+      "id": "ATL-12",
+      "text": "The assistant can set or update the current chat's title (`set_chat_title`) when asked, and subsequent turns preserve that title.",
+      "related": [
+        "#CHAT-1",
+        "#ATL-5"
+      ]
     }
   ],
   "values": [

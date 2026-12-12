@@ -64,10 +64,10 @@ describe("what the model is told", () => {
     expect(memory?.content).toContain("Be blunt.");
   });
 
-  // Spec: ATL-5
-  test("no tool but the memory's writes anything", () => {
+  // Spec: ATL-5, ATL-12
+  test("no tool writes to the book or the library (only chat title and assistant memory)", () => {
     const writers = TOOLS.map((t) => t.name).filter((n) => /^(add|create|update|delete|remove|set|write|move|rename|edit|save)/.test(n));
-    expect(writers).toEqual(["update_memory"]);
+    expect(writers).toEqual(["set_chat_title", "update_memory"]);
   });
 });
 

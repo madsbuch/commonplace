@@ -17,7 +17,7 @@ import {
 import { getApiKey, getAssistantModel, loadCachedModels } from "./aiSettings";
 import { TOOLS, runTool, toolLabel } from "./assistantTools";
 import { buildChatScope, type ChatScope } from "./chatModel";
-import { chatVersion, deleteChat, getChat, saveChat, titleFrom } from "./chats";
+import { chatVersion, deleteChat, getChat, nextChatTitle, saveChat } from "./chats";
 import { flushOpenEditor } from "./editorBridge";
 import { onTablesChanged } from "./live";
 import { pageTitle } from "./lookup";
@@ -201,8 +201,9 @@ export async function removeChat(chatId: string): Promise<void> {
 }
 
 async function persist(chatId: string, messages: TranscriptMessage[]): Promise<void> {
-  const title = titleFrom(messages, actionLabel);
-  // Spec: ATL-7
+  const current = sessions.get(chatId)?.state.title ?? "";
+  const title = nextChatTitle(current, messages, actionLabel);
+  // Spec: ATL-7, ATL-12
   await saveChat(chatId, title, forStorage(messages));
   if (sessions.has(chatId)) update(chatId, { title });
 }
@@ -261,7 +262,7 @@ async function runTurn(chatId: string, ctx: ChatTurnContext): Promise<void> {
   let messages = [...entry.state.messages];
   update(chatId, { status: "running", streaming: "", activeTools: [], error: null });
   // Spec: WORK-1, DIAG-1
-  const work = beginWork("assistant", `Answering “${titleFrom(messages, actionLabel)}” (${model})`);
+  const work = beginWork("assistant", `Answering “${nextChatTitle(entry.state.title, messages, actionLabel)}” (${model})`);
   try {
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const scope = buildChatScope(ctx.pageId, ctx.initialRefs ?? [], messages);
@@ -292,7 +293,14 @@ async function runTurn(chatId: string, ctx: ChatTurnContext): Promise<void> {
         if (sessions.has(chatId)) {
           update(chatId, { activeTools: [...new Set([...entry.state.activeTools, toolLabel(call.function.name)])], streaming: "" });
         }
-        const r = await runTool(call.function.name, parseToolArgs(call.function.arguments), { canSeeImages, scope });
+        const r = await runTool(call.function.name, parseToolArgs(call.function.arguments), {
+          canSeeImages,
+          scope,
+          setChatTitle: async (nextTitle) => {
+            if (sessions.has(chatId)) update(chatId, { title: nextTitle });
+            await saveChat(chatId, nextTitle, forStorage(messages));
+          },
+        });
         messages = [...messages, { role: "tool", tool_call_id: call.id, content: r.content }];
         if (r.image) {
           pictures.push({ image: r.image, caption: r.imageCaption ?? "Rendered PDF page image, for view_pdf_page." });

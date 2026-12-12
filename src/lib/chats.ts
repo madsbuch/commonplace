@@ -49,6 +49,18 @@ export function titleFrom(messages: readonly TranscriptMessage[], actionLabel: (
   return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line || NEW_CHAT_TITLE;
 }
 
+// Spec: ATL-12
+/** Preserves an existing or explicitly set chat title; only derives from the first question while still untitled. */
+export function nextChatTitle(
+  currentTitle: string,
+  messages: readonly TranscriptMessage[],
+  actionLabel: (key: string) => string | null,
+): string {
+  const trimmed = currentTitle.trim();
+  if (trimmed !== "" && trimmed !== NEW_CHAT_TITLE) return trimmed;
+  return titleFrom(messages, actionLabel);
+}
+
 export async function saveChat(id: string, title: string, messages: readonly TranscriptMessage[]): Promise<void> {
   await store({ op: "save_chat", id, title, messages: JSON.stringify(messages), at: nowIso() });
 }

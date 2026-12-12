@@ -87,6 +87,12 @@ export const TOOLS: ToolDef[] = [
     parameters: obj({ item_id: str("The linked PDF item's id (lib_…)."), page: int("1-based page number to render.") }, ["item_id", "page"]),
   },
   {
+    name: "set_chat_title",
+    description:
+      "Sets or updates the title of this chat (shown on the chat block header in the note). Use when the author asks to give this chat a title or rename it.",
+    parameters: obj({ title: str("A concise, single-line title for this chat (at most 80 characters).") }, ["title"]),
+  },
+  {
     name: "remember",
     description:
       "Keep something in your memory for every future chat: how the author wants to be helped (preference), what they're working on (focus), or another note. Only what the author asked you to remember or told you about how they want to be helped.",
@@ -117,6 +123,7 @@ const TOOL_LABELS: Record<string, string> = {
   read_pdf_pages: "a PDF",
   read_section: "a section",
   view_pdf_page: "a PDF page image",
+  set_chat_title: "chat title",
   remember: "memory",
   update_memory: "memory",
   forget: "memory",
@@ -216,7 +223,18 @@ export interface ToolResult {
 export interface ToolContext {
   canSeeImages: boolean;
   scope: ChatScope;
+  /** Updates the current chat's title (persisted in `chats.title`). */
+  setChatTitle?: (title: string) => Promise<void>;
   deps?: Partial<ToolDeps>;
+}
+
+const MAX_CHAT_TITLE_CHARS = 80;
+
+/** Normalizes a chat title into a concise single line (empty string if blank). */
+export function cleanChatTitle(raw: string): string {
+  const singleLine = raw.replace(/\s+/g, " ").trim();
+  if (!singleLine) return "";
+  return singleLine.length > MAX_CHAT_TITLE_CHARS ? `${singleLine.slice(0, MAX_CHAT_TITLE_CHARS - 1).trimEnd()}…` : singleLine;
 }
 
 function unlinkedError(kind: string, id: string): string {
@@ -321,6 +339,14 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
           image: rendered.image,
           imageCaption: `Rendered image of PDF page ${page} of ${id}, for view_pdf_page.`,
         };
+      }
+      // Spec: ATL-12
+      case "set_chat_title": {
+        const cleaned = cleanChatTitle(text(args["title"]));
+        if (!cleaned) return { content: "Cannot set chat title: the title was empty." };
+        if (!ctx.setChatTitle) return { content: "Cannot set chat title: no active chat." };
+        await ctx.setChatTitle(cleaned);
+        return { content: `Chat title updated to “${cleaned}”.` };
       }
       case "remember": {
         const kind = args["kind"];

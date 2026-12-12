@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { fromEditorBlocks, toEditorBlocks } from "../src/blocks";
-import { runTool, type ToolDeps } from "../src/lib/assistantTools";
+import { actionLabel } from "../src/lib/assistant";
+import { cleanChatTitle, runTool, type ToolDeps } from "../src/lib/assistantTools";
+import { NEW_CHAT_TITLE, nextChatTitle } from "../src/lib/chats";
 import { blockLibraryLinks, toMarkdown, type DocBlock } from "../src/lib/bookModel";
 import { chatBlockMigrationKey, EARLIER_CHATS_PAGE_KEY } from "../src/lib/chatMigration";
 import {
@@ -223,6 +225,49 @@ describe("strict tool scoping and PDF page screenshots", () => {
     expect(ok.image).toBe("data:image/jpeg;base64,RENDERED");
     expect(ok.imageCaption).toContain("page 4");
     expect(ok.content).toContain('"pages_in_pdf": 12');
+  });
+
+  // Spec: ATL-12
+  test("set_chat_title cleans, validates, updates chat title, and nextChatTitle preserves custom titles", async () => {
+    let savedTitle = "";
+    const renamed = await runTool(
+      "set_chat_title",
+      { title: "  Transformer   attention\nderivation  " },
+      {
+        canSeeImages: true,
+        scope,
+        deps,
+        setChatTitle: async (t) => {
+          savedTitle = t;
+        },
+      },
+    );
+    expect(savedTitle).toBe("Transformer attention derivation");
+    expect(renamed.content).toContain("Transformer attention derivation");
+
+    const blank = await runTool(
+      "set_chat_title",
+      { title: "   \n  " },
+      {
+        canSeeImages: true,
+        scope,
+        deps,
+        setChatTitle: async (t) => {
+          savedTitle = t;
+        },
+      },
+    );
+    expect(blank.content).toContain("empty");
+    expect(savedTitle).toBe("Transformer attention derivation");
+
+    const long = cleanChatTitle("a".repeat(120));
+    expect(long.length).toBeLessThanOrEqual(80);
+    expect(long.endsWith("…")).toBe(true);
+
+    const msgs: TranscriptMessage[] = [{ role: "user", content: "Can you explain this in short?" }];
+    expect(nextChatTitle("", msgs, actionLabel)).toBe("Can you explain this in short?");
+    expect(nextChatTitle(NEW_CHAT_TITLE, msgs, actionLabel)).toBe("Can you explain this in short?");
+    expect(nextChatTitle("Transformer attention derivation", msgs, actionLabel)).toBe("Transformer attention derivation");
   });
 });
 
