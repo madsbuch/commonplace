@@ -228,6 +228,59 @@ a.assistant-ghost {
 .assistant-turn.reply a {
   color: var(--accent);
 }
+
+/* Assistive-bordered tables inside Markdown replies (and shared inline cells) */
+.md-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  -webkit-overflow-scrolling: touch;
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.md-table th,
+.md-table td {
+  padding: 8px 11px;
+  text-align: left;
+  vertical-align: top;
+  min-width: 104px;
+  overflow-wrap: break-word;
+  word-break: normal;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+.md-table th:first-child,
+.md-table td:first-child {
+  min-width: 116px;
+}
+.md-table th:last-child,
+.md-table td:last-child {
+  border-right: none;
+}
+.md-table thead th {
+  font-weight: 600;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 4.5%, var(--bg));
+  border-bottom: 1.5px solid var(--line);
+}
+.md-table tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--fg) 2%, transparent);
+}
+.md-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+.md-table tbody tr:last-child td {
+  border-bottom: none;
+}
 .assistant-thinking {
   color: var(--muted);
   font-style: italic;

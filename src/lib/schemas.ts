@@ -829,3 +829,27 @@ export function parseViewedImageResult(raw: string): { blockId: string; imageId:
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Table blocks (src/lib/tableModel.ts, src/blocks/table.tsx)
+// ---------------------------------------------------------------------------
+
+// Spec: TBL-1
+export const TableAlignSchema = z.enum(["left", "center", "right"]);
+export const TableDataSchema = z.object({
+  rows: z.array(z.array(z.string())),
+  headerRow: z.boolean(),
+  align: z.array(TableAlignSchema),
+});
+export type ParsedTableData = z.infer<typeof TableDataSchema>;
+
+/** Parses a table block's encoded JSON prop strictly, returning `null` if blank or invalid. */
+export function parseTableDataJson(raw: string): ParsedTableData | null {
+  if (!raw.trim()) return null;
+  try {
+    const parsed = TableDataSchema.safeParse(parseJson(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}

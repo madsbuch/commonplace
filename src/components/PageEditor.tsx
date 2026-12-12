@@ -26,6 +26,7 @@ import { firstImageFile, isAcceptedImageFile } from "../lib/imageModel";
 import { saveImageFile } from "../lib/images";
 import { searchLinkChoices } from "../lib/linkMenu";
 import { CurrentPageIdContext } from "../lib/pageContext";
+import { encodeTableData, parseMarkdownTable } from "../lib/tableModel";
 import { replaceFragment } from "../lib/address";
 import { installBlockTouchDrag } from "./blockTouchDrag";
 import { registerEditor, setDraggedBlock } from "../lib/editorBridge";
@@ -193,17 +194,42 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     };
 
     const onPaste = (e: ClipboardEvent) => {
-      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .math-block-edit, input, textarea")) {
+      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .math-block-edit, .table-block, input, textarea")) {
         return;
       }
       const image = findClipboardImage(e.clipboardData);
-      if (!image) return;
+      if (image) {
+        e.preventDefault();
+        void insertImageFromFile(image);
+        return;
+      }
+      // Spec: TBL-2
+      // Pasting a Markdown table onto a page (outside code blocks) creates a Table block.
+      if (e.target instanceof Element && e.target.closest("pre, code, [data-content-type='codeBlock']")) {
+        return;
+      }
+      const plain = e.clipboardData?.getData("text/plain") ?? "";
+      const parsedTable = parseMarkdownTable(plain);
+      if (!parsedTable) return;
       e.preventDefault();
-      void insertImageFromFile(image);
+      const tableBlock = { type: "tableBlock" as const, props: { data: encodeTableData(parsedTable) } };
+      const cursor = (() => {
+        try {
+          return editor.getTextCursorPosition().block;
+        } catch {
+          return editor.document[editor.document.length - 1];
+        }
+      })();
+      if (cursor) {
+        const empty = cursor.type === "paragraph" && Array.isArray(cursor.content) && cursor.content.length === 0;
+        if (empty) editor.replaceBlocks([cursor], [tableBlock]);
+        else editor.insertBlocks([tableBlock], cursor, "after");
+        schedule();
+      }
     };
 
     const onDragOver = (e: DragEvent) => {
-      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block")) return;
+      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .table-block")) return;
       if (hasPotentialImageDrag(e.dataTransfer)) {
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
@@ -211,7 +237,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     };
 
     const onDrop = (e: DragEvent) => {
-      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block")) return;
+      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .table-block")) return;
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) return;
       const image = firstImageFile(files);
@@ -228,7 +254,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       wrap.removeEventListener("dragover", onDragOver);
       wrap.removeEventListener("drop", onDrop);
     };
-  }, [editable, insertImageFromFile]);
+  }, [editable, editor, insertImageFromFile, schedule]);
 
   /** Shows the page as the database now has it. */
   const apply = useCallback(

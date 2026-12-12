@@ -207,3 +207,9 @@ export const ImageIcon = () => (
     <path d="m20.5 15-4.5-4.5-5.5 5.5-2.5-2.5-4.5 4.5" />
   </Icon>
 );
+export const TableIcon = () => (
+  <Icon>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+    <path d="M3.5 9.5h17M3.5 14.5h17M9.5 4.5v15M15 4.5v15" />
+  </Icon>
+);

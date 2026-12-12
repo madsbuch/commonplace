@@ -13,6 +13,7 @@ import { z } from "zod";
 import { containing, nowIso, store } from "./db";
 import { parseOptionalId } from "./schemas";
 import { newId } from "./ids";
+import { normalizeTablePropsAndContent, tablePlainText } from "./tableModel";
 import {
   blockLibraryLinks,
   bySiblingOrder,
@@ -174,6 +175,9 @@ export async function pageOfBlock(blockId: string): Promise<string | null> {
 
 /** A block's text, for showing a link to it. */
 export function plainText(content: unknown): string {
+  if (Array.isArray(content) && content.length > 0 && Array.isArray(content[0])) {
+    return tablePlainText(normalizeTablePropsAndContent({}, content));
+  }
   return inlineMarkdown(content, () => "", () => "").replace(/[*_~`]/g, "");
 }
 

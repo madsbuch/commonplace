@@ -30,6 +30,11 @@ export function Markdown(props: { text: string }) {
       rehypePlugins={[rehypeKatex]}
       urlTransform={(url) => (url.startsWith(ENTITY) ? url : defaultUrlTransform(url))}
       components={{
+        table: ({ children }) => (
+          <div className="md-table-wrap">
+            <table className="md-table">{children}</table>
+          </div>
+        ),
         a: ({ href, children }) => {
           if (href?.startsWith(ENTITY)) return <EntityChip id={href.slice(ENTITY.length)} />;
           return (

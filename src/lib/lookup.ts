@@ -13,6 +13,7 @@ import { getLibraryText, searchLibraryHybrid } from "./librarySearch";
 import { searchLinkChoices, type LinkChoice, type LinkChoiceTarget } from "./linkMenu";
 import type { PdfDocument } from "./pdf";
 import { institutionView, itemAuthors, personView, type ItemAuthor } from "./people";
+import { normalizeTablePropsAndContent, tableToMarkdown } from "./tableModel";
 
 export type { LibraryItem, LinkTarget, ItemAuthor, LinkChoice, LinkChoiceTarget };
 export { pageMarkdown, searchLinkTargets, searchLinkChoices, getItem, itemAuthors, personView, institutionView };
@@ -61,6 +62,10 @@ export async function blockInfo(id: string): Promise<{ pageId: string | null; ty
     const imageId = typeof props["imageId"] === "string" ? props["imageId"] : "";
     const caption = typeof props["caption"] === "string" ? props["caption"] : "";
     return { pageId: await pageOfBlock(id), type: row.type, text: imageToMarkdown(row.id, imageId, caption) };
+  }
+  if (row.type === "table") {
+    const data = normalizeTablePropsAndContent(parseProps(row.props), parseContent(row.content));
+    return { pageId: await pageOfBlock(id), type: row.type, text: tableToMarkdown(data) };
   }
   return { pageId: await pageOfBlock(id), type: row.type, text: plainText(parseContent(row.content)) };
 }

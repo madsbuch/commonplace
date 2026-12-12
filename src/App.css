@@ -2422,10 +2422,33 @@ html.phone-scanning body > *:not(.phone-scan-overlay) {
 .html-reader table {
   border-collapse: collapse;
   font-size: 15px;
+  margin: 1.1em 0;
+  width: max-content;
+  border: 1px solid var(--line);
+  border-radius: 6px;
 }
 .html-reader td,
 .html-reader th {
-  padding: 3px 8px;
+  padding: 7px 11px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+.html-reader td:last-child,
+.html-reader th:last-child {
+  border-right: none;
+}
+.html-reader tr:last-child td,
+.html-reader tr:last-child th {
+  border-bottom: none;
+}
+.html-reader thead th {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--fg) 4.5%, var(--bg));
+  border-bottom: 1.5px solid var(--line);
+}
+.html-reader tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--fg) 1.8%, transparent);
 }
 .html-reader math {
   font-size: 1.05em;
@@ -3960,4 +3983,239 @@ html.phone-scanning body > *:not(.phone-scan-overlay) {
   line-height: 1.5;
   color: rgba(255, 255, 255, 0.88);
   text-align: center;
+}
+
+/* Spec: TBL-1, TBL-2 — Table blocks in the page editor */
+.bn-container .bn-editor .bn-block-content[data-content-type="tableBlock"],
+.bn-container .bn-editor .bn-block-content[data-content-type="tableBlock"] > div {
+  width: 100%;
+  min-width: 0;
+}
+.table-block {
+  width: 100%;
+  min-width: 0;
+  margin: 6px 0;
+  font-family: var(--font-ui);
+}
+.table-block-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-bottom: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+.table-block:hover .table-block-bar,
+.table-block.focused .table-block-bar,
+.table-block:focus-within .table-block-bar {
+  opacity: 1;
+  pointer-events: auto;
+}
+.table-block-bar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.table-bar-btn {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.table-bar-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.table-bar-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--accent);
+  font-weight: 550;
+}
+.table-bar-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.table-block-dim {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.table-block-stage {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.table-block-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  -webkit-overflow-scrolling: touch;
+}
+.table-block.focused .table-block-scroll {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.table-block-grid {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.table-block-cell {
+  position: relative;
+  min-width: 112px;
+  padding: 0;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+.table-block-cell:last-child {
+  border-right: none;
+}
+.table-block-grid tbody tr:last-child .table-block-cell,
+.table-block-grid thead:last-child tr:last-child .table-block-cell {
+  border-bottom: none;
+}
+.table-block-grid thead .table-block-cell {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--fg) 4.5%, var(--bg));
+  border-bottom: 1.5px solid var(--line);
+}
+.table-block-grid tbody tr:nth-child(even) .table-block-cell {
+  background: color-mix(in srgb, var(--fg) 1.8%, transparent);
+}
+.table-block-cell.active {
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg)) !important;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.table-cell-view {
+  min-height: 36px;
+  padding: 8px 11px;
+  cursor: text;
+  overflow-wrap: break-word;
+  word-break: normal;
+  outline: none;
+}
+.table-cell-view p {
+  margin: 0;
+}
+.table-cell-view p + p {
+  margin-top: 4px;
+}
+.table-cell-view code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.table-cell-view a {
+  color: var(--accent);
+}
+.table-cell-placeholder {
+  color: color-mix(in srgb, var(--muted) 65%, transparent);
+  font-weight: 400;
+}
+.table-cell-edit {
+  display: grid;
+  min-height: 36px;
+}
+.table-cell-edit::after {
+  content: attr(data-value) "\200b";
+  visibility: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  grid-area: 1 / 1;
+  padding: 8px 11px;
+  font: inherit;
+  line-height: inherit;
+}
+.table-cell-input {
+  grid-area: 1 / 1;
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+  padding: 8px 11px;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  line-height: inherit;
+  resize: none;
+  overflow: hidden;
+  outline: none;
+}
+.table-cell-input::placeholder {
+  color: color-mix(in srgb, var(--muted) 65%, transparent);
+  font-weight: 400;
+}
+.table-edge-add-col {
+  flex: none;
+  width: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.table-edge-add-row {
+  display: block;
+  width: calc(100% - 28px);
+  margin-top: 4px;
+  padding: 3px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.table-block:hover .table-edge-add-col,
+.table-block.focused .table-edge-add-col,
+.table-block:focus-within .table-edge-add-col,
+.table-block:hover .table-edge-add-row,
+.table-block.focused .table-edge-add-row,
+.table-block:focus-within .table-edge-add-row {
+  opacity: 1;
+}
+.table-edge-add-col:hover,
+.table-edge-add-row:hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  color: var(--accent);
+}
+@media (hover: none) {
+  .table-block-bar,
+  .table-edge-add-col,
+  .table-edge-add-row {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }

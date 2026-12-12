@@ -1,0 +1,40 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Table",
+  "summary": "A structured grid of rows and columns with assistive borders, optional header row, column alignment, and inline Markdown/LaTeX.",
+  "order": 12,
+  "description": "Structured comparisons, summaries, and matrices belong in a real table block rather than improvised bullet lists. A table block holds a rectangular grid of cells with subtle assistive borders, optional header styling, per-column alignment, keyboard cell navigation, and Markdown/TSV paste support.",
+  "stories": [
+    {
+      "id": "US-37",
+      "as": "an author comparing concepts, results, or options in my notes",
+      "want": "a clean table block with clear assistive borders and easy row/column editing",
+      "soThat": "tabular notes are legible, fast to edit, and easy to copy from assistant replies",
+      "requirements": [
+        "#TBL-1",
+        "#TBL-2",
+        "#TBL-3"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "TBL-1",
+      "text": "A table block holds a rectangular grid of cells with clear assistive borders, an optional header row, and per-column alignment; cells support inline Markdown emphasis, code, and LaTeX maths."
+    },
+    {
+      "id": "TBL-2",
+      "text": "The author can insert a table from the slash menu or by pasting a Markdown table, add or remove rows and columns, toggle the header row, align columns, and move across cells with Tab, Shift+Tab, and Enter.",
+      "related": [
+        "#BOOK-7"
+      ]
+    },
+    {
+      "id": "TBL-3",
+      "text": "The assistant reads a table block as a standard GitHub-Flavored Markdown table.",
+      "related": [
+        "#TBL-1"
+      ]
+    }
+  ]
+}

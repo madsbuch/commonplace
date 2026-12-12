@@ -23,9 +23,11 @@ import {
   QuoteIcon,
   StandoutIcon,
   SubpageIcon,
+  TableIcon,
 } from "../components/Icons";
 import { createChat } from "../lib/chats";
 import { go, pagePath } from "../lib/navigation";
+import { defaultTableData, encodeTableData } from "../lib/tableModel";
 import { dbId } from "./ids";
 import type { BookSchema } from "./index";
 
@@ -52,6 +54,13 @@ export const SLASH_MENU_SPECS: readonly SlashMenuSpec[] = [
   { key: "paragraph", title: "Paragraph", subtext: "Plain body text", group: "Text", aliases: ["p", "text", "body"], badge: "Mod-Alt-0" },
   { key: "bullet_list", title: "Bullet list", subtext: "Unordered list", group: "Text", aliases: ["ul", "list", "bullet", "bullets"], badge: "Mod-Shift-8" },
   { key: "numbered_list", title: "Numbered list", subtext: "Ordered list", group: "Text", aliases: ["ol", "numbered", "ordered", "list"], badge: "Mod-Shift-7" },
+  {
+    key: "table",
+    title: "Table",
+    subtext: "Structured grid with assistive borders",
+    group: "Text",
+    aliases: ["table", "tabel", "grid", "columns", "rows", "matrix", "compare"],
+  },
   // Callouts
   { key: "quote", title: "Quote", subtext: "Quoted passage with optional attribution", group: "Callouts", aliases: ["quote", "blockquote", "quotation", "cite", ">"] },
   {
@@ -113,7 +122,7 @@ function focusLater(blockId: string, selector: string, delayMs = 0): void {
   }, delayMs);
 }
 
-// Spec: BOOK-7, QUOTE-1, STAND-1, STAND-2, MATH-1, LEAN-1, VOICE-1, CHAT-1, IMG-4, PAGE-3
+// Spec: BOOK-7, QUOTE-1, STAND-1, STAND-2, MATH-1, LEAN-1, VOICE-1, CHAT-1, IMG-4, TBL-2, PAGE-3
 /** Builds the full `/` slash menu for `editor` with coherent sections and matching icons on every item. */
 export function buildSlashMenuItems(editor: BookEditor, flush: () => Promise<void>): DefaultReactSuggestionItem[] {
   const item = (
@@ -142,6 +151,10 @@ export function buildSlashMenuItems(editor: BookEditor, flush: () => Promise<voi
     item("paragraph", <ParagraphIcon />, () => insertOrUpdateBlockForSlashMenu(editor, { type: "paragraph" })),
     item("bullet_list", <BulletListIcon />, () => insertOrUpdateBlockForSlashMenu(editor, { type: "bulletListItem" })),
     item("numbered_list", <NumberedListIcon />, () => insertOrUpdateBlockForSlashMenu(editor, { type: "numberedListItem" })),
+    item("table", <TableIcon />, () => {
+      const inserted = replaceOrInsert(editor, { type: "tableBlock", props: { data: encodeTableData(defaultTableData()) } });
+      if (inserted) focusLater(inserted.id, ".table-cell-view", 0);
+    }),
 
     // Callouts
     item("quote", <QuoteIcon />, () => insertOrUpdateBlockForSlashMenu(editor, { type: "quote" })),

@@ -13,6 +13,7 @@ import { imageToMarkdown } from "./imageModel";
 import { mathToMarkdown } from "./mathModel";
 import { parseJson } from "./schemas";
 import { STANDOUT_TONE_LABELS, standoutToneOf } from "./standoutModel";
+import { normalizeTablePropsAndContent, tableToMarkdown } from "./tableModel";
 
 /** A row of `blocks`, as stored. */
 export interface BlockRow {
@@ -579,6 +580,10 @@ export function toMarkdown(blocks: readonly DocBlock[], pageTitle: (id: string) 
       // Spec: IMG-1, ATL-13
       case "image":
         lines.push(`${indent}${imageToMarkdown(b.id, str(b.props["imageId"]), str(b.props["caption"]))}`);
+        break;
+      // Spec: TBL-3
+      case "table":
+        lines.push(tableToMarkdown(normalizeTablePropsAndContent(b.props, b.content), indent));
         break;
       // Spec: CHAT-1
       case "chat":
