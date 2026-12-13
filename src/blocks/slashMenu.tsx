@@ -16,6 +16,7 @@ import {
   ImageIcon,
   InlineMathIcon,
   LeanIcon,
+  LibraryIcon,
   LinkItemIcon,
   MicIcon,
   NumberedListIcon,
@@ -105,7 +106,14 @@ export const SLASH_MENU_SPECS: readonly SlashMenuSpec[] = [
     aliases: ["voice", "record", "recording", "dictate", "transcribe", "audio", "speech", "optag", "tale"],
   },
   { key: "subpage", title: "Subpage", subtext: "Create a nested page linked from here", group: "Notes & Tools", aliases: ["page", "subpage", "new page", "child page"] },
-  { key: "link", title: "Link", subtext: "Link a page, block, or library item (or type @)", group: "Notes & Tools", aliases: ["link", "mention", "library", "paper", "cite", "@"] },
+  {
+    key: "add_library",
+    title: "Add to library",
+    subtext: "Add an arXiv paper, web post, or PDF and link it here",
+    group: "Notes & Tools",
+    aliases: ["add to library", "library", "arxiv", "pdf", "paper", "blog", "article", "import", "reference"],
+  },
+  { key: "link", title: "Link", subtext: "Link a page, block, or library item (or type @)", group: "Notes & Tools", aliases: ["link", "mention", "cite", "@"] },
 ];
 
 function replaceOrInsert<B extends Parameters<BookEditor["insertBlocks"]>[0][number]>(editor: BookEditor, block: B) {
@@ -122,9 +130,13 @@ function focusLater(blockId: string, selector: string, delayMs = 0): void {
   }, delayMs);
 }
 
-// Spec: BOOK-7, QUOTE-1, STAND-1, STAND-2, MATH-1, LEAN-1, VOICE-1, CHAT-1, IMG-4, TBL-2, PAGE-3
+// Spec: BOOK-7, QUOTE-1, STAND-1, STAND-2, MATH-1, LEAN-1, VOICE-1, CHAT-1, IMG-4, TBL-2, PAGE-3, LNK-7
 /** Builds the full `/` slash menu for `editor` with coherent sections and matching icons on every item. */
-export function buildSlashMenuItems(editor: BookEditor, flush: () => Promise<void>): DefaultReactSuggestionItem[] {
+export function buildSlashMenuItems(
+  editor: BookEditor,
+  flush: () => Promise<void>,
+  onAddToLibrary: () => void,
+): DefaultReactSuggestionItem[] {
   const item = (
     key: string,
     icon: React.JSX.Element,
@@ -204,6 +216,9 @@ export function buildSlashMenuItems(editor: BookEditor, flush: () => Promise<voi
       const [inserted] = editor.insertBlocks([{ type: "page", props: { title: "" } }], at, "after");
       if (!inserted) return;
       void flush().then(() => go(pagePath(dbId(inserted.id))));
+    }),
+    item("add_library", <LibraryIcon />, () => {
+      onAddToLibrary();
     }),
     item("link", <LinkItemIcon />, () => {
       editor.insertInlineContent(["@"]);

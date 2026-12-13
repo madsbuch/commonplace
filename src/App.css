@@ -4564,3 +4564,65 @@ html.phone-scanning body > *:not(.phone-scan-overlay) {
     width: 100%;
   }
 }
+
+/* Spec: LNK-7 — adding library items inline from a page */
+.library-link-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  margin: 0 2px;
+  border-radius: 5px;
+  border-bottom: none;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-family: var(--font-ui);
+  font-size: 0.85em;
+  line-height: 1.5;
+  vertical-align: baseline;
+  cursor: default;
+}
+.library-link-pending .spinner {
+  width: 11px;
+  height: 11px;
+  border-width: 1.6px;
+}
+.page-editor-wrap.dropping-library {
+  outline: 2px dashed var(--accent);
+  outline-offset: 6px;
+  border-radius: 10px;
+}
+.add-library-dialog {
+  width: min(460px, 100%);
+}
+.add-library-dialog.dropping {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+.add-library-dialog .arxiv-form {
+  margin: 0;
+}
+.add-library-dialog .dialog-actions {
+  gap: 8px;
+}
+.add-library-existing {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.add-library-existing strong {
+  color: var(--fg);
+}
+.add-library-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+.add-library-status .spinner {
+  width: 13px;
+  height: 13px;
+  border-width: 1.8px;
+  color: var(--accent);
+}

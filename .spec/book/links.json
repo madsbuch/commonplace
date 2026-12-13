@@ -24,6 +24,15 @@
         "#LNK-5",
         "#LNK-6"
       ]
+    },
+    {
+      "id": "US-38",
+      "as": "someone writing a literature review on a page",
+      "want": "to add an arXiv paper, web post, thread, or PDF/HTML file to the library directly from the page and link to it inline",
+      "soThat": "I can cite new sources without leaving the page or switching back and forth to the library",
+      "requirements": [
+        "#LNK-7"
+      ]
     }
   ],
   "requirements": [
@@ -53,6 +62,18 @@
     {
       "id": "LNK-6",
       "text": "A library item's screen lists the pages that link to it, each opening the page at the block that holds the link."
+    },
+    {
+      "id": "LNK-7",
+      "text": "While writing on a page (or a quote's attribution), the author can add a new item to the library — by arXiv identifier, web or Hacker News address, or uploading or dropping a PDF or HTML file — and insert an inline link to it without leaving the page. If the address is already in the library, the existing item is linked instead of adding a duplicate.",
+      "related": [
+        "#LNK-4",
+        "#LIB-2",
+        "#LIB-23",
+        "#LIB-28",
+        "#LIB-29",
+        "#LIB-31"
+      ]
     }
   ]
 }

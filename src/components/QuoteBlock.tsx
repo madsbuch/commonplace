@@ -11,14 +11,25 @@
 // ---------------------------------------------------------------------------
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Editor, Mark, Node } from "@tiptap/core";
 import { LibraryLinkView } from "../blocks/inline/libraryLink";
 import { PageLinkView } from "../blocks/inline/pageLink";
-import { loadBlock, plainText } from "../lib/book";
-import { parseContent } from "../lib/bookModel";
+import { linksToLibrary, loadBlock, plainText } from "../lib/book";
+import { linkingPages, parseContent } from "../lib/bookModel";
+import { messageOf } from "../lib/diagnostics";
 import { fieldsOf } from "../lib/guards";
 import { getItem } from "../lib/library";
-import { searchLinkChoices, type LinkChoice } from "../lib/linkMenu";
+import { findExistingByAddress, importLibraryAddress } from "../lib/libraryImport";
+import {
+  classifyLibraryAddress,
+  mentionAddTitle,
+  pendingImportLabel,
+  placeLibraryMenuEntries,
+  shouldOfferAddInMention,
+  type ClassifiedAddress,
+} from "../lib/libraryImportModel";
+import { itemLinkLine, searchLinkChoices, type LinkChoice } from "../lib/linkMenu";
 import { useCurrentPageId } from "../lib/pageContext";
 import { pageTitleNow } from "../lib/pageIndex";
 import {
@@ -29,6 +40,7 @@ import {
   trimAttribution,
 } from "../lib/quoteModel";
 import { parseAttributionJson, type AttributionRun } from "../lib/schemas";
+import { AddToLibraryDialog } from "./AddToLibraryDialog";
 
 // ---------------------------------------------------------------------------
 // Single-line TipTap schema for editing the attribution line
@@ -205,6 +217,32 @@ interface MentionState {
   to: number;
 }
 
+type AttributionOption =
+  | {
+      kind: "link";
+      key: string;
+      title: string;
+      subtext: string;
+      group: LinkChoice["group"];
+      target: LinkChoice["target"];
+    }
+  | {
+      kind: "importAddress";
+      key: string;
+      title: string;
+      subtext: string;
+      group: "Library";
+      classified: ClassifiedAddress;
+    }
+  | {
+      kind: "openDialog";
+      key: string;
+      title: string;
+      subtext: string;
+      group: "Library";
+      initialAddress: string;
+    };
+
 function AttributionEditor(props: {
   initialRuns: readonly AttributionRun[];
   onChange: (encoded: string) => void;
@@ -214,24 +252,36 @@ function AttributionEditor(props: {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<Editor | null>(null);
   const finishedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const holdOpenRef = useRef(false);
   const dismissedAtRef = useRef<number | null>(null);
   const initialEncodedRef = useRef(encodeAttribution(props.initialRuns));
 
   const [empty, setEmpty] = useState(props.initialRuns.length === 0);
   const [mention, setMention] = useState<MentionState | null>(null);
-  const [choices, setChoices] = useState<LinkChoice[]>([]);
+  const [options, setOptions] = useState<AttributionOption[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [dialogState, setDialogState] = useState<{ range: { from: number; to: number }; initialAddress: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
 
   const mentionRef = useRef<MentionState | null>(null);
   mentionRef.current = mention;
-  const choicesRef = useRef<LinkChoice[]>([]);
-  choicesRef.current = choices;
+  const optionsRef = useRef<AttributionOption[]>([]);
+  optionsRef.current = options;
   const activeIndexRef = useRef(0);
   activeIndexRef.current = activeIndex;
   const onChangeRef = useRef(props.onChange);
   onChangeRef.current = props.onChange;
   const onFinishRef = useRef(props.onFinish);
   onFinishRef.current = props.onFinish;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const commitAndFinish = useCallback((returnFocus: boolean) => {
     if (finishedRef.current) return;
@@ -247,24 +297,74 @@ function AttributionEditor(props: {
     onFinishRef.current(initialEncodedRef.current, true);
   }, []);
 
-  const selectChoice = useCallback((choice: LinkChoice) => {
+  const insertLibraryChips = useCallback((range: { from: number; to: number }, itemIds: readonly string[]) => {
     const ed = editorRef.current;
-    const m = mentionRef.current;
-    if (!ed || !m) return;
-    const node =
-      choice.target.kind === "pageLink"
-        ? { type: "pageLink", attrs: { pageId: choice.target.pageId, blockId: choice.target.blockId } }
-        : { type: "libraryLink", attrs: { itemId: choice.target.itemId } };
-    dismissedAtRef.current = null;
-    setMention(null);
-    ed.chain()
-      .focus()
-      .insertContentAt({ from: m.from, to: m.to }, [node, { type: "text", text: " " }])
-      .run();
+    if (!ed || itemIds.length === 0) return;
+    const max = ed.state.doc.content.size;
+    const from = Math.max(0, Math.min(max, range.from));
+    const to = Math.max(from, Math.min(max, range.to));
+    const content = itemIds.flatMap((itemId) => [
+      { type: "libraryLink", attrs: { itemId } },
+      { type: "text", text: " " },
+    ]);
+    ed.chain().focus().insertContentAt({ from, to }, content).run();
   }, []);
 
-  const selectChoiceRef = useRef(selectChoice);
-  selectChoiceRef.current = selectChoice;
+  const selectOption = useCallback(
+    (option: AttributionOption) => {
+      const ed = editorRef.current;
+      const m = mentionRef.current;
+      if (!ed || !m) return;
+      dismissedAtRef.current = null;
+      setMention(null);
+      setProblem(null);
+
+      if (option.kind === "link") {
+        const node =
+          option.target.kind === "pageLink"
+            ? { type: "pageLink", attrs: { pageId: option.target.pageId, blockId: option.target.blockId } }
+            : { type: "libraryLink", attrs: { itemId: option.target.itemId } };
+        ed.chain()
+          .focus()
+          .insertContentAt({ from: m.from, to: m.to }, [node, { type: "text", text: " " }])
+          .run();
+        return;
+      }
+
+      if (option.kind === "openDialog") {
+        holdOpenRef.current = true;
+        setDialogState({ range: { from: m.from, to: m.to }, initialAddress: option.initialAddress });
+        return;
+      }
+
+      // Spec: LNK-7
+      // Inline fetch from `@<arXiv/URL>` inside a quote attribution.
+      holdOpenRef.current = true;
+      const range = { from: m.from, to: m.from };
+      ed.chain().focus().deleteRange({ from: m.from, to: m.to }).run();
+      setBusy(pendingImportLabel(option.classified));
+      void importLibraryAddress(option.classified.raw, (step) => {
+        if (mountedRef.current) setBusy(step);
+      })
+        .then(({ itemId }) => {
+          if (!mountedRef.current) return;
+          holdOpenRef.current = false;
+          setBusy(null);
+          insertLibraryChips(range, [itemId]);
+        })
+        .catch((err: unknown) => {
+          if (!mountedRef.current) return;
+          holdOpenRef.current = false;
+          setBusy(null);
+          setProblem(messageOf(err));
+          ed.commands.focus();
+        });
+    },
+    [insertLibraryChips],
+  );
+
+  const selectOptionRef = useRef(selectOption);
+  selectOptionRef.current = selectOption;
   const commitRef = useRef(commitAndFinish);
   commitRef.current = commitAndFinish;
   const cancelRef = useRef(cancelAndFinish);
@@ -321,7 +421,7 @@ function AttributionEditor(props: {
         handleKeyDown: (_view, event) => {
           const m = mentionRef.current;
           if (m !== null) {
-            const list = choicesRef.current;
+            const list = optionsRef.current;
             if (event.key === "ArrowDown") {
               event.preventDefault();
               if (list.length > 0) setActiveIndex((i) => (i + 1) % list.length);
@@ -335,7 +435,7 @@ function AttributionEditor(props: {
             if ((event.key === "Enter" || event.key === "Tab") && list.length > 0) {
               event.preventDefault();
               const chosen = list[activeIndexRef.current] ?? list[0];
-              if (chosen) selectChoiceRef.current(chosen);
+              if (chosen) selectOptionRef.current(chosen);
               return true;
             }
             if (event.key === "Escape") {
@@ -373,6 +473,7 @@ function AttributionEditor(props: {
         inspectMention(cur);
       },
       onBlur: () => {
+        if (holdOpenRef.current) return;
         commitRef.current(false);
       },
     });
@@ -386,18 +487,71 @@ function AttributionEditor(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Load `@` link choices whenever the active query changes.
+  // Load `@` link choices whenever the active query changes (including direct library-add options).
   const mentionQuery = mention?.query ?? null;
   useEffect(() => {
     if (mentionQuery === null) {
-      setChoices([]);
+      setOptions([]);
       setActiveIndex(0);
       return;
     }
     let live = true;
-    void searchLinkChoices(mentionQuery, pageId).then((found) => {
+    const classified = classifyLibraryAddress(mentionQuery);
+    void Promise.all([
+      searchLinkChoices(mentionQuery, pageId),
+      classified ? findExistingByAddress(classified) : Promise.resolve(null),
+    ]).then(async ([found, existingByAddress]) => {
       if (!live) return;
-      setChoices(found);
+      const filtered = existingByAddress
+        ? found.filter((c) => !(c.target.kind === "libraryLink" && c.target.itemId === existingByAddress.id))
+        : found;
+      const base: AttributionOption[] = filtered.map((c) => ({
+        kind: "link",
+        key: c.key,
+        title: c.title,
+        subtext: c.subtext,
+        group: c.group,
+        target: c.target,
+      }));
+      let top: AttributionOption | undefined;
+      if (existingByAddress) {
+        const links = await linksToLibrary();
+        if (!live) return;
+        const details = itemLinkLine(existingByAddress, linkingPages(links.get(existingByAddress.id) ?? []));
+        top = {
+          kind: "link",
+          key: `lib-existing:${existingByAddress.id}`,
+          title: existingByAddress.title || "Untitled",
+          subtext: details ? `Already in library · ${details}` : "Already in library",
+          group: "Library",
+          target: { kind: "libraryLink", itemId: existingByAddress.id },
+        };
+      } else if (classified) {
+        top = {
+          kind: "importAddress",
+          key: `lib-import:${classified.raw}`,
+          title: mentionAddTitle(classified),
+          subtext: "Add to library and link here",
+          group: "Library",
+          classified,
+        };
+      }
+      const addAction: AttributionOption | undefined = shouldOfferAddInMention(mentionQuery, found.length)
+        ? {
+            kind: "openDialog",
+            key: "lib-add-dialog",
+            title: "Add to library…",
+            subtext: "arXiv ID, web address, or PDF/HTML file",
+            group: "Library",
+            initialAddress: classified ? classified.raw : "",
+          }
+        : undefined;
+      setOptions(
+        placeLibraryMenuEntries(base, {
+          ...(top ? { top } : {}),
+          ...(addAction ? { addAction } : {}),
+        }),
+      );
       setActiveIndex(0);
     });
     return () => {
@@ -406,14 +560,14 @@ function AttributionEditor(props: {
   }, [mentionQuery, pageId]);
 
   const grouped = useMemo(() => {
-    const out: { group: LinkChoice["group"]; items: { choice: LinkChoice; flatIndex: number }[] }[] = [];
-    choices.forEach((choice, flatIndex) => {
+    const out: { group: LinkChoice["group"]; items: { option: AttributionOption; flatIndex: number }[] }[] = [];
+    options.forEach((option, flatIndex) => {
       const last = out[out.length - 1];
-      if (last && last.group === choice.group) last.items.push({ choice, flatIndex });
-      else out.push({ group: choice.group, items: [{ choice, flatIndex }] });
+      if (last && last.group === option.group) last.items.push({ option, flatIndex });
+      else out.push({ group: option.group, items: [{ option, flatIndex }] });
     });
     return out;
-  }, [choices]);
+  }, [options]);
 
   return (
     <div className="quote-attr-edit">
@@ -422,32 +576,52 @@ function AttributionEditor(props: {
       </span>
       <div className="quote-attr-field" data-empty={empty || undefined}>
         <div ref={hostRef} className="quote-attr-host" />
-        {empty ? (
+        {empty && !busy ? (
           <span className="quote-attr-placeholder" aria-hidden>
             Attribution or @ to link…
           </span>
         ) : null}
-        {mention !== null && choices.length > 0 ? (
+        {busy ? (
+          <span className="library-link library-link-pending" aria-live="polite">
+            <span className="spinner" aria-hidden /> {busy}
+          </span>
+        ) : null}
+        {problem ? (
+          <p className="image-block-problem" role="alert">
+            {problem}{" "}
+            <button
+              type="button"
+              className="image-block-dismiss"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setProblem(null);
+              }}
+            >
+              Dismiss
+            </button>
+          </p>
+        ) : null}
+        {mention !== null && options.length > 0 ? (
           <div className="quote-link-menu" role="listbox" aria-label="Link to page or library item">
             {grouped.map((section) => (
               <Fragment key={section.group}>
                 <div className="quote-link-group">{section.group}</div>
-                {section.items.map(({ choice, flatIndex }) => (
+                {section.items.map(({ option, flatIndex }) => (
                   <button
-                    key={choice.key}
+                    key={option.key}
                     type="button"
                     role="option"
                     aria-selected={flatIndex === activeIndex}
                     className={flatIndex === activeIndex ? "quote-link-option active" : "quote-link-option"}
                     onMouseEnter={() => setActiveIndex(flatIndex)}
                     onMouseDown={(e) => {
-                      // Prevent blurring the attribution editor before inserting the chip.
+                      // Prevent blurring the attribution editor before inserting the chip or opening the dialog.
                       e.preventDefault();
-                      selectChoice(choice);
+                      selectOption(option);
                     }}
                   >
-                    <span className="quote-link-title">{choice.title}</span>
-                    {choice.subtext ? <span className="quote-link-subtext">{choice.subtext}</span> : null}
+                    <span className="quote-link-title">{option.title}</span>
+                    {option.subtext ? <span className="quote-link-subtext">{option.subtext}</span> : null}
                   </button>
                 ))}
               </Fragment>
@@ -455,6 +629,25 @@ function AttributionEditor(props: {
           </div>
         ) : null}
       </div>
+      {dialogState !== null
+        ? createPortal(
+            <AddToLibraryDialog
+              initialAddress={dialogState.initialAddress}
+              onAdded={(itemIds) => {
+                const { range } = dialogState;
+                holdOpenRef.current = false;
+                setDialogState(null);
+                insertLibraryChips(range, itemIds);
+              }}
+              onClose={() => {
+                holdOpenRef.current = false;
+                setDialogState(null);
+                editorRef.current?.commands.focus();
+              }}
+            />,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

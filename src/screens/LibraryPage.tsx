@@ -3,18 +3,15 @@ import { Link, useNavigate } from "react-router-dom";
 import { useQueryParam } from "../lib/address";
 import { listInstitutions, listPeople, PEOPLE_TABLES, type Counted } from "../lib/people";
 import { CountedList } from "./PersonPage";
-import { addFile, isKind, KIND_NAMES, LIBRARY_TABLES, listItems, problemWith, sizeText, type Kind, type LibraryItem } from "../lib/library";
+import { isKind, KIND_NAMES, LIBRARY_TABLES, listItems, sizeText, type Kind, type LibraryItem } from "../lib/library";
+import { importLibraryAddress, importLibraryFiles } from "../lib/libraryImport";
+import { addressActionLabel, classifyLibraryAddress, LIBRARY_FILE_ACCEPT } from "../lib/libraryImportModel";
 import { searchLibraryHybrid, SEARCH_TABLES } from "../lib/librarySearch";
 import { itemHitUrl, splitHighlight, type LibrarySearchMatch } from "../lib/searchModel";
 import { useTablesVersion } from "../lib/live";
-import { importArxiv } from "../lib/arxiv";
-import { parseArxivId } from "../lib/arxivModel";
-import { importWebPage } from "../lib/web";
-import { importHnThread } from "../lib/threads";
-import { parseHnId } from "../lib/threadModel";
 import { nextShare, onShares } from "../lib/share";
-import { hostOf, webAddress } from "../lib/webModel";
-import { detailsOf, messageOf, note } from "../lib/diagnostics";
+import { hostOf } from "../lib/webModel";
+import { messageOf } from "../lib/diagnostics";
 import { SummarizeDialog } from "../components/SummarizeDialog";
 
 type Filter = "all" | Kind;
@@ -198,27 +195,15 @@ export default function LibraryPage() {
   // Spec: LIB-23, LIB-28, LIB-31
   // An arXiv number (or arXiv address) adds the paper; a Hacker News address, the thread; any other web address, the post there.
   const [addressInput, setAddressInput] = useState("");
-  const arxivId = parseArxivId(addressInput);
-  const hnId = arxivId ? null : parseHnId(addressInput);
+  const classifiedAddress = classifyLibraryAddress(addressInput);
   const fromAddress = async (rawInput: string) => {
-    const arxiv = parseArxivId(rawInput);
-    const hn = arxiv ? null : parseHnId(rawInput);
     setProblems([]);
     try {
-      if (hn !== null) {
-        const { itemId, comment } = await importHnThread(rawInput, setBusy);
-        setAddressInput("");
-        setAddOpen(false);
-        void navigate(`/library/${itemId}${comment ? `#c${comment}` : ""}`);
-        return;
-      }
-      const id = arxiv ? await importArxiv(rawInput, setBusy) : await importWebPage(rawInput, setBusy);
+      const { itemId, comment } = await importLibraryAddress(rawInput, setBusy);
       setAddressInput("");
       setAddOpen(false);
-      void navigate(`/library/${id}`);
+      void navigate(`/library/${itemId}${comment ? `#c${comment}` : ""}`);
     } catch (e) {
-      // Spec: DIAG-1
-      note("error", "library", `Adding ${arxiv ? "from arXiv" : hn !== null ? "from Hacker News" : "from the web"} failed: ${messageOf(e)}`, detailsOf(e));
       setProblems([messageOf(e)]);
       setAddOpen(true);
     } finally {
@@ -227,25 +212,10 @@ export default function LibraryPage() {
   };
 
   const add = async (files: File[], known: string[] = []) => {
-    const issues = [...known];
-    let last: string | null = null;
-    for (const f of files) {
-      const problem = problemWith(f);
-      if (problem) {
-        issues.push(problem);
-        continue;
-      }
-      setBusy(`Adding ${f.name}…`);
-      try {
-        last = await addFile(f);
-      } catch (e) {
-        issues.push(`${f.name}: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
+    const { itemIds, problems: issues } = await importLibraryFiles(files, setBusy, known);
     setBusy(null);
-    // Spec: DIAG-1
-    for (const issue of issues) note("warning", "library", issue);
     setProblems(issues);
+    const last = itemIds[itemIds.length - 1] ?? null;
     if (files.length === 1 && last) {
       setAddOpen(false);
       void navigate(`/library/${last}`);
@@ -337,8 +307,8 @@ export default function LibraryPage() {
                   spellCheck={false}
                   disabled={busy !== null}
                 />
-                <button type="submit" disabled={busy !== null || (arxivId === null && webAddress(addressInput) === null)}>
-                  {arxivId ? "Add from arXiv" : hnId !== null ? "Add from Hacker News" : "Add"}
+                <button type="submit" disabled={busy !== null || classifiedAddress === null}>
+                  {addressActionLabel(classifiedAddress)}
                 </button>
               </form>
               <div className="library-add-divider" aria-hidden>
@@ -375,7 +345,7 @@ export default function LibraryPage() {
         <input
           ref={input}
           type="file"
-          accept="application/pdf,.pdf,text/html,.html,.htm"
+          accept={LIBRARY_FILE_ACCEPT}
           multiple
           hidden
           onChange={(e) => {

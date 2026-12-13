@@ -309,7 +309,13 @@ The book syncs peer to peer over the local network, as Tally does
   from `src/lib/pageIndex.ts`, or `libraryLink` nodes holding a library
   item's id (`src/blocks/inline/libraryLink.tsx`, LNK-4; Markdown gives the
   assistant its id). The `@` menu offers pages, library items (each naming
-  the pages that link to it already, LNK-5) and blocks; an item's screen
+  the pages that link to it already, LNK-5) and blocks; it also lets the author
+  add new library items straight from a page or quote attribution (typing or
+  pasting an arXiv ID, web/PDF URL or Hacker News thread after `@`, picking
+  "Add to library…" from `@`, `/library`, or `⋯`, or dropping/pasting PDF/HTML
+  files onto the page; `src/lib/libraryImport.ts`, `AddToLibraryDialog.tsx`,
+  `pendingLibraryImport.ts`, LNK-7) and inserts the inline link without leaving
+  the page. An item's screen
   lists the pages that link to it (`LinkedFrom`, LNK-6). Both come from
   `linksToLibrary` (`book.ts`: blocks whose content holds a `libraryLink`,
   on a live page). Code blocks highlight with Shiki (JS regex

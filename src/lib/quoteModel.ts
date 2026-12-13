@@ -99,7 +99,7 @@ export function attributionQueryAt(textBeforeCursor: string): { query: string; o
   const match = /(?:^|[\s([—–-])@([^\n@]*)$/.exec(textBeforeCursor);
   if (!match) return null;
   const query = match[1] ?? "";
-  if (query.length > 60) return null;
+  if (query.length > 300) return null;
   const atIndex = textBeforeCursor.length - query.length - 1;
   return { query, offset: atIndex };
 }

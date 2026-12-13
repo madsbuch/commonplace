@@ -5,7 +5,7 @@ import { MoreMenu } from "../components/MoreMenu";
 import { PagePicker } from "../components/PagePicker";
 import { createPage, deletePage, loadPage, movePage, renamePage, type LoadedPage } from "../lib/book";
 import { setSetting } from "../lib/db";
-import { flushOpenEditor, registerTitleFlusher } from "../lib/editorBridge";
+import { flushOpenEditor, openPageAddToLibrary, registerTitleFlusher } from "../lib/editorBridge";
 import { pagePath } from "../lib/navigation";
 import { breadcrumbs, usePageIndex } from "../lib/pageIndex";
 import { SETTING_KEYS } from "../lib/settings";
@@ -129,10 +129,11 @@ export default function PagePage() {
             >
               New subpage
             </button>
-            {/* Spec: APP-12 */}
+            {/* Spec: APP-12, LNK-7 */}
             <MoreMenu
               label="More for this page"
               actions={[
+                { label: "Add to library…", onClick: () => openPageAddToLibrary() },
                 { label: "Move…", onClick: () => setMoving(true) },
                 {
                   label: "Delete page",

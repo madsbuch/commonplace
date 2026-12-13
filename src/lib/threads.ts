@@ -98,7 +98,7 @@ export async function readThread(itemId: string): Promise<{ thread: StoredThread
 }
 
 /** The library item that keeps the thread of `storyId` on `site`, if there is one. */
-async function findThread(site: string, storyId: string): Promise<string | null> {
+export async function findThread(site: string, storyId: string): Promise<string | null> {
   return parseOptionalId(await store({ op: "find_thread", site, storyId }));
 }
 

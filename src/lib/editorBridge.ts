@@ -8,6 +8,8 @@ interface OpenEditor {
   flush: () => Promise<void>;
   /** Moves a block (by the editor's id) out of this page into another. */
   moveBlockOut: (editorBlockId: string, targetPageId: string) => Promise<void>;
+  /** Opens the in-page "Add to library" dialog to add and link an item on this page. */
+  openAddToLibrary?: () => void;
 }
 
 interface OpenTitle {
@@ -45,6 +47,10 @@ export function setDraggedBlock(d: { editorBlockId: string; pageId: string } | n
 
 export function draggedBlock(): { editorBlockId: string; pageId: string } | null {
   return dragged;
+}
+
+export function openPageAddToLibrary(): void {
+  open?.openAddToLibrary?.();
 }
 
 // Spec: BLK-4

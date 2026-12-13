@@ -47,6 +47,11 @@ describe("slash menu organization", () => {
     expect(first("voice")).toBe("voice");
     expect(first("page")).toBe("subpage");
     expect(first("subpage")).toBe("subpage");
+    expect(first("library")).toBe("add_library");
+    expect(first("arxiv")).toBe("add_library");
+    expect(first("pdf")).toBe("add_library");
+    expect(first("blog")).toBe("add_library");
+    expect(first("paper")).toBe("add_library");
     expect(first("link")).toBe("link");
   });
 });

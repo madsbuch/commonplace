@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { filterSuggestionItems } from "@blocknote/core";
-import { SideMenuExtension } from "@blocknote/core/extensions";
+import { SideMenuExtension, SuggestionMenu } from "@blocknote/core/extensions";
+import type { Transaction } from "@tiptap/pm/state";
 import {
   DragHandleMenu,
   RemoveBlockItem,
@@ -18,13 +19,32 @@ import "@blocknote/mantine/style.css";
 import { useLocation } from "react-router-dom";
 import { fromEditorBlocks, schema, syntaxHighlighter, toEditorBlocks } from "../blocks";
 import { dbId, editorId } from "../blocks/ids";
+import {
+  beginPendingLibraryImport,
+  cancelPendingLibraryImport,
+  finishPendingLibraryImport,
+  pendingLibraryImportExtension,
+  updatePendingLibraryImport,
+} from "../blocks/inline/pendingLibraryImport";
 import { buildSlashMenuItems } from "../blocks/slashMenu";
-import { applySave, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
-import { planSave, type DocBlock, type Snapshot } from "../lib/bookModel";
+import { applySave, linksToLibrary, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
+import { linkingPages, planSave, type DocBlock, type Snapshot } from "../lib/bookModel";
 import { messageOf } from "../lib/diagnostics";
 import { firstImageFile, isAcceptedImageFile } from "../lib/imageModel";
 import { saveImageFile } from "../lib/images";
-import { searchLinkChoices } from "../lib/linkMenu";
+import { findExistingByAddress, importLibraryAddress, importLibraryFiles } from "../lib/libraryImport";
+import {
+  classifyLibraryAddress,
+  isLibraryFile,
+  isMentionTriggerAllowed,
+  libraryFilesIn,
+  mentionAddTitle,
+  pendingImportLabel,
+  placeLibraryMenuEntries,
+  shouldOfferAddInMention,
+  type ClassifiedAddress,
+} from "../lib/libraryImportModel";
+import { itemLinkLine, searchLinkChoices } from "../lib/linkMenu";
 import { CurrentPageIdContext } from "../lib/pageContext";
 import { encodeTableData, parseMarkdownTable } from "../lib/tableModel";
 import { replaceFragment } from "../lib/address";
@@ -33,6 +53,7 @@ import { registerEditor, setDraggedBlock } from "../lib/editorBridge";
 import { setCursorBlock } from "../lib/currentView";
 import { useTablesVersion } from "../lib/live";
 import { useColorScheme } from "../lib/theme";
+import { AddToLibraryDialog } from "./AddToLibraryDialog";
 import { LibraryIcon, ParagraphIcon, SubpageIcon } from "./Icons";
 import { PagePicker } from "./PagePicker";
 
@@ -85,14 +106,28 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stale = useRef<LoadedPage | null>(null);
   const editorWrapRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const hasFocusedRef = useRef(false);
   const [moving, setMoving] = useState<string | null>(null);
   const [imageProblem, setImageProblem] = useState<string | null>(null);
+  const [libraryProblem, setLibraryProblem] = useState<{ message: string; retryAddress?: string } | null>(null);
+  const [addLibrary, setAddLibrary] = useState<{ bookmarkId: string; initialAddress: string } | null>(null);
+  const addLibraryRef = useRef(addLibrary);
+  addLibraryRef.current = addLibrary;
+  const [draggingLibrary, setDraggingLibrary] = useState(false);
   const editable = props.editable ?? true;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const editor = useCreateBlockNote(
     {
       schema,
-      extensions: [syntaxHighlighter],
+      extensions: [syntaxHighlighter, pendingLibraryImportExtension],
       ...(props.loaded.blocks.length > 0 ? { initialContent: toEditorBlocks(props.loaded.blocks) } : {}),
     },
     [pageId],
@@ -160,9 +195,88 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     [editor, schedule],
   );
 
-  // Spec: IMG-4
-  // Page-level paste and drag-and-drop for raster images (ignores events handled
-  // inside dedicated block editors like ImageBlock, LeanBlock, or ChatBlock).
+  // Spec: LNK-7
+  /** Opens the in-page Add to library dialog, bookmarking the current cursor position. */
+  const openAddLibraryDialog = useCallback(
+    (initialAddress = "", opts: { appendAtEnd?: boolean } = {}) => {
+      if (!editable) return;
+      const bookmarkId = beginPendingLibraryImport(editor, {
+        visible: false,
+        ...(opts.appendAtEnd ? { appendAtEnd: true } : {}),
+      });
+      setLibraryProblem(null);
+      setAddLibrary({ bookmarkId, initialAddress });
+    },
+    [editable, editor],
+  );
+
+  // Spec: LNK-7
+  /** Fetches an arXiv paper, web post, or HN thread inline while the author keeps writing. */
+  const startInlineAddressImport = useCallback(
+    (classified: ClassifiedAddress) => {
+      if (!editable) return;
+      setLibraryProblem(null);
+      const tokenId = beginPendingLibraryImport(editor, {
+        label: pendingImportLabel(classified),
+        visible: true,
+      });
+      void importLibraryAddress(classified.raw, (step) => {
+        if (mountedRef.current) updatePendingLibraryImport(editor, tokenId, step);
+      })
+        .then(({ itemId }) => {
+          if (!mountedRef.current) return;
+          finishPendingLibraryImport(editor, tokenId, [itemId]);
+          schedule();
+        })
+        .catch((err: unknown) => {
+          if (!mountedRef.current) return;
+          cancelPendingLibraryImport(editor, tokenId);
+          setLibraryProblem({ message: messageOf(err), retryAddress: classified.raw });
+        });
+    },
+    [editable, editor, schedule],
+  );
+
+  // Spec: LNK-7
+  /** Adds dropped PDF or HTML file(s) to the library and links them inline at the drop spot. */
+  const addLibraryFilesInline = useCallback(
+    (files: File[], dropPos?: number) => {
+      if (!editable || files.length === 0) return;
+      setLibraryProblem(null);
+      const first = files[0];
+      const label = files.length === 1 && first ? `Adding ${first.name}…` : `Adding ${files.length} files…`;
+      const tokenId = beginPendingLibraryImport(editor, {
+        ...(dropPos !== undefined ? { pos: dropPos } : {}),
+        label,
+        visible: true,
+      });
+      void importLibraryFiles(files, (step) => {
+        if (mountedRef.current) updatePendingLibraryImport(editor, tokenId, step);
+      })
+        .then(({ itemIds, problems }) => {
+          if (!mountedRef.current) return;
+          if (itemIds.length > 0) {
+            finishPendingLibraryImport(editor, tokenId, itemIds, { moveSelectionAfter: true });
+            schedule();
+          } else {
+            cancelPendingLibraryImport(editor, tokenId);
+          }
+          if (problems.length > 0) {
+            setLibraryProblem({ message: problems.join(" ") });
+          }
+        })
+        .catch((err: unknown) => {
+          if (!mountedRef.current) return;
+          cancelPendingLibraryImport(editor, tokenId);
+          setLibraryProblem({ message: messageOf(err) });
+        });
+    },
+    [editable, editor, schedule],
+  );
+
+  // Spec: IMG-4, LNK-7
+  // Page-level paste and drag-and-drop for raster images and library PDF/HTML
+  // files (ignores events handled inside dedicated block editors).
   useEffect(() => {
     if (!editable) return;
     const wrap = editorWrapRef.current;
@@ -193,6 +307,27 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       return false;
     };
 
+    const hasPotentialLibraryDrag = (data: DataTransfer | null): boolean => {
+      if (!data || !data.types.includes("Files")) return false;
+      if (data.items.length === 0) return true;
+      for (let i = 0; i < data.items.length; i++) {
+        const item = data.items[i];
+        if (!item || item.kind !== "file") continue;
+        if (item.type === "" || isLibraryFile({ type: item.type, name: "" })) return true;
+      }
+      return false;
+    };
+
+    const isExplicitLibraryDrag = (data: DataTransfer | null): boolean => {
+      if (!data || !data.types.includes("Files")) return false;
+      for (let i = 0; i < data.items.length; i++) {
+        const item = data.items[i];
+        if (!item || item.kind !== "file" || item.type === "") continue;
+        if (isLibraryFile({ type: item.type, name: "" })) return true;
+      }
+      return false;
+    };
+
     const onPaste = (e: ClipboardEvent) => {
       if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .math-block-edit, .table-block, input, textarea")) {
         return;
@@ -201,6 +336,12 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       if (image) {
         e.preventDefault();
         void insertImageFromFile(image);
+        return;
+      }
+      const pastedLibFiles = libraryFilesIn(e.clipboardData?.files);
+      if (pastedLibFiles.length > 0) {
+        e.preventDefault();
+        addLibraryFilesInline(pastedLibFiles);
         return;
       }
       // Spec: TBL-2
@@ -230,31 +371,54 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
 
     const onDragOver = (e: DragEvent) => {
       if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .table-block")) return;
-      if (hasPotentialImageDrag(e.dataTransfer)) {
+      if (hasPotentialImageDrag(e.dataTransfer) || hasPotentialLibraryDrag(e.dataTransfer)) {
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+        if (isExplicitLibraryDrag(e.dataTransfer)) setDraggingLibrary(true);
+      }
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!wrap.contains(e.relatedTarget instanceof Node ? e.relatedTarget : null)) {
+        setDraggingLibrary(false);
       }
     };
 
     const onDrop = (e: DragEvent) => {
+      setDraggingLibrary(false);
       if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .table-block")) return;
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) return;
       const image = firstImageFile(files);
-      if (!image) return;
+      if (image) {
+        e.preventDefault();
+        void insertImageFromFile(image);
+        return;
+      }
+      const libFiles = libraryFilesIn(files);
+      if (libFiles.length === 0) return;
       e.preventDefault();
-      void insertImageFromFile(image);
+      const dropPos = (() => {
+        try {
+          return editor.prosemirrorView.posAtCoords({ left: e.clientX, top: e.clientY })?.pos;
+        } catch {
+          return undefined;
+        }
+      })();
+      addLibraryFilesInline(libFiles, dropPos);
     };
 
     wrap.addEventListener("paste", onPaste);
     wrap.addEventListener("dragover", onDragOver);
+    wrap.addEventListener("dragleave", onDragLeave);
     wrap.addEventListener("drop", onDrop);
     return () => {
       wrap.removeEventListener("paste", onPaste);
       wrap.removeEventListener("dragover", onDragOver);
+      wrap.removeEventListener("dragleave", onDragLeave);
       wrap.removeEventListener("drop", onDrop);
     };
-  }, [editable, editor, insertImageFromFile, schedule]);
+  }, [addLibraryFilesInline, editable, editor, insertImageFromFile, schedule]);
 
   /** Shows the page as the database now has it. */
   const apply = useCallback(
@@ -298,8 +462,19 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     [editor, flush],
   );
 
-  // Offer flushing and moving blocks out to the rest of the app.
-  useEffect(() => registerEditor({ pageId, flush, moveBlockOut: moveOut }), [flush, moveOut, pageId]);
+  // Offer flushing, moving blocks out, and adding to the library to the rest of the app.
+  useEffect(
+    () =>
+      registerEditor({
+        pageId,
+        flush,
+        moveBlockOut: moveOut,
+        ...(editable
+          ? { openAddToLibrary: () => openAddLibraryDialog("", { appendAtEnd: !hasFocusedRef.current }) }
+          : {}),
+      }),
+    [editable, flush, moveOut, openAddLibraryDialog, pageId],
+  );
 
   // Take in changes from elsewhere.
   const version = useTablesVersion(["blocks"]);
@@ -311,7 +486,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       if (timer.current) return;
       const fresh = await loadPage(pageId);
       if (!live || !fresh || sameSnapshot(fresh.snapshot, snapshot.current)) return;
-      if (editor.isFocused()) stale.current = fresh;
+      if (editor.isFocused() || addLibraryRef.current !== null) stale.current = fresh;
       else apply(fresh);
     })();
     return () => {
@@ -438,15 +613,37 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
 
   const slashItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> =>
-      filterSuggestionItems(buildSlashMenuItems(editor, flush), query),
-    [editor, flush],
+      filterSuggestionItems(buildSlashMenuItems(editor, flush, () => openAddLibraryDialog()), query),
+    [editor, flush, openAddLibraryDialog],
   );
 
-  // Spec: LNK-1, LNK-2, LNK-4, LNK-5
+  // Don't let `/` inside an `@` URL or old-style arXiv ID (`@https://…`, `@hep-th/9901001`) hijack the `@` menu.
+  const shouldOpenSlash = useCallback(() => {
+    const state = editor.getExtension(SuggestionMenu)?.store.state;
+    return !(state?.show && state.triggerCharacter === "@");
+  }, [editor]);
+
+  // Don't open `@` mentions inside email addresses like `alice@example.com`.
+  const shouldOpenAt = useCallback((tr: Transaction) => {
+    const { $from } = tr.selection;
+    const before = $from.parent.textBetween(Math.max(0, $from.parentOffset - 1), $from.parentOffset);
+    return isMentionTriggerAllowed(before);
+  }, []);
+
+  // Spec: LNK-1, LNK-2, LNK-4, LNK-5, LNK-7
   const linkItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> => {
-      const choices = await searchLinkChoices(query, pageId);
-      return choices.map((c) => ({
+      const classified = classifyLibraryAddress(query);
+      const [choices, existingByAddress] = await Promise.all([
+        searchLinkChoices(query, pageId),
+        classified ? findExistingByAddress(classified) : Promise.resolve(null),
+      ]);
+
+      const filteredChoices = existingByAddress
+        ? choices.filter((c) => !(c.target.kind === "libraryLink" && c.target.itemId === existingByAddress.id))
+        : choices;
+
+      const mappedChoices: DefaultReactSuggestionItem[] = filteredChoices.map((c) => ({
         title: c.title,
         subtext: c.subtext,
         group: c.group,
@@ -459,8 +656,46 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
             " ",
           ]),
       }));
+
+      let top: DefaultReactSuggestionItem | undefined;
+      if (existingByAddress) {
+        const links = await linksToLibrary();
+        const details = itemLinkLine(existingByAddress, linkingPages(links.get(existingByAddress.id) ?? []));
+        top = {
+          title: existingByAddress.title || "Untitled",
+          subtext: details ? `Already in library · ${details}` : "Already in library",
+          group: "Library",
+          icon: <LibraryIcon />,
+          onItemClick: () =>
+            editor.insertInlineContent([{ type: "libraryLink", props: { itemId: existingByAddress.id } }, " "]),
+        };
+      } else if (classified && editable) {
+        top = {
+          title: mentionAddTitle(classified),
+          subtext: "Add to library and link here",
+          group: "Library",
+          icon: <LibraryIcon />,
+          onItemClick: () => startInlineAddressImport(classified),
+        };
+      }
+
+      const addAction: DefaultReactSuggestionItem | undefined =
+        editable && shouldOfferAddInMention(query, choices.length)
+          ? {
+              title: "Add to library…",
+              subtext: "arXiv ID, web address, or PDF/HTML file",
+              group: "Library",
+              icon: <LibraryIcon />,
+              onItemClick: () => openAddLibraryDialog(classified ? classified.raw : ""),
+            }
+          : undefined;
+
+      return placeLibraryMenuEntries(mappedChoices, {
+        ...(top ? { top } : {}),
+        ...(addAction ? { addAction } : {}),
+      });
     },
-    [editor, pageId],
+    [editable, editor, openAddLibraryDialog, pageId, startInlineAddressImport],
   );
 
   const dragHandleMenu = useMemo(
@@ -478,11 +713,33 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
 
   return (
     <CurrentPageIdContext.Provider value={pageId}>
-      <div ref={editorWrapRef} className="page-editor-wrap">
+      <div
+        ref={editorWrapRef}
+        className={draggingLibrary ? "page-editor-wrap dropping-library" : "page-editor-wrap"}
+      >
         {imageProblem ? (
           <p className="image-block-problem" role="alert">
             {imageProblem}{" "}
             <button type="button" className="image-block-dismiss" onClick={() => setImageProblem(null)}>
+              Dismiss
+            </button>
+          </p>
+        ) : null}
+        {libraryProblem ? (
+          <p className="image-block-problem" role="alert">
+            {libraryProblem.message}{" "}
+            {libraryProblem.retryAddress ? (
+              <>
+                <button
+                  type="button"
+                  className="image-block-dismiss"
+                  onClick={() => openAddLibraryDialog(libraryProblem.retryAddress)}
+                >
+                  Open Add to library…
+                </button>{" "}
+              </>
+            ) : null}
+            <button type="button" className="image-block-dismiss" onClick={() => setLibraryProblem(null)}>
               Dismiss
             </button>
           </p>
@@ -495,6 +752,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
           sideMenu={false}
           onChange={schedule}
           onSelectionChange={() => {
+            if (editor.isFocused()) hasFocusedRef.current = true;
             // Spec: ATL-1
             try {
               setCursorBlock(dbId(editor.getTextCursorPosition().block.id));
@@ -503,16 +761,35 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
             }
           }}
           onBlur={() => {
+            if (addLibraryRef.current !== null) return;
             const s = stale.current;
             stale.current = null;
             if (s) void flush().then(() => apply(s));
           }}
         >
-          <SuggestionMenuController triggerCharacter="/" getItems={slashItems} />
-          <SuggestionMenuController triggerCharacter="@" getItems={linkItems} />
+          <SuggestionMenuController triggerCharacter="/" getItems={slashItems} shouldOpen={shouldOpenSlash} />
+          <SuggestionMenuController triggerCharacter="@" getItems={linkItems} shouldOpen={shouldOpenAt} />
           <SideMenuController sideMenu={(p) => <SideMenu {...p} dragHandleMenu={dragHandleMenu} />} />
         </BlockNoteView>
       </div>
+      {addLibrary !== null ? (
+        <AddToLibraryDialog
+          initialAddress={addLibrary.initialAddress}
+          onAdded={(itemIds) => {
+            const { bookmarkId } = addLibrary;
+            setAddLibrary(null);
+            finishPendingLibraryImport(editor, bookmarkId, itemIds, { moveSelectionAfter: true });
+            schedule();
+            requestAnimationFrame(() => editor.focus());
+          }}
+          onClose={() => {
+            const { bookmarkId } = addLibrary;
+            setAddLibrary(null);
+            cancelPendingLibraryImport(editor, bookmarkId);
+            requestAnimationFrame(() => editor.focus());
+          }}
+        />
+      ) : null}
       {moving !== null ? (
         <PagePicker
           title="Move block to page"
