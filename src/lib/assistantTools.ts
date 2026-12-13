@@ -1,8 +1,10 @@
 // ---------------------------------------------------------------------------
 // The assistant's tools: strictly scoped to the page a chat sits on plus the
 // pages, blocks, and library items explicitly `@`-linked in the chat (ATL-1),
-// plus keeping its own memory (MEM-4). Every reading tool goes through
-// lib/lookup.ts, which has no writes (ATL-5).
+// plus curating metadata on `@`-linked library items (ATL-14), setting the
+// chat title (ATL-12), and keeping its own memory (MEM-4). Reading goes
+// through lib/lookup.ts (read-only), metadata curation goes through
+// lib/metadataCurator.ts, and nothing ever edits the author's book (ATL-5).
 // ---------------------------------------------------------------------------
 
 import { capToolResult } from "./assistant";
@@ -21,6 +23,14 @@ import {
   searchScopedLibrary,
 } from "./lookup";
 import { addMemory, deleteMemory, isMemoryKind, updateMemory } from "./memory";
+import {
+  CURATABLE_KINDS,
+  curateLibraryMetadata,
+  curateLibraryToc,
+  type CuratableKind,
+  type CuratedAuthor,
+  type LibraryMetadataPatch,
+} from "./metadataCurator";
 import type { ToolDef } from "./openrouter";
 import type { TocEntry } from "./schemas";
 
@@ -36,6 +46,25 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 });
 const str = (description: string) => ({ type: "string", description });
 const int = (description: string) => ({ type: "integer", description });
+
+function tocEntrySchema(depth: number): Record<string, unknown> {
+  const properties: Record<string, unknown> = {
+    title: str("Heading, part, chapter, or section title."),
+    page: {
+      type: ["integer", "null"],
+      description:
+        "1-based PDF page number where this section starts (null if unknown). Verify printed-vs-PDF page offset before saving.",
+    },
+  };
+  if (depth > 0) {
+    properties["children"] = {
+      type: "array",
+      description: "Nested subsections under this entry.",
+      items: tocEntrySchema(depth - 1),
+    };
+  }
+  return obj(properties, ["title"]);
+}
 
 export const TOOLS: ToolDef[] = [
   {
@@ -93,6 +122,58 @@ export const TOOLS: ToolDef[] = [
     parameters: obj({ block_id: str("The image block's id (blk_…).") }, ["block_id"]),
   },
   {
+    name: "update_library_metadata",
+    description:
+      "Updates bibliographic metadata of an @-linked library item: title, publication year, kind (paper, book, or post), and/or authors with their institutions. Only fields you pass are changed. When passing authors, include the full ordered author list (call read_library_item first if keeping existing authors); names automatically link to existing people and institutions. Threads and AI summaries keep their kind, and AI summaries have no authors.",
+    parameters: obj(
+      {
+        item_id: str("The linked library item's id (lib_…)."),
+        title: str("Full title of the work (including subtitle after a colon when present)."),
+        year: {
+          type: ["integer", "null"],
+          description: "Publication year (e.g. 2024), or null to clear.",
+        },
+        kind: {
+          type: "string",
+          enum: [...CURATABLE_KINDS],
+          description: "Item kind: paper, book, or post.",
+        },
+        authors: {
+          type: "array",
+          description: "Full ordered list of authors, each with optional institutions (replaces existing authors).",
+          items: obj(
+            {
+              name: str("Author's full name without titles (Dr., Prof.) or footnote marks."),
+              institutions: {
+                type: "array",
+                description: "Institutions the author is listed with on this work (full university, institute, or company names).",
+                items: str("Institution name."),
+              },
+            },
+            ["name"],
+          ),
+        },
+      },
+      ["item_id"],
+    ),
+  },
+  {
+    name: "set_library_toc",
+    description:
+      "Sets or replaces the hierarchical table of contents of an @-linked library item (paper, book, or post). Every page must be a 1-based PDF page number (not necessarily the printed book page number — books often have cover/front matter that shifts page numbers by a fixed offset; check at least one chapter's PDF page with read_pdf_pages first). Pass an empty array only to clear the table of contents. Automatically refreshes any existing audio reading's chapters.",
+    parameters: obj(
+      {
+        item_id: str("The linked library item's id (lib_…)."),
+        entries: {
+          type: "array",
+          description: "Top-level table of contents entries in reading order, with nested subsections in children.",
+          items: tocEntrySchema(3),
+        },
+      },
+      ["item_id", "entries"],
+    ),
+  },
+  {
     name: "set_chat_title",
     description:
       "Sets or updates the title of this chat (shown on the chat block header in the note). Use when the author asks to give this chat a title or rename it.",
@@ -130,10 +211,12 @@ const TOOL_LABELS: Record<string, string> = {
   read_section: "a section",
   view_pdf_page: "a PDF page image",
   view_image: "an image",
-  set_chat_title: "chat title",
-  remember: "memory",
-  update_memory: "memory",
-  forget: "memory",
+  update_library_metadata: "updated library metadata",
+  set_library_toc: "updated table of contents",
+  set_chat_title: "updated chat title",
+  remember: "updated memory",
+  update_memory: "updated memory",
+  forget: "updated memory",
   // Display-only labels for historical transcripts migrated into "Earlier chats".
   look_at_screen: "the screen",
   list_pages: "pages",
@@ -145,6 +228,28 @@ const TOOL_LABELS: Record<string, string> = {
 
 export function toolLabel(name: string): string {
   return TOOL_LABELS[name] ?? name;
+}
+
+const UPDATED_LABEL_PREFIX = "updated ";
+
+/** Formats folded tool labels into a natural activity line (e.g. "Checked a PDF · updated table of contents"). */
+export function formatActivitySummary(labels: readonly string[], mode: "done" | "busy" = "done"): string {
+  const checked: string[] = [];
+  const updated: string[] = [];
+  for (const label of labels) {
+    if (label.startsWith(UPDATED_LABEL_PREFIX)) updated.push(label.slice(UPDATED_LABEL_PREFIX.length));
+    else checked.push(label);
+  }
+  const parts: string[] = [];
+  if (checked.length > 0) {
+    parts.push(`${mode === "busy" ? "Checking" : "Checked"} ${checked.join(" · ")}`);
+  }
+  if (updated.length > 0) {
+    const verb = mode === "busy" ? (parts.length > 0 ? "updating" : "Updating") : parts.length > 0 ? "updated" : "Updated";
+    parts.push(`${verb} ${updated.join(" · ")}`);
+  }
+  const joined = parts.join(" · ");
+  return mode === "busy" && joined ? `${joined}…` : joined;
 }
 
 function text(v: unknown): string {
@@ -167,7 +272,7 @@ function contentsLines(toc: readonly TocEntry[], depth = 0): string[] {
   return toc.flatMap((e) => [`${"  ".repeat(depth)}${e.title}${e.page !== null ? ` (p. ${e.page})` : ""}`, ...contentsLines(e.children, depth + 1)]);
 }
 
-/** Injectable lookup/memory operations (defaults to the live read-only lookup gateway). */
+/** Injectable lookup/curation/memory operations (defaults to the live gateways). */
 export interface ToolDeps {
   pageMarkdown: typeof pageMarkdown;
   blockInfo: typeof blockInfo;
@@ -179,6 +284,8 @@ export interface ToolDeps {
   searchScopedLibrary: typeof searchScopedLibrary;
   readBlockImage: typeof readBlockImage;
   renderPdfPageImage: typeof renderPdfPageImage;
+  curateLibraryMetadata: typeof curateLibraryMetadata;
+  curateLibraryToc: typeof curateLibraryToc;
   addMemory: typeof addMemory;
   updateMemory: typeof updateMemory;
   deleteMemory: typeof deleteMemory;
@@ -195,6 +302,8 @@ const DEFAULT_DEPS: ToolDeps = {
   searchScopedLibrary,
   readBlockImage,
   renderPdfPageImage,
+  curateLibraryMetadata,
+  curateLibraryToc,
   addMemory,
   updateMemory,
   deleteMemory,
@@ -215,7 +324,12 @@ async function itemDetails(id: string, deps: ToolDeps) {
       name: a.name,
       institutions: a.institutions.map((i) => ({ institution_id: i.id, name: i.name })),
     })),
-    contents: item.toc === null ? "not read yet" : item.toc.length === 0 ? "the PDF has none" : contentsLines(item.toc).join("\n"),
+    contents:
+      item.toc === null
+        ? "not read yet"
+        : item.toc.length === 0
+          ? "none yet (can be populated with set_library_toc)"
+          : contentsLines(item.toc).join("\n"),
     ...(item.arxivId ? { arxiv_id: item.arxivId } : {}),
     // Spec: ATL-10
     text_sections: (await deps.htmlSections(id)) ?? "none: it has no HTML version",
@@ -238,6 +352,9 @@ export interface ToolContext {
 }
 
 const MAX_CHAT_TITLE_CHARS = 80;
+const MAX_ITEM_TITLE_CHARS = 400;
+const MAX_TOC_DEPTH = 6;
+const MAX_TOC_ENTRIES = 500;
 
 /** Normalizes a chat title into a concise single line (empty string if blank). */
 export function cleanChatTitle(raw: string): string {
@@ -246,11 +363,235 @@ export function cleanChatTitle(raw: string): string {
   return singleLine.length > MAX_CHAT_TITLE_CHARS ? `${singleLine.slice(0, MAX_CHAT_TITLE_CHARS - 1).trimEnd()}…` : singleLine;
 }
 
-function unlinkedError(kind: string, id: string): string {
-  return `Access denied: ${kind} ${id || "(missing id)"} is not linked in this chat. Ask the author to @-link it if you need to read it.`;
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-// Spec: ATL-1, ATL-2, ATL-3, ATL-5, ATL-7, ATL-8, ATL-9, ATL-10, ATL-11, ATL-13, MEM-4
+function isUnknownArray(v: unknown): v is unknown[] {
+  return Array.isArray(v);
+}
+
+function isCuratableKind(v: unknown): v is CuratableKind {
+  return CURATABLE_KINDS.some((k) => k === v);
+}
+
+function cleanLine(raw: string): string {
+  return raw.replace(/\s+/g, " ").trim();
+}
+
+// Spec: ATL-14
+/** Validates and normalizes a `update_library_metadata` argument object against an item's current kind. */
+export function validateLibraryMetadataPatch(
+  args: Record<string, unknown>,
+  currentKind: string,
+): { ok: true; patch: LibraryMetadataPatch; fields: string[] } | { ok: false; error: string } {
+  const hasTitle = "title" in args && args["title"] !== undefined;
+  const hasYear = "year" in args && args["year"] !== undefined;
+  const hasKind = "kind" in args && args["kind"] !== undefined;
+  const hasAuthors = "authors" in args && args["authors"] !== undefined;
+
+  if (!hasTitle && !hasYear && !hasKind && !hasAuthors) {
+    return { ok: false, error: "No metadata fields provided. Pass at least one of: title, year, kind, or authors." };
+  }
+
+  const patch: LibraryMetadataPatch = {};
+  const fields: string[] = [];
+
+  if (hasTitle) {
+    const raw = args["title"];
+    if (typeof raw !== "string") return { ok: false, error: "Invalid title: must be a non-empty string." };
+    const cleaned = cleanLine(raw);
+    if (!cleaned) return { ok: false, error: "Invalid title: title cannot be empty." };
+    if (cleaned.length > MAX_ITEM_TITLE_CHARS) {
+      return { ok: false, error: `Invalid title: exceeds ${MAX_ITEM_TITLE_CHARS} characters.` };
+    }
+    patch.title = cleaned;
+    fields.push("title");
+  }
+
+  if (hasYear) {
+    const raw = args["year"];
+    if (raw === null || (typeof raw === "string" && raw.trim() === "")) {
+      patch.year = null;
+      fields.push("year");
+    } else if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 9999) {
+      patch.year = raw;
+      fields.push("year");
+    } else if (typeof raw === "string" && /^\d{1,4}$/.test(raw.trim())) {
+      const parsed = Number(raw.trim());
+      if (parsed >= 1 && parsed <= 9999) {
+        patch.year = parsed;
+        fields.push("year");
+      } else {
+        return { ok: false, error: "Invalid year: provide an integer year (1–9999) or null to clear." };
+      }
+    } else {
+      return { ok: false, error: "Invalid year: provide an integer year (e.g. 2024) or null to clear." };
+    }
+  }
+
+  if (hasKind) {
+    const raw = args["kind"];
+    if (currentKind === "thread" || currentKind === "summary") {
+      if (raw !== currentKind) {
+        return { ok: false, error: `Cannot change kind of a ${currentKind}: threads and AI summaries keep their kind.` };
+      }
+    } else if (isCuratableKind(raw)) {
+      patch.kind = raw;
+      fields.push("kind");
+    } else {
+      return { ok: false, error: `Invalid kind: must be one of ${CURATABLE_KINDS.map((k) => `"${k}"`).join(", ")}.` };
+    }
+  }
+
+  if (hasAuthors) {
+    if (currentKind === "summary") {
+      return { ok: false, error: "Cannot set authors on an AI summary." };
+    }
+    const raw = args["authors"];
+    if (!isUnknownArray(raw)) {
+      return { ok: false, error: "Invalid authors: must be an array of { name, institutions? } objects." };
+    }
+    const cleanedAuthors: CuratedAuthor[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const entry: unknown = raw[i];
+      if (!isPlainObject(entry) || typeof entry["name"] !== "string") {
+        return { ok: false, error: `Invalid author at index ${i}: each author must be an object with a non-empty name.` };
+      }
+      const name = cleanLine(entry["name"]);
+      if (!name) {
+        return { ok: false, error: `Invalid author at index ${i}: author name cannot be empty.` };
+      }
+      const rawInsts = entry["institutions"];
+      const institutions: string[] = [];
+      if (rawInsts !== undefined && rawInsts !== null) {
+        if (!isUnknownArray(rawInsts)) {
+          return { ok: false, error: `Invalid institutions for author “${name}”: must be an array of strings.` };
+        }
+        const seen = new Set<string>();
+        for (const inst of rawInsts) {
+          if (typeof inst !== "string") {
+            return { ok: false, error: `Invalid institution for author “${name}”: every institution must be a string.` };
+          }
+          const cleanedInst = cleanLine(inst);
+          if (!cleanedInst) continue;
+          const key = cleanedInst.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          institutions.push(cleanedInst);
+        }
+      }
+      cleanedAuthors.push({ name, institutions });
+    }
+    patch.authors = cleanedAuthors;
+    fields.push("authors");
+  }
+
+  if (fields.length === 0) {
+    return { ok: false, error: "No metadata changes to apply." };
+  }
+
+  return { ok: true, patch, fields };
+}
+
+// Spec: ATL-14
+/** Validates and normalizes a hierarchical table of contents tree for `set_library_toc`. */
+export function validateCuratedToc(
+  rawEntries: unknown,
+  maxPages: number | null,
+): { ok: true; toc: TocEntry[]; totalEntries: number } | { ok: false; error: string } {
+  if (!isUnknownArray(rawEntries)) {
+    return { ok: false, error: "Invalid entries: must be an array of table-of-contents objects." };
+  }
+
+  let totalEntries = 0;
+
+  const parseList = (list: unknown[], depth: number): { ok: true; entries: TocEntry[] } | { ok: false; error: string } => {
+    if (depth > MAX_TOC_DEPTH) {
+      return { ok: false, error: `Table of contents is nested too deeply (at most ${MAX_TOC_DEPTH} levels).` };
+    }
+    const out: TocEntry[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i];
+      if (!isPlainObject(raw)) {
+        return { ok: false, error: `Invalid table-of-contents entry at index ${i}: must be an object with title and optional page/children.` };
+      }
+      const rawTitle = raw["title"];
+      if (typeof rawTitle !== "string") {
+        return { ok: false, error: `Table-of-contents entry at index ${i} is missing a string title.` };
+      }
+      const title = cleanLine(rawTitle);
+      if (!title) {
+        return { ok: false, error: `Table-of-contents entry at index ${i} has an empty title.` };
+      }
+
+      totalEntries++;
+      if (totalEntries > MAX_TOC_ENTRIES) {
+        return { ok: false, error: `Table of contents has too many entries (at most ${MAX_TOC_ENTRIES}).` };
+      }
+
+      const rawPage = raw["page"];
+      let page: number | null = null;
+      if (rawPage === undefined || rawPage === null) {
+        page = null;
+      } else if (typeof rawPage === "number") {
+        if (!Number.isInteger(rawPage) || rawPage < 1) {
+          return { ok: false, error: `Entry “${title}” has invalid page ${rawPage}: page must be a positive 1-based integer or null.` };
+        }
+        page = rawPage;
+      } else if (typeof rawPage === "string" && /^\d+$/.test(rawPage.trim())) {
+        const parsed = Number(rawPage.trim());
+        if (!Number.isInteger(parsed) || parsed < 1) {
+          return { ok: false, error: `Entry “${title}” has invalid page “${rawPage}”: page must be a positive 1-based integer or null.` };
+        }
+        page = parsed;
+      } else {
+        return { ok: false, error: `Entry “${title}” has invalid page: page must be a positive 1-based integer or null.` };
+      }
+
+      if (page !== null && maxPages !== null && page > maxPages) {
+        return {
+          ok: false,
+          error: `Entry “${title}” points to page ${page}, which exceeds this PDF's ${maxPages} pages. Use 1-based PDF page numbers.`,
+        };
+      }
+
+      const rawAnchor = raw["anchor"];
+      let anchor: string | undefined;
+      if (rawAnchor !== undefined && rawAnchor !== null) {
+        if (typeof rawAnchor !== "string") {
+          return { ok: false, error: `Entry “${title}” has an invalid anchor: must be a string.` };
+        }
+        const trimmedAnchor = rawAnchor.trim();
+        if (trimmedAnchor) anchor = trimmedAnchor;
+      }
+
+      const rawChildren = raw["children"];
+      let children: TocEntry[] = [];
+      if (rawChildren !== undefined && rawChildren !== null) {
+        if (!isUnknownArray(rawChildren)) {
+          return { ok: false, error: `Entry “${title}” has invalid children: must be an array.` };
+        }
+        const sub = parseList(rawChildren, depth + 1);
+        if (!sub.ok) return sub;
+        children = sub.entries;
+      }
+
+      out.push({ title, page, ...(anchor ? { anchor } : {}), children });
+    }
+    return { ok: true, entries: out };
+  };
+
+  const parsed = parseList(rawEntries, 1);
+  if (!parsed.ok) return parsed;
+  return { ok: true, toc: parsed.entries, totalEntries };
+}
+
+function unlinkedError(kind: string, id: string): string {
+  return `Access denied: ${kind} ${id || "(missing id)"} is not linked in this chat. Ask the author to @-link it first.`;
+}
+
+// Spec: ATL-1, ATL-2, ATL-3, ATL-5, ATL-7, ATL-8, ATL-9, ATL-10, ATL-11, ATL-12, ATL-13, ATL-14, MEM-4
 /** Runs one tool call strictly within `ctx.scope`; errors return as text so the model can recover. */
 export async function runTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const deps: ToolDeps = { ...DEFAULT_DEPS, ...ctx.deps };
@@ -387,6 +728,46 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
           imageCaption: info.caption
             ? `Image from block ${id} (${info.caption}), for view_image.`
             : `Image from block ${id}, for view_image.`,
+        };
+      }
+      // Spec: ATL-14
+      case "update_library_metadata": {
+        const id = text(args["item_id"]);
+        if (!id || !scope.libraryItemIds.has(id)) return { content: unlinkedError("library item", id) };
+        const existing = await deps.getItem(id);
+        if (!existing) return { content: "No such item in the library." };
+        const validated = validateLibraryMetadataPatch(args, existing.kind);
+        if (!validated.ok) return { content: validated.error };
+        await deps.curateLibraryMetadata(id, validated.patch);
+        const updated = await itemDetails(id, deps);
+        return {
+          content: out({
+            item_id: id,
+            updated_fields: validated.fields,
+            ...(updated ? { item: updated } : {}),
+          }),
+        };
+      }
+      // Spec: ATL-14
+      case "set_library_toc": {
+        const id = text(args["item_id"]);
+        if (!id || !scope.libraryItemIds.has(id)) return { content: unlinkedError("library item", id) };
+        const existing = await deps.getItem(id);
+        if (!existing) return { content: "No such item in the library." };
+        if (existing.kind === "thread" || existing.kind === "summary") {
+          return { content: `Cannot set table of contents on a ${existing.kind}: its structure is managed automatically.` };
+        }
+        const validated = validateCuratedToc(args["entries"], existing.pages);
+        if (!validated.ok) return { content: validated.error };
+        const { readingRefreshed } = await deps.curateLibraryToc(id, validated.toc);
+        return {
+          content: out({
+            item_id: id,
+            entries_saved: validated.totalEntries,
+            top_level_entries: validated.toc.length,
+            reading_refreshed: readingRefreshed,
+            contents: validated.toc.length === 0 ? "cleared" : contentsLines(validated.toc).join("\n"),
+          }),
         };
       }
       // Spec: ATL-12

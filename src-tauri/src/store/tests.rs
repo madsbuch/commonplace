@@ -97,6 +97,10 @@ async fn the_library_people_recordings_and_threads() {
     assert_eq!(ask(c, json!({ "op": "item_by_source", "address": "https://a.example/x" })).0, "lib_1");
     ask(c, json!({ "op": "update_item", "id": "lib_2", "details": { "kind": "book", "title": "Old", "authors": "A", "year": 1999 }, "at": at }));
     ask(c, json!({ "op": "set_toc", "id": "lib_2", "toc": "[1]" }));
+    let (_, toc_changed) = ask(c, json!({ "op": "update_toc", "id": "lib_2", "toc": "[{\"title\":\"Intro\",\"page\":1,\"children\":[]}]", "at": "2026-12-02T10:00:00.000Z" }));
+    assert!(toc_changed.contains(&"library_items".to_string()));
+    assert_eq!(ask(c, json!({ "op": "item", "id": "lib_2" })).0["toc"], "[{\"title\":\"Intro\",\"page\":1,\"children\":[]}]");
+    assert_eq!(ask(c, json!({ "op": "item", "id": "lib_2" })).0["updated_at"], "2026-12-02T10:00:00.000Z");
     ask(c, json!({ "op": "retitle", "id": "lib_2", "title": "New", "was": "Old", "at": at }));
     assert_eq!(ask(c, json!({ "op": "item_lines", "ids": ["lib_1", "lib_2"] })).0, json!([
         { "id": "lib_1", "title": "Attention", "year": 2017, "kind": "paper" },

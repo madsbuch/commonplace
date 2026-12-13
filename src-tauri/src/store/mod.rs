@@ -89,6 +89,7 @@ pub enum Request {
     AddItem { item: models::NewItem },
     UpdateItem { id: String, details: library::Details, at: String },
     SetToc { id: String, toc: String },
+    UpdateToc { id: String, toc: String, at: String },
     Retitle { id: String, title: String, was: String, at: String },
     RemoveItem { id: String },
     ItemLines { ids: Vec<String> },
@@ -206,6 +207,7 @@ pub fn handle(c: &mut Conn, r: Request) -> QueryResult<Value> {
         R::AddItem { item } => json(library::add_item(c, &item)?),
         R::UpdateItem { id, details, at } => json(library::update_item(c, &id, &details, &at)?),
         R::SetToc { id, toc } => json(library::set_toc(c, &id, &toc)?),
+        R::UpdateToc { id, toc, at } => json(library::update_toc(c, &id, &toc, &at)?),
         R::Retitle { id, title, was, at } => json(library::retitle(c, &id, &title, &was, &at)?),
         R::RemoveItem { id } => json(library::remove_item(c, &id)?),
         R::ItemLines { ids } => json(library::item_lines(c, &ids)?),
@@ -357,6 +359,7 @@ impl Request {
             | R::AddItem { .. }
             | R::UpdateItem { .. }
             | R::SetToc { .. }
+            | R::UpdateToc { .. }
             | R::Retitle { .. }
             | R::RemoveItem { .. }
             | R::SetAuthorsLine { .. }

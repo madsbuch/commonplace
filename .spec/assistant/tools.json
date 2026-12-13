@@ -1,9 +1,9 @@
 {
   "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
   "title": "Tools",
-  "summary": "What the assistant can read within a chat's scope: the current page and any @-linked pages or library items, never changing them.",
+  "summary": "What the assistant can read and curate within a chat's scope: the current page and any @-linked pages or library items, never changing the book.",
   "order": 2,
-  "description": "In a chat block, the assistant is strictly scoped to the page the chat sits on and the pages, blocks and library items the author explicitly @-links in that chat. It reads and searches within those items — including requesting screenshots of PDF pages — and never browses outside them.",
+  "description": "In a chat block, the assistant is strictly scoped to the page the chat sits on and the pages, blocks and library items the author explicitly @-links in that chat. It reads and searches within those items — including requesting screenshots of PDF pages — and can curate metadata and tables of contents on @-linked library items while never changing the author's book.",
   "requirements": [
     {
       "id": "ATL-1",
@@ -72,9 +72,19 @@
     },
     {
       "id": "ATL-5",
-      "text": "None of the assistant's tools adds or changes anything in the book or the library.",
+      "text": "None of the assistant's tools adds or changes anything in the book or deletes library items; metadata curation tools may only update bibliographic details and tables of contents of `@`-linked library items.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "None of the assistant's tools adds or changes anything in the book or the library.",
+          "reason": "Allow the assistant to curate and edit bibliographic metadata and tables of contents on @-linked library items while keeping the author's book strictly read-only.",
+          "date": "2026-12-13"
+        }
+      ],
       "related": [
-        "#AST-2"
+        "#AST-2",
+        "#ATL-14"
       ]
     },
     {
@@ -173,6 +183,19 @@
         "#ATL-1",
         "#ATL-7",
         "#ATL-8"
+      ]
+    },
+    {
+      "id": "ATL-14",
+      "text": "For `@`-linked library items, the assistant can curate and edit bibliographic metadata (`update_library_metadata`: title, year, kind, and authors with institutions) and set or replace the table of contents (`set_library_toc`, using 1-based PDF page numbers), refreshing any existing verbatim audio reading's chapters when the table of contents changes.",
+      "related": [
+        "#ATL-1",
+        "#ATL-3",
+        "#ATL-5",
+        "#LIB-5",
+        "#LIB-14",
+        "#PPL-2",
+        "#AUD-17"
       ]
     }
   ],

@@ -115,12 +115,13 @@ export default tseslint.config(
     },
   },
   {
-    // Spec: AST-2, ATL-5
-    // The assistant never adds or changes anything in the book or the
-    // library. Its modules can't reach their data layers at all: they read
-    // through lib/lookup.ts, which has no writes, and write only their chats
-    // (lib/chats.ts), their memory (lib/memory.ts) and, through
-    // lib/openrouter.ts, the usage ledger.
+    // Spec: AST-2, ATL-5, ATL-14
+    // The assistant never adds or changes anything in the book. Its modules
+    // can't reach the book or raw database layers at all: they read through
+    // lib/lookup.ts (read-only), curate library metadata only through
+    // lib/metadataCurator.ts, and write only their chats (lib/chats.ts),
+    // their memory (lib/memory.ts) and, through lib/openrouter.ts, the usage
+    // ledger.
     files: [
       "src/lib/assistant*.ts",
       "src/lib/entities.ts",
@@ -140,7 +141,31 @@ export default tseslint.config(
           patterns: [
             {
               regex: "(^|/)(db|book[^/]*|blocks[^/]*|revisions[^/]*|library[^/]*|people[^/]*|images)(\\.ts)?$|(^|/)db/",
-              message: "The assistant never changes the book or the library: read them through lib/lookup.ts (AST-2, ATL-5).",
+              message:
+                "The assistant never touches the book or raw library data layers directly: read via lib/lookup.ts and curate library metadata via lib/metadataCurator.ts (AST-2, ATL-5, ATL-14).",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Spec: AST-2, ATL-5, ATL-14
+    // The metadata curation gateway may only update library item metadata and
+    // tables of contents — never the author's book, notes, or raw DB/IPC.
+    files: ["src/lib/metadataCurator.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            { name: "@tauri-apps/api/core", message: "Metadata curation can't call raw Tauri commands (AST-2)." },
+            { name: "drizzle-orm", message: "Metadata curation can't touch the database directly (AST-2)." },
+          ],
+          patterns: [
+            {
+              regex: "(^|/)(db|book[^/]*|blocks[^/]*|revisions[^/]*|images)(\\.ts)?$|(^|/)db/",
+              message: "Metadata curation never touches the book, notes, or raw DB (AST-2, ATL-5).",
             },
           ],
         },

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { transcriptToUi, type UiItem } from "../lib/assistant";
 import { retryInChat, sendInChat, stopInChat, useChatSession } from "../lib/assistantRunner";
-import { toolLabel } from "../lib/assistantTools";
+import { formatActivitySummary, toolLabel } from "../lib/assistantTools";
 import { chatMentionQueryAt, chatRefKey, collectChatRefs, dedupeChatRefs } from "../lib/chatModel";
 import { splitTypeIds } from "../lib/entities";
 import { searchLinkChoices, type LinkChoice } from "../lib/lookup";
@@ -23,7 +23,7 @@ function TextWithChips(props: { text: string }) {
 
 // Spec: CHAT-6
 function Activity(props: { item: Extract<UiItem, { kind: "activity" }> }) {
-  const summary = `Checked ${props.item.tools.join(" · ")}`;
+  const summary = formatActivitySummary(props.item.tools, "done");
   if (props.item.notes.length === 0) return <div className="chat-activity">{summary}</div>;
   return (
     <details className="chat-activity">
@@ -316,7 +316,7 @@ export function ChatView(props: ChatViewProps) {
               ),
             )}
 
-            {busy && s.activeTools.length > 0 ? <div className="chat-activity">Checking {s.activeTools.join(" · ")}…</div> : null}
+            {busy && s.activeTools.length > 0 ? <div className="chat-activity">{formatActivitySummary(s.activeTools, "busy")}</div> : null}
             {busy && s.activeTools.length === 0 ? (
               <div className="assistant-thinking">{s.writing ? "Writing…" : "Thinking…"}</div>
             ) : null}

@@ -142,6 +142,7 @@ export type StoreRequest =
   | { op: "add_item"; item: ItemWrite }
   | { op: "update_item"; id: string; details: { kind: string; title: string; authors: string; year: number | null }; at: string }
   | { op: "set_toc"; id: string; toc: string }
+  | { op: "update_toc"; id: string; toc: string; at: string }
   | { op: "retitle"; id: string; title: string; was: string; at: string }
   | { op: "remove_item"; id: string }
   | { op: "item_lines"; ids: string[] }

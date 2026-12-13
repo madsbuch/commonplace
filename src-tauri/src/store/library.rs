@@ -101,6 +101,13 @@ pub fn set_toc(c: &mut SqliteConnection, id: &str, toc: &str) -> QueryResult<usi
     diesel::update(library_items::table.find(id).filter(library_items::toc.is_null())).set(library_items::toc.eq(toc)).execute(c)
 }
 
+/// Replaces an item's table of contents and updates `updated_at` so search and sync pick it up.
+pub fn update_toc(c: &mut SqliteConnection, id: &str, toc: &str, at: &str) -> QueryResult<usize> {
+    diesel::update(library_items::table.find(id))
+        .set((library_items::toc.eq(toc), library_items::updated_at.eq(at)))
+        .execute(c)
+}
+
 /// Renames an item, if its title is still `was`.
 pub fn retitle(c: &mut SqliteConnection, id: &str, title: &str, was: &str, at: &str) -> QueryResult<usize> {
     diesel::update(library_items::table.find(id).filter(library_items::title.eq(was)))

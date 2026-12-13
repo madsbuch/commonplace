@@ -1,7 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { fromEditorBlocks, toEditorBlocks } from "../src/blocks";
 import { actionLabel } from "../src/lib/assistant";
-import { cleanChatTitle, runTool, type ToolDeps } from "../src/lib/assistantTools";
+import {
+  cleanChatTitle,
+  formatActivitySummary,
+  runTool,
+  toolLabel,
+  validateCuratedToc,
+  validateLibraryMetadataPatch,
+  type ToolDeps,
+} from "../src/lib/assistantTools";
+import type { LibraryMetadataPatch } from "../src/lib/metadataCurator";
+import type { LibraryItem } from "../src/lib/library";
 import { NEW_CHAT_TITLE, nextChatTitle } from "../src/lib/chats";
 import { blockLibraryLinks, toMarkdown, type DocBlock } from "../src/lib/bookModel";
 import { chatBlockMigrationKey, EARLIER_CHATS_PAGE_KEY } from "../src/lib/chatMigration";
@@ -268,6 +278,251 @@ describe("strict tool scoping and PDF page screenshots", () => {
     expect(nextChatTitle("", msgs, actionLabel)).toBe("Can you explain this in short?");
     expect(nextChatTitle(NEW_CHAT_TITLE, msgs, actionLabel)).toBe("Can you explain this in short?");
     expect(nextChatTitle("Transformer attention derivation", msgs, actionLabel)).toBe("Transformer attention derivation");
+  });
+
+  // Spec: ATL-5, ATL-14
+  test("update_library_metadata enforces scope, validates inputs, guards thread/summary kinds, and persists curated metadata", async () => {
+    let savedPatch: { itemId: string; patch: LibraryMetadataPatch } | null = null;
+    const mutableItem: LibraryItem = {
+      id: "lib_linked",
+      kind: "paper",
+      title: "THE KNOWLEDGE GRAPH COOKBOOK",
+      authors: "",
+      year: null,
+      pages: 250,
+      fileSize: 4096,
+      filename: "kg.pdf",
+      arxivId: null,
+      toc: [],
+      addedAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const threadItem: LibraryItem = { ...mutableItem, id: "lib_thread", kind: "thread", title: "HN Thread", pages: null };
+    const summaryItem: LibraryItem = { ...mutableItem, id: "lib_summary", kind: "summary", title: "AI Summary", pages: null };
+    let storedAuthors: { personId: string; name: string; institutions: { id: string; name: string }[] }[] = [];
+
+    const curationScope = buildChatScope(
+      "blk_cur",
+      [
+        { kind: "library", itemId: "lib_linked", title: "KG Cookbook" },
+        { kind: "library", itemId: "lib_thread", title: "HN Thread" },
+        { kind: "library", itemId: "lib_summary", title: "AI Summary" },
+      ],
+      [],
+    );
+
+    const curationDeps: Partial<ToolDeps> = {
+      ...deps,
+      getItem: async (id) =>
+        id === "lib_linked" ? mutableItem : id === "lib_thread" ? threadItem : id === "lib_summary" ? summaryItem : null,
+      itemAuthors: async () =>
+        storedAuthors.map((a, idx) => ({
+          authorshipId: `auth_${idx}`,
+          personId: a.personId,
+          name: a.name,
+          institutions: a.institutions.map((inst, j) => ({ affiliationId: `aff_${idx}_${j}`, id: inst.id, name: inst.name })),
+        })),
+      curateLibraryMetadata: async (itemId, patch) => {
+        savedPatch = { itemId, patch };
+        if (patch.title !== undefined) mutableItem.title = patch.title;
+        if (patch.year !== undefined) mutableItem.year = patch.year;
+        if (patch.kind !== undefined) mutableItem.kind = patch.kind;
+        if (patch.authors !== undefined) {
+          storedAuthors = patch.authors.map((a, i) => ({
+            personId: `person_${i}`,
+            name: a.name,
+            institutions: a.institutions.map((name, j) => ({ id: `institution_${j}`, name })),
+          }));
+        }
+      },
+    };
+
+    // Unlinked item is strictly rejected.
+    const denied = await runTool(
+      "update_library_metadata",
+      { item_id: "lib_unlinked", title: "Hijacked" },
+      { canSeeImages: true, scope: curationScope, deps: curationDeps },
+    );
+    expect(denied.content).toContain("Access denied");
+    expect(savedPatch).toBeNull();
+
+    // Missing fields rejected.
+    const empty = await runTool("update_library_metadata", { item_id: "lib_linked" }, { canSeeImages: true, scope: curationScope, deps: curationDeps });
+    expect(empty.content).toContain("No metadata fields provided");
+
+    // Invalid year / kind / blank title rejected.
+    expect(validateLibraryMetadataPatch({ title: "   " }, "paper").ok).toBe(false);
+    expect(validateLibraryMetadataPatch({ year: -10 }, "paper").ok).toBe(false);
+    expect(validateLibraryMetadataPatch({ year: 2024.5 }, "paper").ok).toBe(false);
+    expect(validateLibraryMetadataPatch({ kind: "thread" }, "paper").ok).toBe(false);
+    expect(validateLibraryMetadataPatch({ kind: "book" }, "thread").ok).toBe(false);
+    expect(validateLibraryMetadataPatch({ authors: [{ name: "Someone" }] }, "summary").ok).toBe(false);
+
+    // Full valid curation updates title, year, kind, and authors with deduplicated institutions.
+    const ok = await runTool(
+      "update_library_metadata",
+      {
+        item_id: "lib_linked",
+        title: "  The Knowledge Graph Cookbook:\nRecipes That Work  ",
+        year: 2020,
+        kind: "book",
+        authors: [
+          { name: "Andreas Blumauer", institutions: ["Semantic Web Company", "semantic web company", "  "] },
+          { name: "Helmut Nagy", institutions: ["Semantic Web Company"] },
+        ],
+      },
+      { canSeeImages: true, scope: curationScope, deps: curationDeps },
+    );
+    expect(savedPatch).toEqual({
+      itemId: "lib_linked",
+      patch: {
+        title: "The Knowledge Graph Cookbook: Recipes That Work",
+        year: 2020,
+        kind: "book",
+        authors: [
+          { name: "Andreas Blumauer", institutions: ["Semantic Web Company"] },
+          { name: "Helmut Nagy", institutions: ["Semantic Web Company"] },
+        ],
+      },
+    });
+    expect(ok.content).toContain("The Knowledge Graph Cookbook: Recipes That Work");
+    expect(ok.content).toContain("Andreas Blumauer");
+    expect(ok.content).toContain("Semantic Web Company");
+
+    // Clearing year with null succeeds without touching other fields.
+    const clearYear = await runTool(
+      "update_library_metadata",
+      { item_id: "lib_linked", year: null },
+      { canSeeImages: true, scope: curationScope, deps: curationDeps },
+    );
+    expect(clearYear.content).toContain('"year": null');
+    expect(mutableItem.title).toBe("The Knowledge Graph Cookbook: Recipes That Work");
+  });
+
+  // Spec: ATL-5, ATL-14
+  test("set_library_toc enforces scope, validates 1-based PDF pages and nesting, and triggers audio refresh", async () => {
+    let savedToc: { itemId: string; count: number; titles: string[] } | null = null;
+    const bookItem: LibraryItem = {
+      id: "lib_linked",
+      kind: "book",
+      title: "The Knowledge Graph Cookbook",
+      authors: "Andreas Blumauer, Helmut Nagy",
+      year: 2020,
+      pages: 250,
+      fileSize: 8000,
+      filename: "kg.pdf",
+      arxivId: null,
+      toc: [],
+      addedAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const summaryItem: LibraryItem = { ...bookItem, id: "lib_summary", kind: "summary", pages: null };
+    const tocScope = buildChatScope(
+      "blk_cur",
+      [
+        { kind: "library", itemId: "lib_linked", title: "KG Cookbook" },
+        { kind: "library", itemId: "lib_summary", title: "AI Summary" },
+      ],
+      [],
+    );
+    const tocDeps: Partial<ToolDeps> = {
+      ...deps,
+      getItem: async (id) => (id === "lib_linked" ? bookItem : id === "lib_summary" ? summaryItem : null),
+      curateLibraryToc: async (itemId, toc) => {
+        savedToc = { itemId, count: toc.length, titles: toc.map((e) => e.title) };
+        return { readingRefreshed: true };
+      },
+    };
+
+    // Unlinked item refused.
+    const denied = await runTool(
+      "set_library_toc",
+      { item_id: "lib_unlinked", entries: [{ title: "Ch 1", page: 1 }] },
+      { canSeeImages: true, scope: tocScope, deps: tocDeps },
+    );
+    expect(denied.content).toContain("Access denied");
+    expect(savedToc).toBeNull();
+
+    // Summary item refused.
+    const refusedSummary = await runTool(
+      "set_library_toc",
+      { item_id: "lib_summary", entries: [{ title: "Ch 1", page: 1 }] },
+      { canSeeImages: true, scope: tocScope, deps: tocDeps },
+    );
+    expect(refusedSummary.content).toContain("managed automatically");
+
+    // Out-of-bounds page rejected with clear 1-based PDF guidance.
+    const outOfRange = await runTool(
+      "set_library_toc",
+      { item_id: "lib_linked", entries: [{ title: "Index", page: 299 }] },
+      { canSeeImages: true, scope: tocScope, deps: tocDeps },
+    );
+    expect(outOfRange.content).toContain("exceeds this PDF's 250 pages");
+    expect(savedToc).toBeNull();
+
+    // Validation catches zero page, empty title, excessive nesting.
+    expect(validateCuratedToc([{ title: "Zero", page: 0 }], 250).ok).toBe(false);
+    expect(validateCuratedToc([{ title: "  ", page: 1 }], 250).ok).toBe(false);
+    const deep = {
+      title: "L1",
+      page: 1,
+      children: [{ title: "L2", page: 2, children: [{ title: "L3", page: 3, children: [{ title: "L4", page: 4, children: [{ title: "L5", page: 5, children: [{ title: "L6", page: 6, children: [{ title: "L7", page: 7 }] }] }] }] }] }],
+    };
+    expect(validateCuratedToc([deep], 250).ok).toBe(false);
+
+    // Valid nested ToC succeeds and reports total entries and reading_refreshed.
+    const ok = await runTool(
+      "set_library_toc",
+      {
+        item_id: "lib_linked",
+        entries: [
+          { title: "Executive Summary", page: 10 },
+          {
+            title: "Part 1: Introduction to Knowledge Graphs",
+            page: 20,
+            children: [
+              { title: "Why Knowledge Graphs?", page: 21 },
+              { title: "Core concepts", page: "28" },
+            ],
+          },
+        ],
+      },
+      { canSeeImages: true, scope: tocScope, deps: tocDeps },
+    );
+    expect(savedToc).toEqual({
+      itemId: "lib_linked",
+      count: 2,
+      titles: ["Executive Summary", "Part 1: Introduction to Knowledge Graphs"],
+    });
+    expect(ok.content).toContain('"entries_saved": 4');
+    expect(ok.content).toContain('"top_level_entries": 2');
+    expect(ok.content).toContain('"reading_refreshed": true');
+    expect(ok.content).toContain("Core concepts (p. 28)");
+
+    // Empty array clears the ToC cleanly.
+    const cleared = await runTool(
+      "set_library_toc",
+      { item_id: "lib_linked", entries: [] },
+      { canSeeImages: true, scope: tocScope, deps: tocDeps },
+    );
+    expect(cleared.content).toContain('"entries_saved": 0');
+    expect(cleared.content).toContain('"contents": "cleared"');
+  });
+
+  // Spec: CHAT-6, ATL-14
+  test("formatActivitySummary renders checked and updated tools cleanly", () => {
+    expect(formatActivitySummary([toolLabel("read_current_page"), toolLabel("read_pdf_pages")], "done")).toBe("Checked this page · a PDF");
+    expect(formatActivitySummary([toolLabel("read_current_page"), toolLabel("read_pdf_pages")], "busy")).toBe("Checking this page · a PDF…");
+    expect(formatActivitySummary([toolLabel("read_pdf_pages"), toolLabel("set_library_toc")], "done")).toBe(
+      "Checked a PDF · updated table of contents",
+    );
+    expect(formatActivitySummary([toolLabel("read_pdf_pages"), toolLabel("set_library_toc")], "busy")).toBe(
+      "Checking a PDF · updating table of contents…",
+    );
+    expect(formatActivitySummary([toolLabel("update_library_metadata"), toolLabel("set_library_toc")], "done")).toBe(
+      "Updated library metadata · table of contents",
+    );
+    expect(formatActivitySummary([toolLabel("set_library_toc")], "busy")).toBe("Updating table of contents…");
   });
 });
 

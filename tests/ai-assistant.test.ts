@@ -58,21 +58,24 @@ describe("the assistant follows the spec's named values", () => {
 });
 
 describe("what the model is told", () => {
-  // Spec: AST-2, ATL-1, ATL-5, ATL-11, MEM-1
-  test("it never writes the book, can't change it, is strictly scoped, and keeps only its memory", () => {
+  // Spec: AST-2, ATL-1, ATL-5, ATL-11, ATL-14, MEM-1
+  test("it never writes the book, can't change notes, is strictly scoped, can curate linked metadata, and keeps only its memory", () => {
     expect(SYSTEM_PROMPT).toContain("never write text for the book");
-    expect(SYSTEM_PROMPT).toContain("cannot change the book or the library");
+    expect(SYSTEM_PROMPT).toContain("cannot change the author's book or notes");
     expect(SYSTEM_PROMPT).toContain("read_current_page");
     expect(SYSTEM_PROMPT).toContain("view_pdf_page");
     expect(SYSTEM_PROMPT).toContain("search_linked_library");
+    expect(SYSTEM_PROMPT).toContain("update_library_metadata");
+    expect(SYSTEM_PROMPT).toContain("set_library_toc");
+    expect(SYSTEM_PROMPT).toContain("1-based PDF page number");
     const [, memory] = systemMessages("- [memory_1] (preference) Be blunt.");
     expect(memory?.content).toContain("Be blunt.");
   });
 
-  // Spec: ATL-5, ATL-12
-  test("no tool writes to the book or the library (only chat title and assistant memory)", () => {
+  // Spec: ATL-5, ATL-12, ATL-14
+  test("no tool writes to the book or deletes library items (only linked metadata curation, chat title, and assistant memory)", () => {
     const writers = TOOLS.map((t) => t.name).filter((n) => /^(add|create|update|delete|remove|set|write|move|rename|edit|save)/.test(n));
-    expect(writers).toEqual(["set_chat_title", "update_memory"]);
+    expect(writers).toEqual(["update_library_metadata", "set_library_toc", "set_chat_title", "update_memory"]);
   });
 });
 

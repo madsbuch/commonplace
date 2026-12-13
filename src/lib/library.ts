@@ -300,6 +300,12 @@ export async function saveToc(id: string, toc: readonly TocEntry[]): Promise<voi
   await store({ op: "set_toc", id, toc: JSON.stringify(toc) });
 }
 
+// Spec: ATL-14, LIB-14
+/** Replaces an item's stored table of contents and updates `updated_at` so search and sync pick it up. */
+export async function updateToc(id: string, toc: readonly TocEntry[]): Promise<void> {
+  await store({ op: "update_toc", id, toc: JSON.stringify(toc), at: nowIso() });
+}
+
 // Spec: LIB-8
 /** Removes an item and its PDF (or a thread's comments, or an AI summary's recording) from the library, on every device. */
 export async function removeItem(id: string): Promise<void> {

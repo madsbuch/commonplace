@@ -213,7 +213,9 @@ async function persist(chatId: string, messages: TranscriptMessage[]): Promise<v
 }
 
 async function buildScopeNote(scope: ChatScope, messages: readonly TranscriptMessage[]): Promise<string> {
-  const lines: string[] = ["Scope for this chat (the ONLY page, blocks, and library items your tools may read):"];
+  const lines: string[] = [
+    "Scope for this chat (the ONLY page, blocks, and library items your tools may read, and the ONLY library items whose metadata you may curate):",
+  ];
   if (scope.currentPageId) {
     const title = (await pageTitle(scope.currentPageId).catch(() => null)) ?? "Untitled";
     lines.push(`- Current page: ${title} (${scope.currentPageId})`);
