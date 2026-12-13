@@ -127,7 +127,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   const editor = useCreateBlockNote(
     {
       schema,
-      extensions: [syntaxHighlighter, pendingLibraryImportExtension],
+      extensions: [syntaxHighlighter, pendingLibraryImportExtension()],
       ...(props.loaded.blocks.length > 0 ? { initialContent: toEditorBlocks(props.loaded.blocks) } : {}),
     },
     [pageId],
@@ -777,9 +777,9 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
           initialAddress={addLibrary.initialAddress}
           onAdded={(itemIds) => {
             const { bookmarkId } = addLibrary;
-            setAddLibrary(null);
             finishPendingLibraryImport(editor, bookmarkId, itemIds, { moveSelectionAfter: true });
             schedule();
+            setAddLibrary(null);
             requestAnimationFrame(() => editor.focus());
           }}
           onClose={() => {

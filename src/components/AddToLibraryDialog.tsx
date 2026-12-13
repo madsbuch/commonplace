@@ -78,32 +78,36 @@ export function AddToLibraryDialog(props: {
       props.onAdded([existing.id]);
       return;
     }
+    let addedId: string | null = null;
     try {
       const { itemId } = await importLibraryAddress(address, setBusy);
-      props.onAdded([itemId]);
+      addedId = itemId;
     } catch (e) {
       setProblems([messageOf(e)]);
     } finally {
       setBusy(null);
     }
+    if (addedId !== null) props.onAdded([addedId]);
   };
 
   const addFiles = async (files: File[]) => {
     if (busy !== null || files.length === 0) return;
     setProblems([]);
+    let finishedIds: string[] | null = null;
     try {
       const { itemIds, problems: issues } = await importLibraryFiles(files, setBusy);
       if (issues.length === 0 && itemIds.length > 0) {
-        props.onAdded([...partialIds, ...itemIds]);
-        return;
+        finishedIds = [...partialIds, ...itemIds];
+      } else {
+        if (itemIds.length > 0) {
+          setPartialIds((prev) => [...prev, ...itemIds]);
+        }
+        setProblems(issues);
       }
-      if (itemIds.length > 0) {
-        setPartialIds((prev) => [...prev, ...itemIds]);
-      }
-      setProblems(issues);
     } finally {
       setBusy(null);
     }
+    if (finishedIds !== null) props.onAdded(finishedIds);
   };
 
   const canSubmitAddress = busy === null && classified !== null;

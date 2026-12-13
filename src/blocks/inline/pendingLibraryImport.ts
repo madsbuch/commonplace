@@ -98,7 +98,7 @@ function buildDecorations(
 
 // Spec: LNK-7
 /** BlockNote extension hosting the transient pending-library-import decorations. */
-export const pendingLibraryImportExtension = createExtension({
+export const pendingLibraryImportExtension = createExtension(() => ({
   key: "pendingLibraryImport",
   prosemirrorPlugins: [
     new Plugin<PendingState>({
@@ -146,7 +146,7 @@ export const pendingLibraryImportExtension = createExtension({
       },
     }),
   ],
-});
+}));
 
 /** Whether `pos` sits inside an editable inline-content block (not code). */
 function canInsertInlineAt(doc: BookEditor["prosemirrorState"]["doc"], pos: number): boolean {
@@ -216,13 +216,15 @@ export function finishPendingLibraryImport(
     return false;
   }
 
+  // Read plugin state BEFORE `editor.transact`: BlockNote forbids accessing
+  // `editor.prosemirrorState` while a transaction is active.
+  const pluginState = PENDING_LIBRARY_KEY.getState(editor.prosemirrorState);
+  const entry = pluginState?.entries.find((e) => e.id === id);
+  const appendAtEnd = entry?.appendAtEnd === true;
+
   let insertedInline = false;
-  let appendAtEnd = false;
 
   editor.transact((tr) => {
-    const state = PENDING_LIBRARY_KEY.getState(editor.prosemirrorState);
-    const entry = state?.entries.find((e) => e.id === id);
-    appendAtEnd = entry?.appendAtEnd === true;
     const removeAction: PendingAction = { type: "remove", id };
     tr.setMeta(PENDING_LIBRARY_KEY, removeAction);
 

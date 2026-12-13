@@ -1,4 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { BlockNoteEditor } from "@blocknote/core";
+import { fromEditorBlocks, schema, type EditorPartialBlock } from "../src/blocks";
+import {
+  beginPendingLibraryImport,
+  cancelPendingLibraryImport,
+  finishPendingLibraryImport,
+  pendingLibraryImportExtension,
+  updatePendingLibraryImport,
+} from "../src/blocks/inline/pendingLibraryImport";
+import { libraryLinksIn } from "../src/lib/bookModel";
 import {
   addressActionLabel,
   classifyLibraryAddress,
@@ -170,5 +180,99 @@ describe("in-page @ mention rules and menu ordering", () => {
         }
       }
     }
+  });
+});
+
+function createMountedEditor(initialContent: EditorPartialBlock[]) {
+  const editor = BlockNoteEditor.create({
+    schema,
+    extensions: [pendingLibraryImportExtension()],
+    initialContent,
+  });
+  // Attach the extension plugins to the headless ProseMirror state, matching mount() in a browser.
+  editor.prosemirrorView.updateState(
+    editor.prosemirrorState.reconfigure({ plugins: editor._tiptapEditor.extensionManager.plugins }),
+  );
+  return editor;
+}
+
+describe("inserting library links via pendingLibraryImport in BlockNote", () => {
+  // Spec: LNK-7
+  test("inserts a libraryLink at the exact tracked spot even after typing before and after it", () => {
+    const editor = createMountedEditor([{ type: "paragraph", content: "See " }]);
+    const first = editor.document[0];
+    expect(first).toBeDefined();
+    if (!first) return;
+
+    editor.setTextCursorPosition(first.id, "end");
+    const token = beginPendingLibraryImport(editor, { label: "Adding 1706.03762…", visible: true });
+    updatePendingLibraryImport(editor, token, "Fetching the PDF…");
+
+    // Author keeps typing after the pending pill while the paper downloads.
+    editor.transact((tr) => tr.insertText("for background."));
+    // Author also inserts text earlier in the same paragraph.
+    const startOfParagraph = editor.prosemirrorState.selection.from - "See for background.".length;
+    editor.transact((tr) => tr.insertText("Note: ", startOfParagraph));
+
+    const inserted = finishPendingLibraryImport(editor, token, ["lib_01arxiv"]);
+    expect(inserted).toBe(true);
+
+    const stored = fromEditorBlocks(editor.document);
+    expect(stored[0]?.content).toEqual([
+      { type: "text", text: "Note: See ", styles: {} },
+      { type: "libraryLink", props: { itemId: "lib_01arxiv" } },
+      { type: "text", text: " for background.", styles: {} },
+    ]);
+    expect(libraryLinksIn(stored[0]?.content)).toEqual(["lib_01arxiv"]);
+  });
+
+  // Spec: LNK-7
+  test("inserts multiple chips from an AddToLibraryDialog bookmark and moves selection after them", () => {
+    const editor = createMountedEditor([{ type: "paragraph" }]);
+    const token = beginPendingLibraryImport(editor, { visible: false });
+    const inserted = finishPendingLibraryImport(editor, token, ["lib_01a", "lib_01b"], {
+      moveSelectionAfter: true,
+    });
+    expect(inserted).toBe(true);
+
+    const stored = fromEditorBlocks(editor.document);
+    expect(libraryLinksIn(stored[0]?.content)).toEqual(["lib_01a", "lib_01b"]);
+    expect(stored[0]?.content).toEqual([
+      { type: "libraryLink", props: { itemId: "lib_01a" } },
+      { type: "text", text: " ", styles: {} },
+      { type: "libraryLink", props: { itemId: "lib_01b" } },
+      { type: "text", text: " ", styles: {} },
+    ]);
+  });
+
+  // Spec: LNK-7
+  test("appends a new paragraph when triggered unfocused (appendAtEnd) or inside a code block", () => {
+    const headingEditor = createMountedEditor([
+      { type: "heading", props: { level: 1 }, content: "Literature review" },
+    ]);
+    const hTok = beginPendingLibraryImport(headingEditor, { visible: false, appendAtEnd: true });
+    expect(finishPendingLibraryImport(headingEditor, hTok, ["lib_01post"], { moveSelectionAfter: true })).toBe(true);
+    expect(headingEditor.document.length).toBe(2);
+    expect(headingEditor.document[0]?.type).toBe("heading");
+    expect(libraryLinksIn(fromEditorBlocks(headingEditor.document)[1]?.content)).toEqual(["lib_01post"]);
+
+    const codeEditor = createMountedEditor([{ type: "codeBlock", props: { language: "lean" }, content: "def x := 1" }]);
+    const codeBlock = codeEditor.document[0];
+    if (codeBlock) codeEditor.setTextCursorPosition(codeBlock.id, "end");
+    const cTok = beginPendingLibraryImport(codeEditor, { visible: true, label: "Adding…" });
+    expect(finishPendingLibraryImport(codeEditor, cTok, ["lib_01pdf"])).toBe(true);
+    expect(codeEditor.document.length).toBe(2);
+    expect(codeEditor.document[0]?.type).toBe("codeBlock");
+    expect(libraryLinksIn(fromEditorBlocks(codeEditor.document)[1]?.content)).toEqual(["lib_01pdf"]);
+  });
+
+  // Spec: LNK-7
+  test("cancelling a pending import leaves the document untouched", () => {
+    const editor = createMountedEditor([{ type: "paragraph", content: "Draft " }]);
+    const first = editor.document[0];
+    if (first) editor.setTextCursorPosition(first.id, "end");
+    const token = beginPendingLibraryImport(editor, { label: "Adding…", visible: true });
+    cancelPendingLibraryImport(editor, token);
+    expect(fromEditorBlocks(editor.document)[0]?.content).toEqual([{ type: "text", text: "Draft ", styles: {} }]);
   });
 });
