@@ -9,4 +9,5 @@ pub mod plan;
 pub mod render;
 pub mod script;
 pub mod speech;
+pub mod studio;
 pub mod webm;

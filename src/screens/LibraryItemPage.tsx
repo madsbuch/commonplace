@@ -303,7 +303,7 @@ export default function LibraryItemPage() {
     },
     onMake: (key: string, title: string) => {
       setMaking((s) => new Set([...s, key]));
-      void makeSection(id, key, title).catch((e: unknown) => note("error", "audio", `Making “${title}” failed: ${errorMessage(e)}`));
+      void makeSection(id, key, title, toc).catch((e: unknown) => note("error", "audio", `Making “${title}” failed: ${errorMessage(e)}`));
     },
     onBeginning: () => {
       if (view === "text") setHtmlJump((j) => ({ itemId: id, anchor: "", seq: (j?.seq ?? 0) + 1 }));
@@ -438,6 +438,15 @@ export default function LibraryItemPage() {
                 label: "Listen",
                 onClick: () => void listenFrom(item.id, null).catch((e: unknown) => note("error", "audio", `Listening to “${item.title}” failed: ${errorMessage(e)}`)),
               },
+              // Spec: AUD-21
+              ...(!isSummary
+                ? [
+                    {
+                      label: "Produce in Studio…",
+                      onClick: () => navigate(`/audio?view=studio&item=${encodeURIComponent(item.id)}`),
+                    },
+                  ]
+                : []),
               // Spec: LIB-27
               ...(item.arxivId ? [{ label: "Fetch the text again from arXiv", onClick: () => void refetchArxivHtml(item.id).catch(() => undefined) }] : []),
               {

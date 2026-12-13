@@ -24,6 +24,7 @@ import {
   cut,
   parseSummary,
   passages,
+  slicePreservingParagraphs,
   startOf,
   summaryPrompt,
   SUMMARY_FORMAT,
@@ -46,11 +47,14 @@ import {
   parseSqlRow,
   parseSqlRows,
   PieceRowSchema,
+  StudioSnapshotSchema,
   type LocalSpeechTestResult,
   type LocalTtsStatus,
   type Provenance,
   type Recording,
   type Script,
+  type StudioScriptMode,
+  type StudioSnapshot,
   type TocEntry,
 } from "./schemas";
 import { SETTING_KEYS } from "./settings";
@@ -404,6 +408,116 @@ export async function makeChapter(id: string, chapter: number): Promise<void> {
   notifyTablesChanged(["recording_pieces", "recordings"]);
 }
 
+// Spec: AUD-18
+/** Makes multiple chapters of a recording (e.g. a parent chapter and all its subsections), all of them, now. */
+export async function makeChapters(id: string, chapters: readonly number[]): Promise<void> {
+  if (chapters.length === 0) return;
+  if (chapters.length === 1 && chapters[0] !== undefined) {
+    return makeChapter(id, chapters[0]);
+  }
+  await invoke("audio_make_chapters", { id, chapters: [...chapters] });
+  notifyTablesChanged(["recording_pieces", "recordings"]);
+}
+
+// ---------------------------------------------------------------------------
+// Audio Studio queue (AUD-21): device-local persistent batch production
+// ---------------------------------------------------------------------------
+
+let studioState: StudioSnapshot | null = null;
+const studioWatchers = new Set<() => void>();
+let followingStudio = false;
+
+function setStudio(next: StudioSnapshot): void {
+  studioState = next;
+  for (const w of [...studioWatchers]) w();
+}
+
+function followStudio(): void {
+  if (followingStudio) return;
+  followingStudio = true;
+  void listen("audio-studio", (e) => {
+    const parsed = StudioSnapshotSchema.safeParse(e.payload);
+    if (parsed.success) setStudio(parsed.data);
+  }).catch(() => {
+    followingStudio = false;
+  });
+}
+
+export async function studioStatus(): Promise<StudioSnapshot> {
+  const snap = StudioSnapshotSchema.parse(await invoke("audio_studio_status"));
+  setStudio(snap);
+  return snap;
+}
+
+// Spec: AUD-21
+/** Live Audio Studio production queue state for this device. */
+export function useStudio(): StudioSnapshot | null {
+  const snap = useSyncExternalStore(
+    (fn) => {
+      studioWatchers.add(fn);
+      return () => studioWatchers.delete(fn);
+    },
+    () => studioState,
+  );
+  useEffect(() => {
+    followStudio();
+    void studioStatus().catch(() => undefined);
+  }, []);
+  return snap;
+}
+
+export async function enqueueStudioJob(args: {
+  recordingId: string;
+  itemId: string;
+  title: string;
+  chapters: readonly number[];
+  mode: StudioScriptMode;
+}): Promise<StudioSnapshot> {
+  followStudio();
+  const snap = StudioSnapshotSchema.parse(
+    await invoke("audio_studio_enqueue", {
+      recordingId: args.recordingId,
+      itemId: args.itemId,
+      title: args.title,
+      chapters: [...args.chapters],
+      mode: args.mode,
+    }),
+  );
+  setStudio(snap);
+  notifyTablesChanged(["recordings"]);
+  return snap;
+}
+
+export async function setStudioPaused(paused: boolean): Promise<StudioSnapshot> {
+  const snap = StudioSnapshotSchema.parse(await invoke("audio_studio_pause", { paused }));
+  setStudio(snap);
+  return snap;
+}
+
+export async function removeStudioJob(recordingId: string): Promise<StudioSnapshot> {
+  const snap = StudioSnapshotSchema.parse(await invoke("audio_studio_remove", { recordingId }));
+  setStudio(snap);
+  return snap;
+}
+
+export async function reorderStudioJob(recordingId: string, delta: number): Promise<StudioSnapshot> {
+  const snap = StudioSnapshotSchema.parse(await invoke("audio_studio_reorder", { recordingId, delta }));
+  setStudio(snap);
+  return snap;
+}
+
+export async function retryStudioJob(recordingId: string): Promise<StudioSnapshot> {
+  const snap = StudioSnapshotSchema.parse(await invoke("audio_studio_retry", { recordingId }));
+  setStudio(snap);
+  return snap;
+}
+
+export async function clearDoneStudioJobs(): Promise<StudioSnapshot> {
+  const snap = StudioSnapshotSchema.parse(await invoke("audio_studio_clear_done"));
+  setStudio(snap);
+  return snap;
+}
+
 // Spec: AUD-2
 /** Where a section of an item starts in its reading, in seconds, by its key or else its title; null if it isn't one of its chapters. */
 export async function sectionStart(id: string, sectionKey: string, title?: string): Promise<number | null> {
@@ -551,33 +665,42 @@ async function pdfChapters(item: LibraryItem, section: string | null): Promise<S
     pdf.close();
   }
   const flat = flatten(item.toc ?? []).filter((f) => f.entry.page !== null);
-  if (flat.length === 0) return [{ title: item.title, text: pages.join("\n\n"), key: "front" }];
+  if (flat.length === 0) {
+    // Long outline-less books split into navigable 10-page sections so Studio can select, pause, and resume cleanly.
+    const PAGES_PER_SECTION = 10;
+    if (pages.length > 15) {
+      const out: SourceChapter[] = [];
+      for (let start = 0; start < pages.length; start += PAGES_PER_SECTION) {
+        const end = Math.min(pages.length, start + PAGES_PER_SECTION);
+        const text = pages.slice(start, end).join("\n\n").trim();
+        if (text) {
+          out.push({ title: `Pages ${start + 1}–${end}`, text, key: `pages:${start + 1}-${end}` });
+        }
+      }
+      if (out.length > 0) return out;
+    }
+    return [{ title: item.title, text: pages.join("\n\n"), key: "front" }];
+  }
   const index = section?.startsWith("toc:") ? Number(section.slice(4)) : null;
   const chosen = scope(flat, index !== null && Number.isInteger(index) ? index : null);
-  const squash = (s: string) => s.replace(/\s+/g, " ").toLowerCase();
   const textOf = (f: Flat): string => {
     const at = flat.indexOf(f);
     const next = flat[at + 1];
     const start = (f.entry.page ?? 1) - 1;
     const end = next?.entry.page ? next.entry.page - 1 : pages.length - 1;
-    let text = pages.slice(start, Math.max(start, end) + 1).join("\n\n");
-    // From its own title, up to the next one's, where they can be found.
-    const own = squash(text).indexOf(squash(f.entry.title));
-    const flatText = text.replace(/\s+/g, " ");
-    if (own >= 0) text = flatText.slice(own);
-    if (next) {
-      const cutAt = squash(text).indexOf(squash(next.entry.title), f.entry.title.length);
-      if (cutAt > 0) text = text.replace(/\s+/g, " ").slice(0, cutAt);
-    }
-    return text;
+    const joined = pages.slice(start, Math.max(start, end) + 1).join("\n\n");
+    // Preserve paragraph breaks (`\n\n`) while slicing from this title up to the next section's title.
+    return slicePreservingParagraphs(joined, f.entry.title, next?.entry.title);
   };
   const chapters: SourceChapter[] = [];
   if (index === null) {
     const first = flat[0];
     const front = first?.entry.page ? pages.slice(0, first.entry.page).join("\n\n") : "";
-    const end = first ? squash(front).indexOf(squash(first.entry.title)) : -1;
-    const text = end > 0 ? front.replace(/\s+/g, " ").slice(0, end) : "";
-    if (text.trim()) chapters.push({ title: item.title, text, key: "front" });
+    const text = first ? slicePreservingParagraphs(front, "", first.entry.title) : "";
+    // Only keep front matter if `first.entry.title` was actually found inside `front`.
+    if (first && text && text.length < front.trim().length) {
+      chapters.push({ title: item.title, text, key: "front" });
+    }
   }
   for (const f of chosen) chapters.push({ title: f.entry.title, text: textOf(f), key: `toc:${flat.indexOf(f)}` });
   return chapters;

@@ -245,15 +245,251 @@ pub fn next(slots: &[Slot], made: &HashMap<PieceKey, f64>, from: Option<&PieceKe
 // Spec: AUD-18
 /// What to make next of one chapter, all of it.
 pub fn next_in_chapter(slots: &[Slot], made: &HashMap<PieceKey, f64>, chapter: usize, at_once: usize) -> Next {
+    next_in_chapters(slots, made, &[chapter], at_once)
+}
+
+/// What to make next across an ordered list of chapter indices (or all chapters when empty).
+pub fn next_in_chapters(slots: &[Slot], made: &HashMap<PieceKey, f64>, chapters: &[usize], at_once: usize) -> Next {
+    if chapters.is_empty() {
+        return next(slots, made, None, None, at_once);
+    }
+    let allowed: std::collections::HashSet<usize> = chapters.iter().copied().collect();
     let own: Vec<Slot> = slots
         .iter()
-        .filter(|s| match s {
-            Slot::Piece { key, .. } => key.chapter == chapter,
-            Slot::Unwritten { chapter: c, .. } => *c == chapter,
+        .filter(|s| {
+            let c = match s {
+                Slot::Piece { key, .. } => key.chapter,
+                Slot::Unwritten { chapter, .. } => *chapter,
+            };
+            allowed.contains(&c)
         })
         .cloned()
         .collect();
     next(&own, made, None, None, at_once)
+}
+
+/// Up to `max_chunks` unwritten `(chapter, chunk)` pairs ahead of `from`, restricted to
+/// `chapters` when non-empty. Used to pipeline script preparation ahead of TTS synthesis.
+pub fn next_unwritten_chunks(
+    slots: &[Slot],
+    chapters: Option<&[usize]>,
+    from: Option<&PieceKey>,
+    max_chunks: usize,
+) -> Vec<(usize, usize)> {
+    if max_chunks == 0 {
+        return Vec::new();
+    }
+    let start = from.and_then(|f| slots.iter().position(|s| s.is_at(f))).unwrap_or(0);
+    let allowed: Option<std::collections::HashSet<usize>> =
+        chapters.filter(|c| !c.is_empty()).map(|c| c.iter().copied().collect());
+    let mut out = Vec::with_capacity(max_chunks);
+    for slot in &slots[start..] {
+        if let Slot::Unwritten { chapter, chunk, .. } = slot {
+            if allowed.as_ref().is_some_and(|set| !set.contains(chapter)) {
+                continue;
+            }
+            if !out.contains(&(*chapter, *chunk)) {
+                out.push((*chapter, *chunk));
+                if out.len() >= max_chunks {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Progress summary for a subset of chapters (or the whole script when `chapters` is empty).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChapterProgress {
+    pub done_chars: usize,
+    pub total_chars: usize,
+    pub done_seconds: f64,
+    pub total_seconds: f64,
+    pub unwritten_chunks: usize,
+    pub done_chapters: usize,
+    pub total_chapters: usize,
+    pub active_chapter: Option<usize>,
+}
+
+pub fn progress_in_chapters(slots: &[Slot], made: &HashMap<PieceKey, f64>, chapters: &[usize]) -> ChapterProgress {
+    let allowed: Option<std::collections::HashSet<usize>> =
+        (!chapters.is_empty()).then(|| chapters.iter().copied().collect());
+    let rate = pace(slots, made);
+    let mut done_chars = 0usize;
+    let mut total_chars = 0usize;
+    let mut done_seconds = 0.0f64;
+    let mut total_seconds = 0.0f64;
+    let mut unwritten_chunks = 0usize;
+    let mut active_chapter: Option<usize> = None;
+    let mut chapter_total: HashMap<usize, usize> = HashMap::new();
+    let mut chapter_done: HashMap<usize, usize> = HashMap::new();
+
+    for slot in slots {
+        let ch = match slot {
+            Slot::Piece { key, .. } => key.chapter,
+            Slot::Unwritten { chapter, .. } => *chapter,
+        };
+        if allowed.as_ref().is_some_and(|set| !set.contains(&ch)) {
+            continue;
+        }
+        *chapter_total.entry(ch).or_insert(0) += 1;
+        let chars = slot.chars();
+        total_chars += chars;
+        match slot {
+            Slot::Unwritten { .. } => {
+                unwritten_chunks += 1;
+                total_seconds += chars as f64 / rate;
+                if active_chapter.is_none() {
+                    active_chapter = Some(ch);
+                }
+            }
+            Slot::Piece { key, .. } => match made.get(key) {
+                Some(&sec) => {
+                    done_chars += chars;
+                    done_seconds += sec;
+                    total_seconds += sec;
+                    *chapter_done.entry(ch).or_insert(0) += 1;
+                }
+                None => {
+                    total_seconds += chars as f64 / rate;
+                    if active_chapter.is_none() {
+                        active_chapter = Some(ch);
+                    }
+                }
+            },
+        }
+    }
+
+    let total_chapters = chapter_total.len();
+    let done_chapters = chapter_total
+        .iter()
+        .filter(|(&ch, &tot)| tot > 0 && chapter_done.get(&ch).copied().unwrap_or(0) == tot)
+        .count();
+
+    ChapterProgress {
+        done_chars,
+        total_chars,
+        done_seconds,
+        total_seconds,
+        unwritten_chunks,
+        done_chapters,
+        total_chapters,
+        active_chapter,
+    }
+}
+
+/// Deterministic offline prose cleanup (no LLM) for clean non-math books:
+/// strips standalone page numbers, soft hyphens, line-break hyphenation,
+/// bare URLs, and numeric citation brackets like `[12]` or `[1, 2–4]`.
+pub fn direct_prose_passages(source: &str) -> Vec<String> {
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+
+    let flush = |current: &mut Vec<String>, paragraphs: &mut Vec<String>| {
+        if current.is_empty() {
+            return;
+        }
+        let mut joined = String::new();
+        for line in current.drain(..) {
+            if joined.ends_with('-') {
+                let starts_lower = line.chars().next().is_some_and(char::is_lowercase);
+                let prev_alpha = joined
+                    .chars()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(char::is_alphabetic);
+                if starts_lower && prev_alpha {
+                    joined.pop();
+                    joined.push_str(&line);
+                    continue;
+                }
+            }
+            if !joined.is_empty() {
+                joined.push(' ');
+            }
+            joined.push_str(&line);
+        }
+        let cleaned = clean_prose_inline(&joined);
+        if !cleaned.is_empty() {
+            paragraphs.push(cleaned);
+        }
+    };
+
+    for raw_line in source.replace('\r', "").replace('\u{00AD}', "").lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            flush(&mut current, &mut paragraphs);
+            continue;
+        }
+        if is_page_number_line(line) {
+            continue;
+        }
+        current.push(line.to_string());
+    }
+    flush(&mut current, &mut paragraphs);
+
+    if paragraphs.is_empty() {
+        let fallback = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !fallback.is_empty() {
+            paragraphs.push(fallback);
+        }
+    }
+    passages(&paragraphs)
+}
+
+fn is_page_number_line(line: &str) -> bool {
+    let trimmed = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—' | '|'));
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower.strip_prefix("page ").or_else(|| lower.strip_prefix("p. ")).unwrap_or(&lower).trim();
+    !rest.is_empty() && rest.len() <= 6 && rest.chars().all(|c| c.is_ascii_digit())
+}
+
+fn clean_prose_inline(s: &str) -> String {
+    // 1. Strip bracketed numeric citations like [12], [1, 2], [3–7], [4-8].
+    let mut no_cites = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let end = i + 1 + rel_end;
+                let inner = &chars[i + 1..end];
+                let looks_numeric_cite = !inner.is_empty()
+                    && inner.iter().any(|c| c.is_ascii_digit())
+                    && inner.iter().all(|c| {
+                        c.is_ascii_digit() || matches!(c, ',' | ';' | ' ' | '-' | '–' | '—')
+                    });
+                if looks_numeric_cite {
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        no_cites.push(chars[i]);
+        i += 1;
+    }
+    // 2. Drop bare URLs and collapse extra spaces.
+    let words: Vec<&str> = no_cites
+        .split_whitespace()
+        .filter(|w| {
+            let w_clean = w.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | ',' | '.' | ';'));
+            !(w_clean.starts_with("http://") || w_clean.starts_with("https://") || w_clean.starts_with("www."))
+        })
+        .collect();
+    let joined = words.join(" ");
+    joined
+        .replace(" .", ".")
+        .replace(" ,", ",")
+        .replace(" ;", ";")
+        .replace(" :", ":")
+        .replace(" ?", "?")
+        .replace(" !", "!")
+        .trim()
+        .to_string()
 }
 
 /// Whether every passage of the recording is made.
@@ -579,5 +815,23 @@ mod tests {
         let slots = slots(&script(TWO_CHAPTERS));
         assert_eq!(next_chapter_after(&slots, &pk(0, 0, 0)), Some(1));
         assert_eq!(next_chapter_after(&slots, &pk(1, 0, 0)), None);
+    }
+
+    #[test]
+    fn studio_helpers_track_chapters_prefetch_and_direct_prose() {
+        let s = script(TWO_CHAPTERS);
+        let slots = slots(&s);
+        assert_eq!(next_unwritten_chunks(&slots, None, None, 3), vec![(0, 1)]);
+        assert_eq!(next_unwritten_chunks(&slots, Some(&[1]), None, 3), vec![]);
+        let mut made = HashMap::new();
+        made.insert(pk(1, 0, 0), 4.0);
+        let prog = progress_in_chapters(&slots, &made, &[0, 1]);
+        assert_eq!(prog.total_chapters, 2);
+        assert_eq!(prog.done_chapters, 1);
+        assert_eq!(prog.unwritten_chunks, 1);
+        assert_eq!(prog.active_chapter, Some(0));
+
+        let cleaned = direct_prose_passages("12\n\nThis is a hyphen-\nated word [1, 2–4] see https://example.com/a .\n\n— 13 —\n\nSecond paragraph.");
+        assert_eq!(cleaned, vec!["This is a hyphenated word see.", "Second paragraph."]);
     }
 }

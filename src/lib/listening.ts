@@ -7,8 +7,8 @@
 // ---------------------------------------------------------------------------
 
 import { useEffect, useState } from "react";
-import { AUDIO_TABLES, getReading, getRecording, makeChapter, pieceStart, recordingPieces, sectionStart, startReading } from "./audio";
-import { timeline } from "./audioModel";
+import { AUDIO_TABLES, getReading, getRecording, makeChapters, pieceStart, recordingPieces, sectionStart, startReading } from "./audio";
+import { subtreeChapterIndices, timeline } from "./audioModel";
 import { getItem, readHtml } from "./library";
 import { useTablesVersion } from "./live";
 import { load } from "./player";
@@ -41,17 +41,14 @@ export async function listenFromPiece(itemId: string, pieceSuffix: string): Prom
 }
 
 // Spec: AUD-18
-/** Makes a section of an item's reading now (starting the reading if it has none), by its key or else its title. */
-export async function makeSection(itemId: string, key: string, title?: string): Promise<void> {
+/** Makes a section of an item's reading (and all of its nested subsections) now, starting the reading if it has none. */
+export async function makeSection(itemId: string, key: string, title?: string, toc?: readonly TocEntry[]): Promise<void> {
   const id = await startReading(itemId);
   const rec = await getRecording(id);
-  const chapters = rec?.script?.chapters ?? [];
-  let c = chapters.findIndex((ch) => ch.key === key);
-  if (c < 0 && title !== undefined) {
-    const { titleWords } = await import("./audioModel");
-    c = chapters.findIndex((ch) => titleWords(ch.title) === titleWords(title));
-  }
-  if (c >= 0) await makeChapter(id, c);
+  if (!rec?.script) return;
+  const resolvedToc = toc ?? (await getItem(itemId))?.toc ?? [];
+  const chapters = subtreeChapterIndices(resolvedToc, rec.script, key, title);
+  if (chapters.length > 0) await makeChapters(id, chapters);
 }
 
 /** An item's reading as it stands: the recording (null when it has none) and how much of each chapter is made (index → 0 to 1). */

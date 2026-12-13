@@ -148,12 +148,12 @@ enum SpeechBackend<'a> {
 
 /// Device-local on-device Qwen3-TTS configuration (computers only; never synced).
 #[derive(Clone, Debug)]
-struct LocalTtsConfig {
-    instruct: Option<String>,
+pub(crate) struct LocalTtsConfig {
+    pub(crate) instruct: Option<String>,
 }
 
 /// Reads this device's on-device Qwen3-TTS settings when enabled and downloaded.
-async fn local_tts_config(app: &AppHandle, pool: &Db) -> Option<LocalTtsConfig> {
+pub(crate) async fn local_tts_config(app: &AppHandle, pool: &Db) -> Option<LocalTtsConfig> {
     let enabled = device_setting(pool, "local_tts_enabled").await?;
     if enabled != "1" && !enabled.eq_ignore_ascii_case("true") {
         return None;
@@ -163,6 +163,18 @@ async fn local_tts_config(app: &AppHandle, pool: &Db) -> Option<LocalTtsConfig> 
     }
     let instruct = device_setting(pool, "local_tts_instruct").await;
     Some(LocalTtsConfig { instruct })
+}
+
+/// Which speech backend this device will use right now (`"cuda"`, `"metal"`, `"cpu"`, or `"openrouter"`).
+pub(crate) async fn active_engine_label(app: &AppHandle, pool: &Db) -> String {
+    if local_tts_config(app, pool).await.is_some() {
+        app.state::<Arc<LocalTtsService>>()
+            .model_status(app)
+            .map(|s| s.accelerator.to_string())
+            .unwrap_or_else(|_| "cpu".to_string())
+    } else {
+        "openrouter".to_string()
+    }
 }
 
 /// Speaks one short sample sentence through the built-in Rust Qwen3-TTS engine for Settings preview.
@@ -175,20 +187,20 @@ pub async fn test_local_speech(app: &AppHandle, pool: &Db, sample: &str, instruc
     svc.test_voice(app, sample, instruct.as_deref()).await
 }
 
-async fn api_key(pool: &Db) -> Result<String> {
+pub(crate) async fn api_key(pool: &Db) -> Result<String> {
     setting(pool, "openrouter_api_key").await.ok_or_else(|| "There's no OpenRouter key (Settings → AI and models).".to_string())
 }
 
 /// A recording as the maker needs it.
-struct Row {
-    title: String,
-    voice: String,
-    model: String,
-    status: String,
-    script: Option<Script>,
+pub(crate) struct Row {
+    pub(crate) title: String,
+    pub(crate) voice: String,
+    pub(crate) model: String,
+    pub(crate) status: String,
+    pub(crate) script: Option<Script>,
 }
 
-async fn row(pool: &Db, id: &str) -> Result<Option<Row>> {
+pub(crate) async fn row(pool: &Db, id: &str) -> Result<Option<Row>> {
     let r: Option<(String, String, String, String, Option<String>)> = pool.with(|c| {
         recordings::table
             .find(id)
@@ -205,7 +217,7 @@ async fn row(pool: &Db, id: &str) -> Result<Option<Row>> {
 }
 
 /// The pieces made of a recording, and their lengths.
-async fn made(pool: &Db, id: &str) -> Result<HashMap<PieceKey, f64>> {
+pub(crate) async fn made(pool: &Db, id: &str) -> Result<HashMap<PieceKey, f64>> {
     let rows: Vec<(String, f64)> =
         pool.with(|c| recording_pieces::table.filter(recording_pieces::recording_id.eq(id)).select((recording_pieces::id, recording_pieces::seconds)).load(c))?;
     Ok(rows.into_iter().filter_map(|(piece, s)| PieceKey::parse(&piece, id).map(|k| (k, s))).collect())
@@ -392,6 +404,159 @@ async fn spoken_before(pool: &Db, speech: &str) -> Result<Option<(Vec<u8>, f64)>
     })
 }
 
+/// Result of synthesizing one passage before Opus encoding (used by Studio's overlapped pipeline).
+pub(crate) enum SynthesizedPiece {
+    Reused,
+    Fresh { pcm: Vec<i16>, speech: String, clip: String },
+}
+
+/// Synthesizes one passage (or reuses an identical already-spoken piece) without Opus encoding,
+/// so the Studio pipeline can overlap CPU Opus encoding + SQLite writes with the next GPU passage.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn synthesize_for_studio(
+    app: &AppHandle,
+    pool: &Db,
+    client: &reqwest::Client,
+    local: Option<&LocalTtsConfig>,
+    rec_model: &str,
+    rec_voice: &str,
+    id: &str,
+    key: PieceKey,
+    text: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<SynthesizedPiece> {
+    let cloud_key = match local {
+        Some(_) => None,
+        None => Some(api_key(pool).await?),
+    };
+    let (model, voice): (&str, &str) = match local {
+        Some(loc) => (local_tts::NAME, loc.instruct.as_deref().unwrap_or(local_tts::DEFAULT_INSTRUCT)),
+        None => (rec_model, rec_voice),
+    };
+    let speech = speech_key(model, voice, text);
+    if let Some((webm, seconds)) = spoken_before(pool, &speech).await? {
+        keep_piece(pool, id, &key, seconds, webm, &speech).await?;
+        let _ = app.emit("audio-piece", json!({ "id": id, "piece": key.id(id) }));
+        return Ok(SynthesizedPiece::Reused);
+    }
+    let clip = clip_key(model, voice, text);
+    let kept: Option<Vec<u8>> = pool.with(|c| speech_clips::table.find(&clip).select(speech_clips::pcm).first(c).optional())?;
+    let pcm: Vec<i16> = match kept {
+        Some(bytes) => bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect(),
+        None => {
+            let mut attempt = 0usize;
+            loop {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("paused".into());
+                }
+                attempt += 1;
+                let outcome = match (local, &cloud_key) {
+                    (Some(loc), _) => {
+                        let svc = app.state::<Arc<LocalTtsService>>().inner().clone();
+                        svc.speak(app, text, loc.instruct.as_deref())
+                            .await
+                            .map(|(sp, _device)| sp)
+                            .map_err(|message| SpeakError { message, transient: false })
+                    }
+                    (None, Some(k)) => speak(client, k, model, voice, text).await,
+                    (None, None) => unreachable!(),
+                };
+                match outcome {
+                    Ok(sp) => {
+                        pool.with(|c| {
+                            diesel::insert_into(ai_usage::table)
+                                .values((
+                                    ai_usage::id.eq(ledger_id()),
+                                    ai_usage::feature.eq("speech"),
+                                    ai_usage::model.eq(model),
+                                    ai_usage::prompt_tokens.eq(text.chars().count() as i64),
+                                    ai_usage::completion_tokens.eq(0),
+                                    ai_usage::cost.eq(0.0),
+                                    ai_usage::created_at.eq(crate::sync::now_iso()),
+                                ))
+                                .execute(c)
+                        })?;
+                        break resample(&sp.pcm, sp.rate);
+                    }
+                    Err(e) => {
+                        let wait = if e.transient {
+                            NETWORK_WAITS.get(attempt - 1).copied()
+                        } else {
+                            REFUSED_WAITS.get(attempt - 1).copied()
+                        };
+                        let Some(wait) = wait else { return Err(e.message) };
+                        diagnostics::report(
+                            app,
+                            Level::Warning,
+                            "audio",
+                            &format!("Studio speech failed (try {attempt}); trying again in {wait} s: {}", e.message),
+                        );
+                        tokio::time::sleep(Duration::from_secs(wait)).await;
+                    }
+                }
+            }
+        }
+    };
+    Ok(SynthesizedPiece::Fresh { pcm, speech, clip })
+}
+
+/// Encodes resampled 48 kHz PCM into Opus/WebM and stores the piece in SQLite (owned args for background overlap).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn encode_and_store_piece(
+    app: AppHandle,
+    pool: Db,
+    id: String,
+    title: String,
+    key: PieceKey,
+    text: String,
+    pcm: Vec<i16>,
+    speech: String,
+    clip: String,
+) -> Result<f64> {
+    let pause = plan::pause_after(&text);
+    let (webm, seconds) = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<u8>, f64)> {
+        let mut s = OpusStream::new()?;
+        s.push(&pcm)?;
+        s.silence(pause)?;
+        let (webm, seconds, _) = s.finish(&title)?;
+        Ok((webm, seconds))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    keep_piece(&pool, &id, &key, seconds, webm, &speech).await?;
+    let _ = pool.with(|c| diesel::delete(speech_clips::table.find(&clip)).execute(c));
+    let _ = app.emit("audio-piece", json!({ "id": id, "piece": key.id(&id) }));
+    Ok(seconds)
+}
+
+/// Updates a recording's overall progress and marks it ready if every slot is made.
+pub(crate) async fn refresh_recording_progress(app: &AppHandle, pool: &Db, id: &str) -> Result<bool> {
+    let Some(rec) = row(pool, id).await? else { return Ok(false) };
+    let Some(script) = rec.script else { return Ok(false) };
+    let slots = plan::slots(&script);
+    let done = made(pool, id).await?;
+    let progress = plan::progress(&slots, &done);
+    let all_done = plan::complete(&slots, &done);
+    if all_done && rec.status != "ready" {
+        pool.with(|c| {
+            diesel::update(recordings::table.find(id))
+                .set((
+                    recordings::status.eq("ready"),
+                    recordings::progress.eq(1.0),
+                    recordings::error.eq(None::<String>),
+                    recordings::updated_at.eq(crate::sync::now_iso()),
+                ))
+                .execute(c)
+        })?;
+        let _ = app.emit("audio-progress", json!({ "id": id, "progress": 1.0 }));
+        let _ = app.emit("audio-changed", json!({ "id": id }));
+    } else {
+        pool.with(|c| diesel::update(recordings::table.find(id)).set(recordings::progress.eq(progress)).execute(c))?;
+        let _ = app.emit("audio-progress", json!({ "id": id, "progress": progress }));
+    }
+    Ok(all_done)
+}
+
 // Spec: AUD-7, AUD-14
 /// Speaks a passage and keeps it as a piece: Opus in WebM, its pause included. One spoken before is used again.
 #[allow(clippy::too_many_arguments)]
@@ -552,6 +717,16 @@ fn set_script(pool: &Db, id: &str, script: &Script) -> Result<()> {
     Ok(())
 }
 
+struct AbortOnDrop(Option<((usize, usize), tokio::task::JoinHandle<()>)>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some((_, h)) = self.0.take() {
+            h.abort();
+        }
+    }
+}
+
 impl AudioService {
     fn target(&self, id: &str) -> Option<Target> {
         self.targets.lock().ok()?.get(id).cloned()
@@ -661,6 +836,18 @@ impl AudioService {
         self.spawn(app, id);
     }
 
+    // Spec: AUD-18
+    /// Makes multiple chapters of `id` (e.g. a parent chapter and all its subsections), all of them, now.
+    pub fn make_chapters(self: &Arc<Self>, app: &AppHandle, id: &str, chapters: &[usize]) {
+        if chapters.is_empty() {
+            return;
+        }
+        for &ch in chapters {
+            self.aim(id, None, None, Some(ch), None, None);
+        }
+        self.spawn(app, id);
+    }
+
     // Spec: AUD-13
     /// Makes all of `id` that isn't made, at once, on this device.
     pub async fn make_all(self: &Arc<Self>, app: &AppHandle, id: &str) -> Result<()> {
@@ -735,7 +922,11 @@ impl AudioService {
             .map_err(|e| e.to_string())?;
         let mut working = false;
         let mut shown = -1.0;
+        let mut prefetch = AbortOnDrop(None);
         loop {
+            if prefetch.0.as_ref().is_some_and(|(_, h)| h.is_finished()) {
+                prefetch.0 = None;
+            }
             let Some(target) = self.target(id) else { return Ok(None) };
             let Some(rec) = row(&pool, id).await? else { return Ok(None) };
             // A recording made before as one file is made (here or on its way).
@@ -796,8 +987,32 @@ impl AudioService {
                 }
             }
             match next {
-                Next::Write { chapter, chunk } => self.write_chunk(app, &pool, &client, id, chapter, chunk).await?,
+                Next::Write { chapter, chunk } => {
+                    if let Some((coord, handle)) = prefetch.0.take() {
+                        if coord == (chapter, chunk) {
+                            let _ = handle.await;
+                            continue;
+                        }
+                        handle.abort();
+                    }
+                    self.write_chunk(app, &pool, &client, id, chapter, chunk).await?;
+                }
                 Next::Speak(keys) => {
+                    // Pipeline: while TTS speaks this passage, prefetch the next unwritten chunk ahead.
+                    if prefetch.0.is_none() {
+                        let next_chunk = plan::next_unwritten_chunks(&slots, None, keys.first(), 1).into_iter().next();
+                        if let Some((ch, ck)) = next_chunk {
+                            let me_bg = self.clone();
+                            let app_bg = app.clone();
+                            let pool_bg = pool.clone();
+                            let client_bg = client.clone();
+                            let id_bg = id.to_string();
+                            let handle = tokio::spawn(async move {
+                                let _ = me_bg.write_chunk(&app_bg, &pool_bg, &client_bg, &id_bg, ch, ck).await;
+                            });
+                            prefetch.0 = Some(((ch, ck), handle));
+                        }
+                    }
                     let cloud_key = match local {
                         Some(_) => None,
                         None => Some(api_key(&pool).await?),
@@ -945,6 +1160,96 @@ impl AudioService {
                 .execute(c)
         })?;
         self.keep_passages(app, pool, id, chapter, chunk, plan::passages(&written.paragraphs), Some(model)).await
+    }
+
+    /// Writes one chunk for the Studio pipeline, either via deterministic offline prose cleanup
+    /// (`direct = true`) or OpenRouter script model (`direct = false`), cancellable via `cancel`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn write_chunk_for_studio(
+        &self,
+        app: &AppHandle,
+        pool: &Db,
+        client: &reqwest::Client,
+        id: &str,
+        chapter: usize,
+        chunk: usize,
+        direct: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
+        let current = row(pool, id).await?.and_then(|r| r.script);
+        let chunk_ref = current
+            .as_ref()
+            .and_then(|s| s.chapters.get(chapter)?.chunks.as_ref()?.get(chunk));
+        if chunk_ref.is_some_and(|k| k.passages.is_some()) {
+            return Ok(());
+        }
+        let source = chunk_ref
+            .and_then(|k| k.source.clone())
+            .ok_or("the chunk to write isn't in the script")?;
+        if direct {
+            let passages = plan::direct_prose_passages(&source);
+            return self
+                .keep_passages(app, pool, id, chapter, chunk, passages, Some("direct-prose".to_string()))
+                .await;
+        }
+        let key = api_key(pool).await?;
+        let model = setting(pool, "audio_script_model")
+            .await
+            .unwrap_or_else(|| writer::DEFAULT_SCRIPT_MODEL.to_string());
+        let others: Vec<String> = pool.with(|c| {
+            recordings::table
+                .filter(recordings::id.ne(id))
+                .filter(recordings::script.is_not_null())
+                .select(recordings::script.assume_not_null())
+                .load(c)
+        })?;
+        let others: Vec<Script> = others.iter().filter_map(|s| serde_json::from_str(s).ok()).collect();
+        if let Some((passages, by)) = plan::written_elsewhere(&others, &source) {
+            return self.keep_passages(app, pool, id, chapter, chunk, passages, by).await;
+        }
+        let (mut network, mut unusable) = (0usize, 0usize);
+        let written = loop {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("paused".into());
+            }
+            match writer::write(client, &key, &model, &source).await {
+                Ok(w) => break w,
+                Err(e) => {
+                    let wait = if e.transient {
+                        network += 1;
+                        NETWORK_WAITS.get(network - 1).copied()
+                    } else if e.unusable {
+                        unusable += 1;
+                        UNUSABLE_WAITS.get(unusable - 1).copied()
+                    } else {
+                        None
+                    };
+                    let Some(wait) = wait else { return Err(e.message) };
+                    diagnostics::report(
+                        app,
+                        Level::Warning,
+                        "audio",
+                        &format!("Studio script prep failed; trying again in {wait} s: {}", e.message),
+                    );
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                }
+            }
+        };
+        pool.with(|c| {
+            diesel::insert_into(ai_usage::table)
+                .values((
+                    ai_usage::id.eq(ledger_id()),
+                    ai_usage::feature.eq("audio_script"),
+                    ai_usage::model.eq(&model),
+                    ai_usage::prompt_tokens.eq(written.prompt_tokens),
+                    ai_usage::completion_tokens.eq(written.completion_tokens),
+                    ai_usage::cost.eq(written.cost),
+                    ai_usage::created_at.eq(crate::sync::now_iso()),
+                ))
+                .execute(c)
+        })?;
+        self.keep_passages(app, pool, id, chapter, chunk, plan::passages(&written.paragraphs), Some(model))
+            .await
     }
 
     // Spec: AUD-16

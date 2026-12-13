@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { LocalSpeechTestResultSchema, LocalTtsStatusSchema, type TocEntry } from "../src/lib/schemas";
+import { LocalSpeechTestResultSchema, LocalTtsStatusSchema, StudioSnapshotSchema, type Script, type TocEntry } from "../src/lib/schemas";
 import { DEVICE_SETTING_KEYS, SETTING_KEYS } from "../src/lib/settings";
 import {
   lastListenedLabel,
@@ -15,13 +15,17 @@ import {
 } from "../src/lib/summaryHtml";
 import {
   beginningEntry,
+  buildStudioChapterTree,
   chapterAt,
   CHARS_PER_SECOND,
   clock,
   cut,
   DEFAULT_LOCAL_TTS_INSTRUCT,
+  estimateOpusBytes,
+  formatDurationRough,
   formatModelBytes,
   isBibliography,
+  isSkippableBookSection,
   listenEntries,
   LOCAL_TTS_MODEL,
   LOCAL_TTS_PRESETS,
@@ -29,8 +33,10 @@ import {
   parseSummary,
   passages,
   pieceId,
+  slicePreservingParagraphs,
   slotAt,
   startOf,
+  subtreeChapterIndices,
   summaryPrompt,
   timeline,
   timeOfFragment,
@@ -323,5 +329,89 @@ describe("AI Summary library documents", () => {
         model: LOCAL_TTS_MODEL,
       }).model,
     ).toBe(LOCAL_TTS_MODEL);
+  });
+
+  // Spec: AUD-21
+  test("Audio Studio classifies front/back matter, preserves PDF paragraphs, resolves subtrees, and builds chapter trees", () => {
+    expect(isSkippableBookSection("Title", "front")).toBe(true);
+    expect(isSkippableBookSection("Table of Contents")).toBe(true);
+    expect(isSkippableBookSection("List of Figures")).toBe(true);
+    expect(isSkippableBookSection("Index")).toBe(true);
+    expect(isSkippableBookSection("Glossary")).toBe(true);
+    expect(isSkippableBookSection("Bibliography")).toBe(true);
+    expect(isSkippableBookSection("Chapter 1: Foundations")).toBe(false);
+    expect(isSkippableBookSection("2.1 Scaled Dot-Product Attention")).toBe(false);
+
+    // Paragraph-preserving slicing keeps \n\n intact while finding headings across arbitrary whitespace.
+    const rawPdf = "Header\n\n1   Introduction\nFirst paragraph line one.\n\nSecond paragraph here.\n\n2 Methods\nNext section.";
+    const sliced = slicePreservingParagraphs(rawPdf, "1 Introduction", "2 Methods");
+    expect(sliced).toContain("\n\nSecond paragraph here.");
+    expect(sliced).not.toContain("2 Methods");
+
+    const bookToc: TocEntry[] = [
+      {
+        title: "Chapter 1 Foundations",
+        page: 5,
+        children: [
+          { title: "1.1 Probability", page: 6, children: [] },
+          { title: "1.2 Entropy", page: 12, children: [] },
+        ],
+      },
+      { title: "Chapter 2 Inference", page: 20, children: [] },
+      { title: "Index", page: 380, children: [] },
+    ];
+    const bookScript: Script = {
+      chapters: [
+        { title: "My Book", key: "front", chunks: [{ source: "Copyright 2026", passages: null }] },
+        { title: "Chapter 1 Foundations", key: "toc:0", chunks: [{ source: "Ch1 intro ".repeat(60), passages: null }] },
+        { title: "1.1 Probability", key: "toc:1", chunks: [{ source: "Prob text ".repeat(150), passages: ["Prob done."] }] },
+        { title: "1.2 Entropy", key: "toc:2", chunks: [{ source: "Ent text ".repeat(120), passages: null }] },
+        { title: "Chapter 2 Inference", key: "toc:3", chunks: [{ source: "Inf text ".repeat(180), passages: null }] },
+        { title: "Index", key: "toc:4", chunks: [{ source: "A, 12; B, 44", passages: null }] },
+      ],
+    };
+
+    // Clicking Chapter 1 queues Chapter 1 + 1.1 + 1.2 together, stopping before Chapter 2.
+    expect(subtreeChapterIndices(bookToc, bookScript, "toc:0")).toEqual([1, 2, 3]);
+    expect(subtreeChapterIndices(bookToc, bookScript, "toc:3")).toEqual([4]);
+
+    const tree = buildStudioChapterTree(bookToc, bookScript, new Map([["rec_1.2.0.0", 20]]), "rec_1");
+    expect(tree.map((n) => n.recommended)).toEqual([false, true, true, true, true, false]);
+    expect(tree[1]?.subtreeIndices).toEqual([1, 2, 3]);
+    expect(tree[2]?.depth).toBe(1);
+    expect(tree[2]?.made).toBe(1);
+
+    expect(formatDurationRough(45)).toBe("45 s");
+    expect(formatDurationRough(18 * 60)).toBe("18 min");
+    expect(formatDurationRough(4 * 3600 + 15 * 60)).toBe("4h 15m");
+    expect(estimateOpusBytes(3600)).toBeGreaterThan(10_000_000);
+
+    expect(
+      StudioSnapshotSchema.parse({
+        paused: false,
+        engine: "cuda",
+        jobs: [
+          {
+            recordingId: "rec_1",
+            itemId: "lib_1",
+            title: "My Book",
+            chapters: [1, 2, 3, 4],
+            mode: "direct",
+            state: "running",
+            error: null,
+            addedAt: "2026-12-13T08:00:00Z",
+            doneChapters: 1,
+            totalChapters: 4,
+            doneSeconds: 600,
+            totalSeconds: 3600,
+            progress: 0.25,
+            unwrittenChunks: 3,
+            activeChapter: "1.2 Entropy",
+            rateRt: 2.1,
+            etaSeconds: 1428,
+          },
+        ],
+      }).jobs[0]?.mode,
+    ).toBe("direct");
   });
 });

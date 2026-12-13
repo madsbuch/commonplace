@@ -5,10 +5,10 @@ import { PauseIcon, PlayIcon } from "../components/Icons";
 import { Contents } from "../components/Contents";
 import { MadeRing } from "../components/MadeRing";
 import { SummaryProvenance } from "../components/SummaryProvenance";
-import { listenEntries } from "../lib/audioModel";
+import { listenEntries, subtreeChapterIndices } from "../lib/audioModel";
 import { useContents } from "../lib/listening";
 import { replaceFragment } from "../lib/address";
-import { AUDIO_TABLES, ensureSummaryLibraryItem, getRecording, hasAudio, makeAll, makeChapter, readInVoice, removeRecording, retryRecording } from "../lib/audio";
+import { AUDIO_TABLES, ensureSummaryLibraryItem, getRecording, hasAudio, makeAll, makeChapter, makeChapters, readInVoice, removeRecording, retryRecording } from "../lib/audio";
 import { chapterAt, clock, SPEEDS, timeOfFragment, VOICES } from "../lib/audioModel";
 import { getItem } from "../lib/library";
 import { useTablesVersion } from "../lib/live";
@@ -77,11 +77,13 @@ function ReadingContents(props: { rec: Recording; toc: readonly TocEntry[] }) {
   const script = props.rec.script;
   const front = script?.chapters.findIndex((c) => c.key === "front") ?? -1;
   const heard = marks[chapterAt(p.chapters, p.position)]?.key ?? null;
-  const onMake = (key: string) => {
-    const c = script?.chapters.findIndex((ch) => ch.key === key) ?? -1;
-    if (c < 0) return;
-    setMaking((s) => new Set([...s, key]));
-    void makeChapter(props.rec.id, c);
+  const onMake = (key: string, title: string) => {
+    if (!script) return;
+    const indices = subtreeChapterIndices(props.toc, script, key, title);
+    if (indices.length === 0) return;
+    const keys = indices.map((idx) => script.chapters[idx]?.key).filter((k): k is string => Boolean(k));
+    setMaking((s) => new Set([...s, key, ...keys]));
+    void makeChapters(props.rec.id, indices);
   };
   return (
     <div className="recording-contents" aria-label="Chapters">
@@ -211,6 +213,10 @@ export default function RecordingPage() {
               ...(rec.status === "failed" ? [{ label: "Try again", onClick: () => void retryRecording(rec) }] : []),
               // Spec: AUD-13
               ...(rec.status === "listening" ? [{ label: "Make it all now", onClick: () => void makeAll(rec.id) }] : []),
+              // Spec: AUD-21
+              ...(rec.kind === "verbatim" && sources[0]
+                ? [{ label: "Open in Studio…", onClick: () => navigate(`/audio?view=studio&item=${encodeURIComponent(sources[0]?.id ?? "")}`) }]
+                : []),
               // Spec: AUD-15
               ...(!oneFile ? [{ label: "Read in another voice…", onClick: () => setRevoicing(true) }] : []),
               {

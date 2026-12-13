@@ -142,6 +142,83 @@ export function isBibliography(title: string): boolean {
   return /^(?:[\dA-Z.]+\s+)?(references|bibliography|works cited|literature cited|citations)\s*$/i.test(title.trim());
 }
 
+// Spec: AUD-21
+/**
+ * Sections unchecked by default in Audio Studio's "Recommended" preset for whole books:
+ * front matter, copyright/colophon, ToC, lists of figures/tables, indices, glossaries,
+ * solutions, and bibliographies (still selectable if the author wants them).
+ */
+export function isSkippableBookSection(title: string, key?: string | null): boolean {
+  if (key === "front") return true;
+  if (isBibliography(title)) return true;
+  const cleaned = title
+    .trim()
+    .replace(/^(?:(?:chapter|part|appendix|section)\s+[\dIVXA-Z.]+[:.\-\s]+)/i, "")
+    .replace(/^(?:\d+(?:\.\d+)*\.?|[A-Z]\.\d+(?:\.\d+)*\.?|[A-Z]\.|[IVX]+\.)\s+/, "")
+    .trim();
+  return /^(cover|title\s*page|half\s*title|copyright|colophon|imprint|contents|table\s+of\s+contents|brief\s+contents|list\s+of\s+(figures|tables|illustrations|algorithms|symbols|abbreviations|notations)|notation|symbols|dedication|acknowledg(e)?ments?|epigraph|about\s+the\s+authors?|contributors|index|author\s+index|subject\s+index|name\s+index|symbol\s+index|glossary|solutions?|answers?\s+to\s+(exercises|problems)|selected\s+solutions|hints?\s+and\s+solutions|errata|further\s+reading|credits|permissions)\s*$/i.test(
+    cleaned,
+  );
+}
+
+/**
+ * Slices `text` from `startNeedle` up to `endNeedle` (matched case-insensitively across
+ * arbitrary whitespace) while preserving the original paragraph breaks (`\n\n`) intact.
+ */
+export function slicePreservingParagraphs(text: string, startNeedle: string, endNeedle?: string): string {
+  const normChars: string[] = [];
+  const normToOrig: number[] = [];
+  let inSpace = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] ?? "";
+    if (/\s/.test(ch)) {
+      if (!inSpace && normChars.length > 0) {
+        normChars.push(" ");
+        normToOrig.push(i);
+      }
+      inSpace = true;
+    } else {
+      normChars.push(ch.toLowerCase());
+      normToOrig.push(i);
+      inSpace = false;
+    }
+  }
+  const normalized = normChars.join("");
+  const squash = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+  const sNeedle = squash(startNeedle);
+  const startNorm = sNeedle ? normalized.indexOf(sNeedle) : -1;
+  const origStart = startNorm >= 0 ? (normToOrig[startNorm] ?? 0) : 0;
+
+  let origEnd = text.length;
+  if (endNeedle) {
+    const eNeedle = squash(endNeedle);
+    if (eNeedle) {
+      const searchFrom = startNorm >= 0 ? startNorm + sNeedle.length : 0;
+      const endNorm = normalized.indexOf(eNeedle, searchFrom);
+      if (endNorm > searchFrom) {
+        origEnd = normToOrig[endNorm] ?? text.length;
+      }
+    }
+  }
+  return text.slice(origStart, Math.max(origStart, origEnd)).trim();
+}
+
+/** Formats a duration estimate for Studio cards: "4h 15m", "18 min", "45 s". */
+export function formatDurationRough(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} s`;
+  const totalMin = Math.round(s / 60);
+  if (totalMin < 60) return `${totalMin} min`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+/** Approximate Opus-in-WebM size at `audio.bitrate` (24 kbit/s ≈ 3.15 KB/s with container framing). */
+export function estimateOpusBytes(seconds: number): number {
+  return Math.max(0, Math.round(seconds * 3_150));
+}
+
 // Spec: AUD-4
 export function summaryPrompt(minutes: number): string {
   const words = minutes * WORDS_PER_MINUTE;
@@ -415,4 +492,135 @@ export function beginningEntry(script: Script | null, made: ReadonlyMap<number, 
   if (!script) return { key: "front", made: null };
   const c = script.chapters.findIndex((ch) => ch.key === "front");
   return c < 0 ? null : { key: "front", made: made?.get(c) ?? 0 };
+}
+
+// Spec: AUD-18, AUD-21
+/**
+ * Every chapter index in `script` belonging to the ToC section `key` and all of
+ * its nested subsections (`depth > start.depth`). Falls back to the single
+ * chapter matching `key` (or `title`) when not present in `toc`.
+ */
+export function subtreeChapterIndices(toc: readonly TocEntry[], script: Script, key: string, title?: string): number[] {
+  const flat = flatContents(toc);
+  const entries = listenEntries(toc, script, null);
+  const byKey = new Map<string, number>();
+  const byTitle = new Map<string, number>();
+  script.chapters.forEach((ch, idx) => {
+    if (ch.key) byKey.set(ch.key, idx);
+    const tw = titleWords(ch.title);
+    if (!byTitle.has(tw)) byTitle.set(tw, idx);
+  });
+
+  const startPos = entries.findIndex((e) => e?.key === key);
+  if (startPos >= 0) {
+    const startDepth = flat[startPos]?.depth ?? 0;
+    const out: number[] = [];
+    const seen = new Set<number>();
+    const add = (idx: number | undefined) => {
+      if (idx !== undefined && !seen.has(idx)) {
+        seen.add(idx);
+        out.push(idx);
+      }
+    };
+    for (let i = startPos; i < flat.length; i++) {
+      const f = flat[i];
+      if (!f) break;
+      if (i > startPos && f.depth <= startDepth) break;
+      const e = entries[i];
+      if (!e) continue;
+      add(byKey.get(e.key) ?? byTitle.get(titleWords(f.entry.title)));
+    }
+    if (out.length > 0) return out;
+  }
+
+  const single = byKey.get(key) ?? (title !== undefined ? byTitle.get(titleWords(title)) : undefined);
+  return single !== undefined ? [single] : [];
+}
+
+/** One selectable chapter row in Audio Studio's book chapter tree. */
+export interface StudioChapterNode {
+  chapterIndex: number;
+  key: string;
+  title: string;
+  depth: number;
+  /** This chapter index plus all nested subsection chapter indices underneath it. */
+  subtreeIndices: number[];
+  estimatedSeconds: number;
+  made: number;
+  chunksCount: number;
+  unwrittenChunks: number;
+  recommended: boolean;
+}
+
+// Spec: AUD-21
+/**
+ * Builds the indented chapter tree for Audio Studio from a recording's script
+ * (and optional ToC for nesting depth), including estimated length, already-made
+ * fraction, unwritten chunk count, and smart `recommended` default selection.
+ */
+export function buildStudioChapterTree(
+  toc: readonly TocEntry[],
+  script: Script,
+  madePieces: ReadonlyMap<string, number>,
+  recordingId: string,
+): StudioChapterNode[] {
+  const tl = timeline(recordingId, script, madePieces);
+  const madeByChapter = new Map(tl.made.map((m) => [m.chapter, m.made]));
+  const secsByChapter = new Map<number, number>();
+  for (const slot of tl.slots) {
+    secsByChapter.set(slot.chapter, (secsByChapter.get(slot.chapter) ?? 0) + slot.seconds);
+  }
+
+  // Map chapter index → ToC depth when available.
+  const flat = flatContents(toc);
+  const entries = listenEntries(toc, script, null);
+  const depthByKey = new Map<string, number>();
+  const depthByTitle = new Map<string, number>();
+  flat.forEach((f, i) => {
+    const e = entries[i];
+    if (e && !depthByKey.has(e.key)) depthByKey.set(e.key, f.depth);
+    const tw = titleWords(f.entry.title);
+    if (!depthByTitle.has(tw)) depthByTitle.set(tw, f.depth);
+  });
+
+  const rawNodes = script.chapters.map((ch, idx) => {
+    const key = ch.key ?? `chapter:${idx}`;
+    const chunks = chunksOf(ch);
+    const depth = ch.key === "front" ? 0 : (depthByKey.get(key) ?? depthByTitle.get(titleWords(ch.title)) ?? 0);
+    const estimatedSeconds = secsByChapter.get(idx) ?? 0;
+    const made = madeByChapter.get(idx) ?? 0;
+    const unwrittenChunks = chunks.filter((k) => k.passages === null).length;
+    return {
+      chapterIndex: idx,
+      key,
+      title: ch.key === "front" ? "Front matter / Beginning" : ch.title,
+      depth,
+      subtreeIndices: [idx],
+      estimatedSeconds,
+      made,
+      chunksCount: chunks.length,
+      unwrittenChunks,
+      recommended: !isSkippableBookSection(ch.title, ch.key),
+    };
+  });
+
+  // Populate subtreeIndices and propagate skippable status down to nested children (e.g. Index subsections).
+  for (let i = 0; i < rawNodes.length; i++) {
+    const node = rawNodes[i];
+    if (!node) continue;
+    const sub = [node.chapterIndex];
+    for (let j = i + 1; j < rawNodes.length; j++) {
+      const child = rawNodes[j];
+      if (!child || child.depth <= node.depth) break;
+      sub.push(child.chapterIndex);
+      if (!node.recommended) child.recommended = false;
+    }
+    node.subtreeIndices = sub;
+  }
+
+  // If every chapter looked skippable (e.g. a short paper with only a `front` chapter), recommend all of them.
+  if (rawNodes.length > 0 && rawNodes.every((n) => !n.recommended)) {
+    for (const n of rawNodes) n.recommended = true;
+  }
+  return rawNodes;
 }

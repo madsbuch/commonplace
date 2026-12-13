@@ -21,7 +21,8 @@
         "#AUD-17",
         "#AUD-18",
         "#AUD-19",
-        "#AUD-20"
+        "#AUD-20",
+        "#AUD-21"
       ]
     },
     {
@@ -281,6 +282,15 @@
       "related": [
         "#AUD-6",
         "#AUD-19"
+      ]
+    },
+    {
+      "id": "AUD-21",
+      "text": "Under Audio, Studio lets the author select chapters of whole books (checking a parent chapter selects its subsections, with smart defaults skipping front/back matter such as copyright, table of contents, index and bibliography), choose between script-LLM preparation (pipelined ahead of speech synthesis) and offline direct prose cleanup, and run a persistent, pausable, reorderable production queue with live throughput and ETA.",
+      "related": [
+        "#AUD-5",
+        "#AUD-13",
+        "#AUD-18"
       ]
     }
   ],

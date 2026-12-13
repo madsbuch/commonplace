@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { AudioStudio } from "../components/AudioStudio";
 import { InfoButton } from "../components/InfoButton";
 import { SummarizeDialog } from "../components/SummarizeDialog";
-import { AUDIO_TABLES, listRecordings } from "../lib/audio";
+import { useQueryParam } from "../lib/address";
+import { AUDIO_TABLES, listRecordings, useStudio } from "../lib/audio";
 import { clock } from "../lib/audioModel";
 import { LIBRARY_TABLES } from "../lib/library";
 import { useTablesVersion } from "../lib/live";
@@ -21,13 +23,21 @@ export function recordingState(r: Recording): string {
   return r.durationSeconds ? clock(r.durationSeconds) : "All made";
 }
 
-// Spec: AUD-1, APP-12
-/** The audio library: ordered by most recently listened; clicking a recording opens its player. */
+// Spec: AUD-1, AUD-21, APP-12
+/** The audio library & Studio: listen ordered by most recently played, or batch-produce whole books in Studio. */
 export default function AudioPage() {
   const version = useTablesVersion([...AUDIO_TABLES, ...LIBRARY_TABLES]);
   const player = usePlayer();
+  const studio = useStudio();
+  const [viewParam, setViewParam] = useQueryParam("view");
+  const [itemParam] = useQueryParam("item");
+  const view: "listen" | "studio" = viewParam === "studio" ? "studio" : "listen";
   const [recordings, setRecordings] = useState<Recording[] | null>(null);
   const [summarizing, setSummarizing] = useState(false);
+
+  const activeStudioCount = (studio?.jobs ?? []).filter((j) => j.state === "running" || j.state === "queued").length;
+  const studioRunning = !(studio?.paused ?? false) && (studio?.jobs ?? []).some((j) => j.state === "running");
+
   useEffect(() => {
     let live = true;
     void listRecordings().then((r) => {
@@ -50,36 +60,68 @@ export default function AudioPage() {
               last listened to so you can jump straight back in.
             </p>
             <p>
-              Recordings generate 5 minutes of listening time ahead (scaled by your playback speed), even with your phone locked in your pocket, and
-              sync across devices for offline listening.
+              Use <strong>Studio</strong> to pick exact chapters of whole books, skip front/back matter, choose Script LLM or offline Direct prose,
+              and generate them in a persistent, pausable queue that syncs offline to your phone.
             </p>
           </InfoButton>
         </div>
-        <button type="button" className="button-primary" onClick={() => setSummarizing(true)}>
-          Summarize papers…
-        </button>
+        <div className="audio-head-actions">
+          <div className="segmented" role="tablist" aria-label="Audio view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === "listen"}
+              onClick={() => setViewParam(null)}
+            >
+              Listen
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === "studio"}
+              onClick={() => setViewParam("studio")}
+            >
+              Studio
+              {activeStudioCount > 0 ? (
+                <span className={studioRunning ? "studio-tab-badge running" : "studio-tab-badge"}>
+                  {activeStudioCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
+          <button type="button" className="button-primary" onClick={() => setSummarizing(true)}>
+            Summarize papers…
+          </button>
+        </div>
       </div>
-      {recordings && recordings.length === 0 ? <p className="muted">No recordings yet.</p> : null}
-      <ul className="library-list">
-        {(recordings ?? []).map((r) => {
-          const active = player.recordingId === r.id;
-          const heardLabel = lastListenedLabel(r.lastListenedAt);
-          const kindLabel = r.kind === "summary" ? `AI Summary${r.minutes ? ` · ${r.minutes} min` : ""}` : r.durationSeconds !== null ? "Read aloud" : "Reading";
-          return (
-            <li key={r.id}>
-              <Link to={`/audio/${r.id}`} className="library-row">
-                <span className="library-title">
-                  {r.title}
-                  {active ? <span className="audio-playing-badge">{player.playing ? "Playing" : "Paused"}</span> : null}
-                </span>
-                <span className="library-meta muted">
-                  {[kindLabel, heardLabel, recordingState(r)].filter(Boolean).join(" · ")}
-                </span>
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
+
+      {view === "studio" ? (
+        <AudioStudio initialItemId={itemParam} />
+      ) : (
+        <>
+          {recordings && recordings.length === 0 ? <p className="muted">No recordings yet.</p> : null}
+          <ul className="library-list">
+            {(recordings ?? []).map((r) => {
+              const active = player.recordingId === r.id;
+              const heardLabel = lastListenedLabel(r.lastListenedAt);
+              const kindLabel = r.kind === "summary" ? `AI Summary${r.minutes ? ` · ${r.minutes} min` : ""}` : r.durationSeconds !== null ? "Read aloud" : "Reading";
+              return (
+                <li key={r.id}>
+                  <Link to={`/audio/${r.id}`} className="library-row">
+                    <span className="library-title">
+                      {r.title}
+                      {active ? <span className="audio-playing-badge">{player.playing ? "Playing" : "Paused"}</span> : null}
+                    </span>
+                    <span className="library-meta muted">
+                      {[kindLabel, heardLabel, recordingState(r)].filter(Boolean).join(" · ")}
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
       {summarizing ? <SummarizeDialog onClose={() => setSummarizing(false)} /> : null}
     </div>
   );

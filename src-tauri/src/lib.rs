@@ -225,6 +225,79 @@ fn audio_make_chapter(app: tauri::AppHandle, id: String, chapter: usize) {
     audio_service(&app).make_chapter(&app, &id, chapter);
 }
 
+// Spec: AUD-18
+/// Makes multiple chapters of recording `id` (e.g. a chapter and its subsections), all of them, now.
+#[tauri::command]
+fn audio_make_chapters(app: tauri::AppHandle, id: String, chapters: Vec<usize>) {
+    audio_service(&app).make_chapters(&app, &id, &chapters);
+}
+
+fn studio_service(app: &tauri::AppHandle) -> std::sync::Arc<audio::studio::StudioService> {
+    app.state::<std::sync::Arc<audio::studio::StudioService>>().inner().clone()
+}
+
+// Spec: AUD-21
+/// Current Audio Studio production queue and live progress metrics.
+#[tauri::command]
+async fn audio_studio_status(app: tauri::AppHandle) -> Result<audio::studio::StudioSnapshot, String> {
+    studio_service(&app).status(&app).await
+}
+
+// Spec: AUD-21
+/// Adds or updates a recording in this device's Audio Studio queue.
+#[tauri::command]
+async fn audio_studio_enqueue(
+    app: tauri::AppHandle,
+    recording_id: String,
+    item_id: String,
+    title: String,
+    chapters: Vec<usize>,
+    mode: audio::studio::ScriptMode,
+) -> Result<audio::studio::StudioSnapshot, String> {
+    studio_service(&app)
+        .enqueue(&app, recording_id, item_id, title, chapters, mode)
+        .await
+}
+
+// Spec: AUD-21
+/// Pauses or resumes this device's Audio Studio queue.
+#[tauri::command]
+async fn audio_studio_pause(app: tauri::AppHandle, paused: bool) -> Result<audio::studio::StudioSnapshot, String> {
+    studio_service(&app).set_paused(&app, paused).await
+}
+
+// Spec: AUD-21
+/// Removes a job from this device's Audio Studio queue (keeps already-made audio).
+#[tauri::command]
+async fn audio_studio_remove(app: tauri::AppHandle, recording_id: String) -> Result<audio::studio::StudioSnapshot, String> {
+    studio_service(&app).remove(&app, &recording_id).await
+}
+
+// Spec: AUD-21
+/// Moves a queued job earlier (`delta < 0`) or later (`delta > 0`).
+#[tauri::command]
+async fn audio_studio_reorder(
+    app: tauri::AppHandle,
+    recording_id: String,
+    delta: i32,
+) -> Result<audio::studio::StudioSnapshot, String> {
+    studio_service(&app).reorder(&app, &recording_id, delta).await
+}
+
+// Spec: AUD-21
+/// Retries a failed Audio Studio job from what was already made.
+#[tauri::command]
+async fn audio_studio_retry(app: tauri::AppHandle, recording_id: String) -> Result<audio::studio::StudioSnapshot, String> {
+    studio_service(&app).retry(&app, &recording_id).await
+}
+
+// Spec: AUD-21
+/// Clears completed jobs from the Studio queue list.
+#[tauri::command]
+async fn audio_studio_clear_done(app: tauri::AppHandle) -> Result<audio::studio::StudioSnapshot, String> {
+    studio_service(&app).clear_done(&app).await
+}
+
 // Spec: AUD-17
 /// Lays a reading over its script prepared afresh (JSON), keeping what was made of what didn't change.
 #[tauri::command]
@@ -238,6 +311,7 @@ async fn audio_reshape(app: tauri::AppHandle, id: String, script: String) -> Res
 #[tauri::command]
 fn audio_forget(app: tauri::AppHandle, id: String) {
     audio_service(&app).forget(&app, &id);
+    studio_service(&app).forget(&app, &id);
 }
 
 // Spec: AUD-5
@@ -539,6 +613,11 @@ async fn sync_start(app: tauri::AppHandle, svc: SyncState<'_>) -> Result<(), Str
     if let Err(e) = audio_service(&app).resume(app.clone()).await {
         diagnostics::report(&app, diagnostics::Level::Warning, "audio", &format!("Recordings being spoken couldn't carry on: {e}"));
     }
+    // Spec: AUD-21
+    // Persisted Audio Studio queue carries on unless paused.
+    if let Err(e) = studio_service(&app).resume(app.clone()).await {
+        diagnostics::report(&app, diagnostics::Level::Warning, "audio", &format!("Audio Studio queue couldn't carry on: {e}"));
+    }
     // Spec: LEAN-6
     // Computers verify Lean blocks changed on other devices.
     #[cfg(desktop)]
@@ -692,6 +771,7 @@ pub fn run() {
         .manage(work::Work::default())
         .manage(std::sync::Arc::new(sync::service::SyncService::default()))
         .manage(std::sync::Arc::new(audio::render::AudioService::default()))
+        .manage(std::sync::Arc::new(audio::studio::StudioService::default()))
         .manage(std::sync::Arc::new(audio::local_tts::LocalTtsService::default()))
         .manage(std::sync::Arc::new(voice::service::VoiceService::default()));
 
@@ -779,6 +859,14 @@ pub fn run() {
             audio_make_all,
             audio_adopt,
             audio_make_chapter,
+            audio_make_chapters,
+            audio_studio_status,
+            audio_studio_enqueue,
+            audio_studio_pause,
+            audio_studio_remove,
+            audio_studio_reorder,
+            audio_studio_retry,
+            audio_studio_clear_done,
             audio_reshape,
             audio_forget,
             audio_piece,

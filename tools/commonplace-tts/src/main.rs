@@ -177,8 +177,11 @@ fn run() -> Result<(), String> {
             .unwrap_or("english")
             .to_lowercase();
 
+        // Cap max_new_tokens proportionally to passage length (~3× headroom at 12.5 Hz)
+        // so short headings/captions can never hang in a 2048-token babble loop.
+        let estimated_cap = (text.chars().count().saturating_mul(3)).clamp(180, 2048);
         let options = VoiceDesignOptions {
-            max_new_tokens: Some(2048),
+            max_new_tokens: Some(estimated_cap),
             non_streaming_mode: Some(true),
             ..Default::default()
         };

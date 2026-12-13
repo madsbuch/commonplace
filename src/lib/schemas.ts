@@ -883,3 +883,38 @@ export const LocalSpeechTestResultSchema = z.object({
   model: z.string(),
 });
 export type LocalSpeechTestResult = z.infer<typeof LocalSpeechTestResultSchema>;
+
+// Spec: AUD-21
+export const StudioScriptModeSchema = z.enum(["llm", "direct"]);
+export type StudioScriptMode = z.infer<typeof StudioScriptModeSchema>;
+
+export const StudioJobStateSchema = z.enum(["queued", "running", "done", "failed"]);
+export type StudioJobState = z.infer<typeof StudioJobStateSchema>;
+
+export const StudioJobViewSchema = z.object({
+  recordingId: z.string(),
+  itemId: z.string(),
+  title: z.string(),
+  chapters: z.array(z.number().int().nonnegative()),
+  mode: StudioScriptModeSchema,
+  state: StudioJobStateSchema,
+  error: z.string().nullable(),
+  addedAt: z.string(),
+  doneChapters: z.number().int().nonnegative(),
+  totalChapters: z.number().int().nonnegative(),
+  doneSeconds: z.number(),
+  totalSeconds: z.number(),
+  progress: z.number(),
+  unwrittenChunks: z.number().int().nonnegative(),
+  activeChapter: z.string().nullable(),
+  rateRt: z.number().nullable(),
+  etaSeconds: z.number().nullable(),
+});
+export type StudioJobView = z.infer<typeof StudioJobViewSchema>;
+
+export const StudioSnapshotSchema = z.object({
+  paused: z.boolean(),
+  engine: z.string(),
+  jobs: z.array(StudioJobViewSchema),
+});
+export type StudioSnapshot = z.infer<typeof StudioSnapshotSchema>;
