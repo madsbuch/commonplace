@@ -4643,3 +4643,308 @@ html.phone-scanning body > *:not(.phone-scan-overlay) {
   border-width: 1.8px;
   color: var(--accent);
 }
+
+/* ---------------------------------------------------------------------------
+   The start page (HOME-*)
+   --------------------------------------------------------------------------- */
+.home-screen {
+  max-width: 52rem;
+}
+.home-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.home-head h1 {
+  margin-bottom: 4px;
+}
+.home-date {
+  margin: 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+.home-section {
+  margin-top: 30px;
+}
+.home-section h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0 0 10px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.home-section h2 a {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--accent);
+  text-decoration: none;
+}
+.home-section h2.home-h2-with-info {
+  justify-content: flex-start;
+}
+.home-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+.home-tile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sidebar) 50%, var(--bg));
+  color: var(--fg);
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.home-tile:hover,
+.home-tile:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  outline: none;
+}
+.home-tile-accent {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+}
+.home-tile-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--hover);
+  color: var(--accent);
+  font-family: var(--font-book);
+  font-weight: 600;
+}
+.home-tile-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.home-tile-title,
+.home-tile-sub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.home-tile-title {
+  font-size: 14.5px;
+  font-weight: 500;
+}
+.home-tile-sub {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.home-play {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--bg);
+}
+.home-play:hover {
+  background: color-mix(in srgb, var(--accent) 85%, var(--fg));
+}
+.home-play.waiting {
+  animation: home-waiting 1.2s ease-in-out infinite;
+}
+@keyframes home-waiting {
+  50% {
+    opacity: 0.55;
+  }
+}
+.home-bar {
+  display: block;
+  height: 4px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--hover);
+}
+.home-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.home-pin {
+  position: relative;
+  min-width: 0;
+}
+.home-pin .home-tile {
+  height: 100%;
+  padding-right: 34px;
+}
+.home-pin.dragging .home-tile {
+  border-color: var(--accent);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.home-pin-grip {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  padding: 6px 3px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  opacity: 0.55;
+}
+.home-pin:hover .home-pin-grip,
+.home-pin.dragging .home-pin-grip {
+  opacity: 1;
+}
+.home-pin.dragging .home-pin-grip {
+  cursor: grabbing;
+}
+@media (hover: none) {
+  .home-pin-grip {
+    opacity: 0.8;
+  }
+}
+.home-count {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.home-count b {
+  font-family: var(--font-book);
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 1;
+}
+.home-count span {
+  color: var(--muted);
+}
+.home-count .info-btn {
+  align-self: center;
+}
+.home-since {
+  margin: 6px 0 12px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.home-grid-card {
+  --day: 11px;
+  position: relative;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sidebar) 50%, var(--bg));
+}
+.home-grid-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 13.5px;
+}
+.home-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.home-legend .home-day {
+  display: inline-block;
+  width: var(--day);
+  height: var(--day);
+}
+.home-legend .home-day:first-child {
+  margin-left: 3px;
+}
+.home-grid-scroll {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.home-grid {
+  display: inline-grid;
+  grid-auto-rows: var(--day);
+  gap: 2px;
+}
+.home-month {
+  font-size: 11px;
+  line-height: var(--day);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: visible;
+}
+.home-weekday {
+  padding-right: 6px;
+  font-size: 10.5px;
+  line-height: var(--day);
+  color: var(--muted);
+}
+.home-day {
+  border-radius: 2.5px;
+  background: var(--hover);
+}
+.home-day[data-level="1"] {
+  background: color-mix(in srgb, var(--accent) 28%, var(--bg));
+}
+.home-day[data-level="2"] {
+  background: color-mix(in srgb, var(--accent) 52%, var(--bg));
+}
+.home-day[data-level="3"] {
+  background: color-mix(in srgb, var(--accent) 76%, var(--bg));
+}
+.home-day[data-level="4"] {
+  background: var(--accent);
+}
+.home-day.today {
+  outline: 1.5px solid var(--fg);
+  outline-offset: -0.5px;
+}
+.home-tip {
+  position: absolute;
+  z-index: 2;
+  transform: translate(-50%, calc(-100% - 6px));
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+@media (max-width: 760px) {
+  .home-row {
+    grid-template-columns: 1fr;
+  }
+  .home-grid-card {
+    --day: 14px;
+    padding: 12px;
+  }
+  .home-grid {
+    gap: 3px;
+  }
+  .home-count b {
+    font-size: 34px;
+  }
+}

@@ -22,7 +22,7 @@ before editing the spec).
   `PAR-`/`HEAD-`/`LIST-`/`CODE-`/`QUOTE-`/`STAND-`/`MATH-`/`LEAN-`/`VOICE-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
   (assistant), `CHAT-` (chats), `ATL-` (assistant tools), `MEM-` (memory), `AI-` (models and costs), `APP-` (app), `STO-` (storage),
   `SYN-` (what syncing a book adds), `ENG-` (engineering), `DEV-` (development builds), `ID-` (row ids), `DIAG-` (diagnostics), `WORK-` (work in
-  the background). Stories use `US-`. Requirements keep their
+  the background), `HOME-` (the start page). Stories use `US-`. Requirements keep their
   id when moved, so older prefixes (e.g. `BOOK-5` under revisions) appear
   outside their home item.
 - A new block type is a new item in `.spec/book/blocks/` with its own prefix.
@@ -335,6 +335,31 @@ The book syncs peer to peer over the local network, as Tally does
   scanner plugin.
 - `tsconfig.json` leaves `exactOptionalPropertyTypes` off: BlockNote's types
   don't hold under it.
+
+## The start page
+
+The app opens on `/` (`src/screens/HomePage.tsx`, HOME-1 to HOME-8), Home in
+the sidebar; it no longer jumps to the page last open, it offers it
+(`last_page`, a device setting). The decisions are in `src/lib/homeModel.ts`
+(pure, `tests/home.test.ts`), the reads and writes in `src/lib/home.ts`.
+
+- Continue listening: `recordings` (newest listened to first) placed by
+  their `listening` row in their timeline (`listeningProgress`), those
+  started and not within `HEARD_WITHIN_SECONDS` of the end, at most
+  `home.listening`; ▶ is the player's `load(rec, { play: true })`.
+- Pins are rows of `pins` (synced; migration 0017): one per page, its id
+  derived from the page's (`derivedId("pins", "page:<id>")`) so pinning on
+  two devices at once makes one row; unpinning deletes it; `position` is a
+  fractional index. Pinned and unpinned from the page's ⋯ menu; dragged by a
+  handle with pointer events (touch too). Pins of pages not in the index
+  aren't shown.
+- Contributions are counted by the store (`contributions` in
+  `src-tauri/src/store/home.rs`): distinct `block_id`s in `revisions` per
+  local day (`date(created_at, 'localtime')`). The grid (`contributionGrid`)
+  is `home.grid-weeks` weeks from Monday, each day shaded in
+  `home.grid-levels` steps against the busiest day shown; on a phone it
+  scrolls, opened on the latest weeks. When each page last changed is
+  `pages_changed` (its own revisions or its blocks').
 
 ## Lean blocks
 

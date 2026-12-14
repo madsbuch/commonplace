@@ -218,6 +218,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    pins (id) {
+        id -> Text,
+        page_id -> Text,
+        position -> Text,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
     recording_files (recording_id) {
         recording_id -> Text,
         media_type -> Text,
@@ -421,6 +430,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     library_text,
     listening,
     people,
+    pins,
     recording_files,
     recording_pieces,
     recordings,

@@ -918,3 +918,16 @@ export const StudioSnapshotSchema = z.object({
   jobs: z.array(StudioJobViewSchema),
 });
 export type StudioSnapshot = z.infer<typeof StudioSnapshotSchema>;
+
+// ---------------------------------------------------------------------------
+// The start page (HOME-*)
+// ---------------------------------------------------------------------------
+
+/** The pinned pages, in order (`pins`). */
+export const PinRowsSchema = z.array(z.object({ id: z.string(), page_id: z.string(), position: z.string() }));
+
+/** When pages last changed. */
+export const PageChangedRowsSchema = z.array(z.object({ page_id: z.string(), changed_at: z.string() }));
+
+/** Contributions per local day. */
+export const ContributionRowsSchema = z.array(z.object({ day: z.string(), count: z.number() }));

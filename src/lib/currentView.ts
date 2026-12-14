@@ -103,7 +103,7 @@ export function currentView(): CurrentView {
  * it here.
  */
 export const ROUTES: readonly { address: string; shows: string }[] = [
-  { address: "/", shows: "The book's front page (reopens the last page)." },
+  { address: "/", shows: "The start page: the page last open, recordings being listened to, pinned pages, and the author's contributions per day." },
   {
     address: "/page/<page id>",
     shows: "A page of the book, in the editor. `#<block id>` is the block at the top of the view: opening it scrolls that block to the top.",

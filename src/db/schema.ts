@@ -693,3 +693,16 @@ export const blockImages = sqliteTable("block_images", {
   height: integer("height"),
   createdAt: text("created_at").notNull(),
 });
+
+// Spec: HOME-4, HOME-5
+/**
+ * A page pinned to the start page. Its id is derived from the page's
+ * (`derivedId("pins", page)`), so a page pinned on two devices at once is one
+ * row; unpinning deletes it. Ordered by `position`, a fractional index.
+ */
+export const pins = sqliteTable("pins", {
+  id: rowId("pins"),
+  pageId: text("page_id").notNull(),
+  position: text("position").notNull(),
+  createdAt: text("created_at").notNull(),
+});

@@ -186,6 +186,13 @@ export type StoreRequest =
   | { op: "pieces"; id: string }
   | { op: "listening"; id: string }
   | { op: "save_listening"; id: string; position: number; piece: string | null; at: string }
+  // The start page
+  | { op: "pins" }
+  | { op: "pin"; id: string; pageId: string; position: string; at: string }
+  | { op: "unpin"; id: string }
+  | { op: "move_pin"; id: string; position: string }
+  | { op: "pages_changed"; pageIds: string[] }
+  | { op: "contributions" }
   // Library search and indexing
   | { op: "save_library_text"; itemId: string; pages: string; at: string }
   | { op: "library_text"; itemId: string }

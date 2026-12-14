@@ -61,6 +61,28 @@ export const MicIcon = () => (
     <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
   </Icon>
 );
+export const HomeIcon = () => (
+  <Icon>
+    <path d="M4 10.5 12 4l8 6.5" />
+    <path d="M6 9v10a1 1 0 0 0 1 1h3.5v-6h3v6H17a1 1 0 0 0 1-1V9" />
+  </Icon>
+);
+export const PinIcon = () => (
+  <Icon size={15}>
+    <path d="M9 4h6l-1 5 3 3v2H7v-2l3-3z" />
+    <path d="M12 14v6" />
+  </Icon>
+);
+export const GripIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+    <circle cx="9" cy="6" r="1.6" />
+    <circle cx="15" cy="6" r="1.6" />
+    <circle cx="9" cy="12" r="1.6" />
+    <circle cx="15" cy="12" r="1.6" />
+    <circle cx="9" cy="18" r="1.6" />
+    <circle cx="15" cy="18" r="1.6" />
+  </svg>
+);
 export const HeadphonesIcon = () => (
   <Icon>
     <path d="M4 15v-3a8 8 0 0 1 16 0v3" />

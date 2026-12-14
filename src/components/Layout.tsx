@@ -5,7 +5,7 @@ import { useAppLayout, useOpenChatPane } from "../lib/chatPane";
 import { setNavigate } from "../lib/navigation";
 import { takeShares } from "../lib/share";
 import { ChatSidePane } from "./ChatSidePane";
-import { HeadphonesIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./Icons";
+import { HeadphonesIcon, HomeIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./Icons";
 import { LastSync } from "./LastSync";
 import { MiniPlayer } from "./MiniPlayer";
 import { Logo } from "./Logo";
@@ -77,6 +77,11 @@ export function Layout() {
           <kbd>{QUICK_OPEN_KEYS}</kbd>
         </button>
         <div className="nav-main">
+          {/* Spec: HOME-1 */}
+          <NavLink to="/" end>
+            <HomeIcon />
+            Home
+          </NavLink>
           <NavLink to="/library">
             <LibraryIcon />
             Library

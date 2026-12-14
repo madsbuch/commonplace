@@ -1,0 +1,80 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Start page",
+  "summary": "Where the app opens: what the author was doing, what they keep at hand, and how the book has grown.",
+  "order": 11,
+  "description": "The app opens on a page of its own rather than in the middle of the book. It offers the way back into what the author was writing and listening to, the pages they keep close, and a quiet record of the work that has gone into the book, day by day, so its growth can be seen.",
+  "stories": [
+    {
+      "id": "US-39",
+      "as": "the author opening the app",
+      "want": "to see at once what I was writing and listening to, and the pages I return to",
+      "soThat": "I can carry on in one tap",
+      "requirements": ["#HOME-1", "#HOME-2", "#HOME-3", "#HOME-4", "#HOME-5"]
+    },
+    {
+      "id": "US-40",
+      "as": "an author who writes a little most days",
+      "want": "to see the work I've put into the book, day by day and in all",
+      "soThat": "its growth is visible and keeps me coming back",
+      "requirements": ["#HOME-6", "#HOME-7", "#HOME-8"]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "HOME-1",
+      "text": "The app opens on the start page, at the address `/`, which the sidebar names Home."
+    },
+    {
+      "id": "HOME-2",
+      "text": "The start page offers the page last open on this device, with where it sits in the book and when it was last changed."
+    },
+    {
+      "id": "HOME-3",
+      "text": "The start page lists, newest first, up to `home.listening` recordings the author has started and not finished, on any device: each with its title, the chapter reached, the time left and a bar of how far it is. Playing one carries on where it was left; opening it shows the recording.",
+      "related": ["#AUD-9"]
+    },
+    {
+      "id": "HOME-4",
+      "text": "The author can pin a page and unpin it from the page's menu. The start page lists the pinned pages in an order the author sets by dragging them, each with how many pages are in it and when it was last changed. A page that's deleted leaves the list.",
+      "related": ["#APP-12"]
+    },
+    {
+      "id": "HOME-5",
+      "text": "Pins sync: every device of the book shows the same pages in the same order, and a page pinned on two devices at once is pinned once."
+    },
+    {
+      "id": "HOME-6",
+      "text": "A contribution is a block the author wrote, changed, moved or deleted, counted once for each local day it was touched on, on whichever device."
+    },
+    {
+      "id": "HOME-7",
+      "text": "The start page shows the number of contributions since the book began, when it began, and how many there were this week; what counts is explained behind an info button.",
+      "related": ["#APP-9"]
+    },
+    {
+      "id": "HOME-8",
+      "text": "The start page shows the last `home.grid-weeks` weeks as a grid of days, a week to a column, each day shaded by its contributions in `home.grid-levels` steps of the accent colour, today marked; pointing at a day says its date and count. On a phone the grid opens on the latest weeks and scrolls back."
+    }
+  ],
+  "values": [
+    {
+      "id": "home.listening",
+      "type": "number",
+      "value": 3,
+      "description": "The most recordings the start page offers to carry on with."
+    },
+    {
+      "id": "home.grid-weeks",
+      "type": "number",
+      "value": 53,
+      "description": "How many weeks the grid of contributions shows: a year, from the start of the week."
+    },
+    {
+      "id": "home.grid-levels",
+      "type": "number",
+      "value": 4,
+      "description": "The shades a day with contributions can take, besides the one for none."
+    }
+  ]
+}

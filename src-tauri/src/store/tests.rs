@@ -326,3 +326,52 @@ async fn concurrent_chat_save_and_usage_writes_never_lock_deadlock() {
         h.await.unwrap().expect("concurrent store op should wait rather than return database is locked");
     }
 }
+
+// Spec: HOME-4, HOME-5, HOME-6
+#[tokio::test]
+async fn the_start_page_reads_and_writes_as_the_frontend_asks() {
+    let scratch = Scratch::new();
+    let db = migrated_db(&scratch).await;
+    let c = &mut *db.get().unwrap();
+    let at = "2026-12-01T10:00:00.000Z";
+
+    let (_, changed) = ask(c, json!({ "op": "pin", "id": "pin_a", "pageId": "blk_a", "position": "a0", "at": at }));
+    assert_eq!(changed, ["pins"], "pins sync");
+    ask(c, json!({ "op": "pin", "id": "pin_b", "pageId": "blk_b", "position": "a1", "at": at }));
+    ask(c, json!({ "op": "pin", "id": "pin_a", "pageId": "blk_a", "position": "a5", "at": at }));
+    let (pins, _) = ask(c, json!({ "op": "pins" }));
+    let order: Vec<&str> = pins.as_array().unwrap().iter().map(|p| p["page_id"].as_str().unwrap()).collect();
+    assert_eq!(order, ["blk_a", "blk_b"], "pinning again keeps the pin as it was");
+    ask(c, json!({ "op": "move_pin", "id": "pin_a", "position": "a2" }));
+    let (pins, _) = ask(c, json!({ "op": "pins" }));
+    assert_eq!(pins[0]["page_id"], "blk_b", "moved after the other");
+    ask(c, json!({ "op": "unpin", "id": "pin_b" }));
+    assert_eq!(ask(c, json!({ "op": "pins" })).0.as_array().unwrap().len(), 1);
+
+    let revision = |id: &str, block: &str, page: Option<&str>, created: &str| {
+        json!({ "op": "add_revision", "revision": {
+            "id": id, "blockId": block, "pageId": page, "type": "paragraph", "parentId": page,
+            "position": "a0", "props": "{}", "content": "[]", "deleted": 0, "createdAt": created } })
+    };
+    ask(c, revision("rev_1", "blk_x", Some("blk_a"), "2026-12-01T10:00:00.000Z"));
+    ask(c, revision("rev_2", "blk_x", Some("blk_a"), "2026-12-01T10:05:00.000Z"));
+    ask(c, revision("rev_3", "blk_y", Some("blk_a"), "2026-12-01T10:06:00.000Z"));
+    ask(c, revision("rev_4", "blk_x", Some("blk_a"), "2026-12-03T09:00:00.000Z"));
+    ask(c, revision("rev_5", "blk_b", None, "2026-12-04T09:00:00.000Z"));
+
+    let (days, _) = ask(c, json!({ "op": "contributions" }));
+    let days = days.as_array().unwrap();
+    let total: i64 = days.iter().map(|d| d["count"].as_i64().unwrap()).sum();
+    assert_eq!(total, 4, "a block counts once a day, however often it's saved");
+    assert!(days.iter().all(|d| d["day"].as_str().is_some_and(|s| s.len() == 10)));
+
+    let (changed_at, _) = ask(c, json!({ "op": "pages_changed", "pageIds": ["blk_a", "blk_b", "blk_none"] }));
+    assert_eq!(
+        changed_at,
+        json!([
+            { "page_id": "blk_a", "changed_at": "2026-12-03T09:00:00.000Z" },
+            { "page_id": "blk_b", "changed_at": "2026-12-04T09:00:00.000Z" },
+        ]),
+        "a page's own revisions and its blocks'; one never changed is left out"
+    );
+}

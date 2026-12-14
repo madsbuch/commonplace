@@ -1698,6 +1698,60 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
         (await page.locator(".math-block-input").count()) === 0,
     );
 
+    // Spec: HOME-1, HOME-2, HOME-3, HOME-4, HOME-5, HOME-6, HOME-7, HOME-8
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.goto(quotePageUrl);
+    await page.locator(".page-title").waitFor();
+    await page.goto(APP);
+    await page.locator(".home-screen").waitFor({ timeout: 5000 });
+    await page.waitForTimeout(800);
+    check("the app opens on the start page, not the page last open", new URL(page.url()).pathname === "/" && (await page.locator(".home-screen h1").innerText()) === "Commonplace");
+    check("the sidebar names it Home", (await page.locator(".nav-main a.active").innerText()).trim() === "Home");
+    check("it offers the page last open", (await page.locator(".home-tile-accent .home-tile-title").innerText()) === "Quotes");
+    const days = await q("SELECT count(*) AS n FROM (SELECT DISTINCT date(created_at, 'localtime'), block_id FROM revisions)");
+    const shownTotal = Number((await page.locator(".home-count b").innerText()).replace(/,/g, ""));
+    check("it counts every block touched, once a day", shownTotal > 0 && shownTotal === days[0].n, `${shownTotal} vs ${days[0].n}`);
+    check("the grid is a year of weeks with today marked and shaded", (await page.locator(".home-grid .home-day.today").count()) === 1 && (await page.locator('.home-grid .home-day.today[data-level="0"]').count()) === 0);
+    await page.locator(".home-grid .home-day.today").hover();
+    check("pointing at a day says its date and count", /contribution/.test(await page.locator(".home-tip").innerText()));
+    check("no more than three recordings to carry on with", (await page.locator(".home-listen").count()) <= 3);
+    check("with nothing pinned it says so", (await page.locator(".home-section", { hasText: "Pinned" }).innerText()).includes("No pages pinned yet"));
+
+    for (const target of [quotePageUrl, url]) {
+      await page.goto(target);
+      await page.locator(".page-title").waitFor();
+      await page.getByRole("button", { name: "More for this page" }).click();
+      await page.getByRole("menuitem", { name: "Pin to start page" }).click();
+      await page.waitForTimeout(400);
+    }
+    await page.getByRole("button", { name: "More for this page" }).click();
+    check("a pinned page's menu offers to unpin it", (await page.getByRole("menuitem", { name: "Unpin from start page" }).count()) === 1);
+    await page.keyboard.press("Escape");
+    const pinRows = await q("SELECT id, page_id FROM pins ORDER BY position");
+    check("pins are rows of their own, ids derived from their pages", pinRows.length === 2 && pinRows.every((r) => r.id.startsWith("pin_")));
+    await page.goto(APP);
+    await page.locator(".home-pin").first().waitFor({ timeout: 5000 });
+    const pinTitles = async () => page.locator(".home-pin .home-tile-title").allInnerTexts();
+    check("the start page lists the pinned pages in the order they were pinned", (await pinTitles()).join("|") === "Quotes|Simple types", (await pinTitles()).join("|"));
+    const grip = await page.locator(".home-pin-grip").nth(1).boundingBox();
+    const firstPin = await page.locator(".home-pin").first().boundingBox();
+    if (grip && firstPin) {
+      await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(firstPin.x + firstPin.width / 2, firstPin.y + firstPin.height / 2, { steps: 8 });
+      await page.mouse.up();
+    }
+    await page.waitForTimeout(800);
+    const afterDrag = await q("SELECT p.page_id FROM pins p ORDER BY p.position");
+    check("dragging a pin by its handle reorders it, and the order is stored", (await pinTitles()).join("|") === "Simple types|Quotes" && afterDrag[0]?.page_id === pinRows[1]?.page_id, (await pinTitles()).join("|"));
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "home.png") });
+    await page.locator(".home-pin .home-tile", { hasText: "Quotes" }).click();
+    await page.waitForURL(/\/page\//);
+    await page.getByRole("button", { name: "More for this page" }).click();
+    await page.getByRole("menuitem", { name: "Unpin from start page" }).click();
+    await page.waitForTimeout(400);
+    check("unpinning takes the pin away", (await q("SELECT count(*) AS n FROM pins"))[0].n === 1);
+
     check("no errors in the console", errors.length === 0, errors.slice(0, 3).join(" | "));
   } finally {
     await browser.close();

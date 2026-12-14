@@ -357,3 +357,29 @@ pub struct UsageDay {
     #[diesel(sql_type = diesel::sql_types::Double)]
     pub cost_usd: f64,
 }
+
+/// A page pinned to the start page (`pins`).
+#[derive(Debug, Queryable, Selectable, Serialize)]
+#[diesel(table_name = pins, check_for_backend(diesel::sqlite::Sqlite))]
+pub struct Pin {
+    pub id: String,
+    pub page_id: String,
+    pub position: String,
+    pub created_at: String,
+}
+
+/// When a page last changed: the latest revision of it or of a block on it.
+#[derive(Debug, Serialize)]
+pub struct PageChanged {
+    pub page_id: String,
+    pub changed_at: String,
+}
+
+/// The blocks touched on one local day.
+#[derive(Debug, QueryableByName, Serialize)]
+pub struct ContributionDay {
+    #[diesel(sql_type = Text)]
+    pub day: String,
+    #[diesel(sql_type = BigInt)]
+    pub count: i64,
+}

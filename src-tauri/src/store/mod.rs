@@ -10,6 +10,7 @@
 // Spec: keel.ENG-1
 
 mod book;
+pub(crate) mod home;
 pub(crate) mod library;
 pub(crate) mod misc;
 pub mod models;
@@ -147,6 +148,13 @@ pub enum Request {
     AddTexts { rows: Vec<models::CommentText> },
     PutComments { rows: Vec<models::Comment> },
     PutThread { thread: models::Thread },
+    // The start page
+    Pins,
+    Pin { id: String, page_id: String, position: String, at: String },
+    Unpin { id: String },
+    MovePin { id: String, position: String },
+    PagesChanged { page_ids: Vec<String> },
+    Contributions,
 }
 
 fn json<T: Serialize>(v: T) -> QueryResult<Value> {
@@ -158,6 +166,12 @@ pub fn handle(c: &mut Conn, r: Request) -> QueryResult<Value> {
     use Request as R;
     match r {
         R::Setting { key, device } => json(misc::setting(c, &key, device)?),
+        R::Pins => json(home::pins_all(c)?),
+        R::Pin { id, page_id, position, at } => json(home::pin(c, &id, &page_id, &position, &at)?),
+        R::Unpin { id } => json(home::unpin(c, &id)?),
+        R::MovePin { id, position } => json(home::move_pin(c, &id, &position)?),
+        R::PagesChanged { page_ids } => json(home::pages_changed(c, &page_ids)?),
+        R::Contributions => json(home::contributions(c)?),
         R::SetSetting { key, value, device } => json(misc::set_setting(c, &key, &value, device)?),
         R::DeleteSetting { key, device } => json(misc::delete_setting(c, &key, device)?),
         R::AddUsage { usage } => json(misc::add_usage(c, &usage)?),
@@ -336,7 +350,10 @@ impl Request {
             | R::Thread { .. }
             | R::Comments { .. }
             | R::Texts { .. }
-            | R::FindThread { .. } => false,
+            | R::FindThread { .. }
+            | R::Pins
+            | R::PagesChanged { .. }
+            | R::Contributions => false,
 
             R::SetSetting { .. }
             | R::DeleteSetting { .. }
@@ -388,7 +405,10 @@ impl Request {
             | R::SearchLibraryFts { .. }
             | R::AddTexts { .. }
             | R::PutComments { .. }
-            | R::PutThread { .. } => true,
+            | R::PutThread { .. }
+            | R::Pin { .. }
+            | R::Unpin { .. }
+            | R::MovePin { .. } => true,
         }
     }
 }

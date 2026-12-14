@@ -25,6 +25,7 @@ export const ID_PREFIXES = {
   assistant_memory: "memory",
   recordings: "recording",
   block_images: "img",
+  pins: "pin",
 } as const;
 
 export type IdTable = keyof typeof ID_PREFIXES;

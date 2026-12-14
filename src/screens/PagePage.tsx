@@ -7,6 +7,7 @@ import { createPage, deletePage, loadPage, movePage, renamePage, type LoadedPage
 import { setSetting } from "../lib/db";
 import { flushOpenEditor, openPageAddToLibrary, registerTitleFlusher } from "../lib/editorBridge";
 import { pagePath } from "../lib/navigation";
+import { pinPage, unpinPage, usePins } from "../lib/home";
 import { breadcrumbs, usePageIndex } from "../lib/pageIndex";
 import { SETTING_KEYS } from "../lib/settings";
 import { UNTITLED } from "../lib/bookModel";
@@ -78,6 +79,8 @@ export default function PagePage() {
   const [loaded, setLoaded] = useState<LoadedPage | null | "missing">(null);
   const [moving, setMoving] = useState(false);
   const title = index.titles.get(id) ?? (loaded && loaded !== "missing" ? loaded.title : UNTITLED);
+  const pins = usePins();
+  const pinned = (pins ?? []).some((p) => p.pageId === id);
 
   useEffect(() => {
     let live = true;
@@ -133,6 +136,10 @@ export default function PagePage() {
             <MoreMenu
               label="More for this page"
               actions={[
+                // Spec: HOME-4
+                pinned
+                  ? { label: "Unpin from start page", onClick: () => void unpinPage(id) }
+                  : { label: "Pin to start page", onClick: () => void pinPage(id) },
                 { label: "Add to library…", onClick: () => openPageAddToLibrary() },
                 { label: "Move…", onClick: () => setMoving(true) },
                 {

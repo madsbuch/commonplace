@@ -29,7 +29,7 @@ function screen(node: ReactNode) {
 
 /**
  * Every screen has an address:
- * - `/`: the book's front (reopens the last page)
+ * - `/`: the start page (HOME-1)
  * - `/page/:id`: a page, `#blk_…` scrolls to one of its blocks
  * - `/page/:id/history`: the page as it was
  * - `/library`, `/library/:id`: the papers and books, and one of them
