@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
-// An image block in the editor (IMG-1 to IMG-5): empty dropzone to pick, drop,
-// or paste an image; populated view with drag-to-resize handles, hover Zoom &
-// Replace actions, editable caption, live sync loading, and fullscreen lightbox.
+// An image block in the editor (IMG-1 to IMG-6): empty dropzone to pick, drop,
+// or paste an image (or, on a phone, take a photo); populated view with
+// drag-to-resize handles, hover Zoom & Replace actions, editable caption, live
+// sync loading, and fullscreen lightbox.
 // ---------------------------------------------------------------------------
 
 import { useEffect, useRef, useState } from "react";
@@ -10,6 +11,7 @@ import { messageOf } from "../lib/diagnostics";
 import { clampImageWidth, firstImageFile, IMAGE_FILE_ACCEPT, MAX_IMAGE_MB } from "../lib/imageModel";
 import { IMAGE_TABLES, loadImage, saveImageFile, type LoadedImage } from "../lib/images";
 import { useTablesVersion } from "../lib/live";
+import { isAndroid } from "../lib/sync";
 import { ImageIcon } from "./Icons";
 
 export interface ImageBlockPatch {
@@ -35,6 +37,19 @@ const ReplaceIcon = () => (
   </svg>
 );
 
+const CameraIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M4 8h3l1.5-2.5h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
+    <circle cx="12" cy="13" r="3.5" />
+  </svg>
+);
+
+// Spec: IMG-6
+// A phone takes a picture: Android's web view opens the camera for a file
+// input that asks for `image/*` with `capture` (and falls back to the file
+// picker where no camera app answers). Computers have no such input.
+const canTakePhoto = isAndroid();
+
 const CloseIcon = () => (
   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
     <path d="M18 6 6 18M6 6l12 12" />
@@ -55,7 +70,7 @@ function clipboardImageFile(data: DataTransfer | null): File | null {
   return null;
 }
 
-// Spec: IMG-1, IMG-2, IMG-3, IMG-4, IMG-5
+// Spec: IMG-1, IMG-2, IMG-3, IMG-4, IMG-5, IMG-6
 export function ImageBlock(props: {
   imageId: string;
   caption: string;
@@ -79,6 +94,7 @@ export function ImageBlock(props: {
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const captionInputRef = useRef<HTMLInputElement | null>(null);
@@ -317,6 +333,17 @@ export function ImageBlock(props: {
         aria-label="Choose image file"
         onChange={onFilePicked}
       />
+      {canTakePhoto ? (
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="image-block-file-input"
+          aria-label="Take a photo"
+          onChange={onFilePicked}
+        />
+      ) : null}
 
       {!imageId ? (
         editable ? (
@@ -342,8 +369,21 @@ export function ImageBlock(props: {
               {busy ? "Saving image…" : draggingOver ? "Drop image here" : "Add an image"}
             </span>
             <span className="image-block-dropzone-hint">
-              Click to choose, drop a file, or paste · PNG, JPEG, GIF, WebP, AVIF up to {MAX_IMAGE_MB} MB
+              {canTakePhoto ? "Tap to choose" : "Click to choose, drop a file, or paste"} · PNG, JPEG, GIF, WebP, AVIF up to {MAX_IMAGE_MB} MB
             </span>
+            {canTakePhoto && !busy ? (
+              <button
+                type="button"
+                className="image-block-take-photo"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  cameraInputRef.current?.click();
+                }}
+              >
+                <CameraIcon />
+                Take photo
+              </button>
+            ) : null}
           </div>
         ) : (
           <div className="image-block-empty-readonly">Empty image block</div>
@@ -403,6 +443,21 @@ export function ImageBlock(props: {
                       }}
                     >
                       <ReplaceIcon />
+                    </button>
+                  ) : null}
+                  {editable && canTakePhoto ? (
+                    <button
+                      type="button"
+                      className="image-block-action"
+                      title="Replace with a photo"
+                      aria-label="Replace with a photo"
+                      disabled={busy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        cameraInputRef.current?.click();
+                      }}
+                    >
+                      <CameraIcon />
                     </button>
                   ) : null}
                 </div>

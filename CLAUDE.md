@@ -327,6 +327,12 @@ The book syncs peer to peer over the local network, as Tally does
   `heading.size-*` (HEAD-2) through BlockNote's `--level`, all below the
   page's title. Level 1 is set on every heading, since BlockNote leaves a
   default prop off as an attribute (an H1 has no `data-level`).
+- On a phone an image block can take a photo (IMG-6): a second file input
+  with `accept="image/*"` and `capture`, for which Android's web view opens
+  the camera app. Since Android 11 it only finds one through the manifest's
+  `<queries>` (`scripts/android-camera.mjs`, CI runs it); without that it
+  shows the file picker. The camera permission comes with the barcode
+  scanner plugin.
 - `tsconfig.json` leaves `exactOptionalPropertyTypes` off: BlockNote's types
   don't hold under it.
 
@@ -950,8 +956,9 @@ via `process.execPath`).
 - Android: `src-tauri/gen/android` isn't committed yet. CI generates it with
   `tauri android init --ci`, adds release signing with
   `scripts/android-signing.mjs`, the icons with `scripts/android-icons.mjs`,
-  the share sheet's filters with `scripts/android-share.mjs` and the
-  microphone's permissions with `scripts/android-microphone.mjs`. Once
+  the share sheet's filters with `scripts/android-share.mjs`, the
+  microphone's permissions with `scripts/android-microphone.mjs` and the
+  camera app's query with `scripts/android-camera.mjs`. Once
   generated locally (needs the Android SDK and NDK), commit it and run the
   scripts once; CI then uses it as is.
 - Release signing for Android reads the secrets `ANDROID_KEYSTORE` (base64),

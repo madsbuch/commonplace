@@ -15,7 +15,8 @@
         "#IMG-2",
         "#IMG-3",
         "#IMG-4",
-        "#IMG-5"
+        "#IMG-5",
+        "#IMG-6"
       ]
     }
   ],
@@ -45,6 +46,14 @@
       "text": "Replacing an image stores the new image under a fresh id so earlier page revisions keep showing the image they held.",
       "related": [
         "#BOOK-5"
+      ]
+    },
+    {
+      "id": "IMG-6",
+      "text": "On a phone, the author can take a picture with the camera for an image block, when adding its image or replacing it. The photo is kept as any other image.",
+      "related": [
+        "#IMG-3",
+        "#IMG-4"
       ]
     }
   ],

@@ -91,8 +91,8 @@ jobs:
 
       # Until the generated Android project is committed, generate it from
       # Tauri's template, give it release signing, the app's icons and the
-      # share sheet's filters, and the microphone for voice notes. The
-      # scripts change nothing already done.
+      # share sheet's filters, the microphone for voice notes and the camera
+      # for photos. The scripts change nothing already done.
       - name: Generate Android project
         run: |
           if [ ! -d src-tauri/gen/android ]; then
@@ -102,6 +102,7 @@ jobs:
           bun scripts/android-icons.mjs
           bun scripts/android-share.mjs
           bun scripts/android-microphone.mjs
+          bun scripts/android-camera.mjs
 
       - name: Write signing config
         env:
