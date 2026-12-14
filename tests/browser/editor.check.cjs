@@ -1724,8 +1724,10 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
       await page.getByRole("menuitem", { name: "Pin to start page" }).click();
       await page.waitForTimeout(400);
     }
+    await page.getByRole("menuitem").first().waitFor({ state: "detached" }).catch(() => undefined);
     await page.getByRole("button", { name: "More for this page" }).click();
-    check("a pinned page's menu offers to unpin it", (await page.getByRole("menuitem", { name: "Unpin from start page" }).count()) === 1);
+    const unpinItem = await page.getByRole("menuitem", { name: "Unpin from start page" }).waitFor({ timeout: 3000 }).then(() => true, () => false);
+    check("a pinned page's menu offers to unpin it", unpinItem, (await page.getByRole("menuitem").allInnerTexts()).join("|"));
     await page.keyboard.press("Escape");
     const pinRows = await q("SELECT id, page_id FROM pins ORDER BY position");
     check("pins are rows of their own, ids derived from their pages", pinRows.length === 2 && pinRows.every((r) => r.id.startsWith("pin_")));
