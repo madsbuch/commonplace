@@ -613,7 +613,7 @@ pub async fn install(app: &AppHandle, service: &UpdateService) -> Result<Install
 
     let work = app.state::<Work>();
     work.begin(app, WORK_ID, "Updating Commonplace");
-    let result = async {
+    let result: Result<InstallOutcome, String> = async {
         let checked = check().await?;
         if !checked.info.can_install {
             return Err("This build can't update itself in place; download the latest build from GitHub.".into());
