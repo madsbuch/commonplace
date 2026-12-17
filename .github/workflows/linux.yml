@@ -30,7 +30,7 @@ jobs:
       - name: Install system dependencies and CUDA 12.4 build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf zip
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf zip rpm
           wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
           rm -f cuda-keyring_1.1-1_all.deb
@@ -82,13 +82,14 @@ jobs:
           VITE_BUILD_COMMIT: ${{ github.sha }}
         run: |
           export VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          bun run --bun tauri build --verbose --config src-tauri/tauri.linux-tts.conf.json --bundles deb,appimage
+          bun run --bun tauri build --verbose --config src-tauri/tauri.linux-tts.conf.json --bundles deb,rpm,appimage
 
       - uses: actions/upload-artifact@v6
         with:
           name: commonplace-linux
           path: |
             src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
             src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
 
@@ -105,4 +106,5 @@ jobs:
             gh release view latest >/dev/null
           gh release upload latest \
             src-tauri/target/release/bundle/deb/*.deb \
+            src-tauri/target/release/bundle/rpm/*.rpm \
             src-tauri/target/release/bundle/appimage/*.AppImage --clobber

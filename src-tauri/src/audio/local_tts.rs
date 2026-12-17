@@ -339,6 +339,7 @@ fn has_nvidia_gpu() -> bool {
     Path::new("/dev/nvidiactl").exists()
         || Path::new("/lib/x86_64-linux-gnu/libcuda.so.1").exists()
         || Path::new("/usr/lib/x86_64-linux-gnu/libcuda.so.1").exists()
+        || Path::new("/usr/lib64/libcuda.so.1").exists()
 }
 
 #[cfg(target_os = "linux")]
@@ -347,6 +348,8 @@ fn system_has_cuda12_libs() -> bool {
     let mut dirs: Vec<PathBuf> = vec![
         PathBuf::from("/lib/x86_64-linux-gnu"),
         PathBuf::from("/usr/lib/x86_64-linux-gnu"),
+        PathBuf::from("/usr/lib64"),
+        PathBuf::from("/lib64"),
         PathBuf::from("/usr/local/cuda/lib64"),
         PathBuf::from("/usr/local/cuda-12.4/lib64"),
     ];

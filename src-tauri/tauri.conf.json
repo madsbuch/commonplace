@@ -37,6 +37,14 @@
     "android": {
       "debugApplicationIdSuffix": ".dev"
     },
+    "linux": {
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3"
+        ]
+      }
+    },
     "macOS": {
       "minimumSystemVersion": "10.15",
       "signingIdentity": "-",
