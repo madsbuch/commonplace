@@ -142,9 +142,10 @@ jobs:
           # Which build this is, for the diagnostics (src/lib/build.ts).
           VITE_BUILD_COMMIT: ${{ github.sha }}
         run: |
-          export VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "VITE_BUILD_TIME=$BUILD_TIME" >> "$GITHUB_ENV"
           for i in 1 2; do
-            bun run --bun tauri android build --apk --target aarch64 && exit 0
+            VITE_BUILD_TIME="$BUILD_TIME" bun run --bun tauri android build --apk --target aarch64 && exit 0
             echo "APK build failed (attempt $i)"
             sleep 30
           done
@@ -177,11 +178,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          apk="$(ls src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk | head -n 1)"
+          bun scripts/update-manifest.mjs \
+            --platform android \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" \
+            --built-at "$VITE_BUILD_TIME" \
+            --out "$RUNNER_TEMP/update-android.json" \
+            "apk=$apk"
           gh release view latest >/dev/null 2>&1 || \
             gh release create latest --prerelease --target "$GITHUB_SHA" \
               --title "Latest build" \
               --notes "Automated builds from main. Updated on every push." || \
             gh release view latest >/dev/null
-          gh release upload latest \
-            src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk --clobber
+          gh release upload latest "$apk" --clobber
+          gh release upload latest "$RUNNER_TEMP/update-android.json" --clobber
           gh release edit latest --notes "Automated builds from main, updated on every push. These files are from $GITHUB_SHA."

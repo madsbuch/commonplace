@@ -785,6 +785,46 @@ if (import.meta.main) {
           voiceModelHere = cmd === "voice_model_download";
           return Response.json({ ok: null }, { headers: cors });
         }
+        // Spec: APP-14, APP-15, APP-16
+        if (cmd === "app_update_info") {
+          return Response.json(
+            {
+              ok: {
+                currentCommit: null,
+                currentBuiltAt: null,
+                platform: "linux",
+                installKind: "unsupported",
+                canInstall: false,
+                releaseUrl: "https://github.com/madsbuch/commonplace/releases/tag/latest",
+              },
+            },
+            { headers: cors },
+          );
+        }
+        if (cmd === "app_update_check") {
+          return Response.json(
+            {
+              ok: {
+                info: {
+                  currentCommit: null,
+                  currentBuiltAt: null,
+                  platform: "linux",
+                  installKind: "unsupported",
+                  canInstall: false,
+                  releaseUrl: "https://github.com/madsbuch/commonplace/releases/tag/latest",
+                },
+                updateAvailable: false,
+                latestCommit: "0000000000000000000000000000000000000000",
+                latestBuiltAt: "2026-12-17T17:00:00Z",
+                asset: null,
+              },
+            },
+            { headers: cors },
+          );
+        }
+        if (cmd === "app_update_install") {
+          return Response.json({ err: "In-place updates aren't available in the browser check." }, { headers: cors });
+        }
         if (cmd === "lean_status") {
           return Response.json({ ok: { lake: "/home/fake/.elan/bin/lake", ready: true, toolchain: "leanprover/lean4:v4.99.0", settingUp: false, workspace: "/fake/lean" } }, { headers: cors });
         }

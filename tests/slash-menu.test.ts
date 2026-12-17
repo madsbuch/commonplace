@@ -34,6 +34,10 @@ describe("slash menu organization", () => {
     expect(first("h1")).toBe("heading_1");
     expect(first("h2")).toBe("heading_2");
     expect(first("h3")).toBe("heading_3");
+    expect(first("checklist")).toBe("checklist");
+    expect(first("todo")).toBe("checklist");
+    expect(first("checkbox")).toBe("checklist");
+    expect(first("task")).toBe("checklist");
     expect(first("quote")).toBe("quote");
     expect(first("table")).toBe("table");
     expect(first("standout")).toBe("standout");

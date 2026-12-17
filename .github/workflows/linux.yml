@@ -81,8 +81,9 @@ jobs:
           # Which build this is, for the diagnostics (src/lib/build.ts).
           VITE_BUILD_COMMIT: ${{ github.sha }}
         run: |
-          export VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          bun run --bun tauri build --verbose --config src-tauri/tauri.linux-tts.conf.json --bundles deb,rpm,appimage
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "VITE_BUILD_TIME=$BUILD_TIME" >> "$GITHUB_ENV"
+          VITE_BUILD_TIME="$BUILD_TIME" bun run --bun tauri build --verbose --config src-tauri/tauri.linux-tts.conf.json --bundles deb,rpm,appimage
 
       - uses: actions/upload-artifact@v6
         with:
@@ -94,17 +95,28 @@ jobs:
           if-no-files-found: error
 
       # Adds the Linux builds to the "latest" release, creating it if this job finishes first.
+      # Binaries upload before the manifest so clients never read a manifest pointing at stale bytes.
       - name: Publish to "latest" release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          appimage="$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)"
+          rpm="$(ls src-tauri/target/release/bundle/rpm/*.rpm | head -n 1)"
+          deb="$(ls src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
+          bun scripts/update-manifest.mjs \
+            --platform linux \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" \
+            --built-at "$VITE_BUILD_TIME" \
+            --out "$RUNNER_TEMP/update-linux.json" \
+            "appimage=$appimage" \
+            "rpm=$rpm" \
+            "deb=$deb"
           gh release view latest >/dev/null 2>&1 || \
             gh release create latest --prerelease --target "$GITHUB_SHA" \
               --title "Latest build" \
               --notes "Automated builds from main. Updated on every push." || \
             gh release view latest >/dev/null
-          gh release upload latest \
-            src-tauri/target/release/bundle/deb/*.deb \
-            src-tauri/target/release/bundle/rpm/*.rpm \
-            src-tauri/target/release/bundle/appimage/*.AppImage --clobber
+          gh release upload latest "$deb" "$rpm" "$appimage" --clobber
+          gh release upload latest "$RUNNER_TEMP/update-linux.json" --clobber

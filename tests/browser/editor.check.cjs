@@ -1698,6 +1698,60 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
         (await page.locator(".math-block-input").count()) === 0,
     );
 
+    // Spec: CHK-1, CHK-2, CHK-3
+    await page.locator(".standout-block .standout-body").click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("[] Check the proof");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Write summary");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("[x]Already done");
+    await page.waitForTimeout(1200);
+    const checklistRows = await q(
+      "SELECT id, type, props, content FROM blocks WHERE deleted_at IS NULL AND type = 'checklist' ORDER BY position",
+    );
+    check(
+      "typing [] and [x] creates checklist items immediately, ignores a trailing space, and continues on Enter",
+      checklistRows.length === 3 &&
+        JSON.parse(checklistRows[0].props).checked === false &&
+        JSON.parse(checklistRows[0].content)[0]?.text === "Check the proof" &&
+        JSON.parse(checklistRows[1].props).checked === false &&
+        JSON.parse(checklistRows[1].content)[0]?.text === "Write summary" &&
+        JSON.parse(checklistRows[2].props).checked === true &&
+        JSON.parse(checklistRows[2].content)[0]?.text === "Already done",
+      JSON.stringify(checklistRows),
+    );
+    await page.locator(".checklist-box").first().click();
+    await page.waitForTimeout(1200);
+    const toggledRow = (await q("SELECT props FROM blocks WHERE id = ?", [checklistRows[0].id]))[0];
+    check(
+      "clicking a checklist checkbox toggles its checked state and persists it",
+      JSON.parse(toggledRow?.props ?? "{}").checked === true &&
+        (await page.locator(".checklist-block.is-checked").count()) === 2,
+      toggledRow?.props,
+    );
+    await page.reload();
+    await page.waitForTimeout(1000);
+    check(
+      "checklist items survive reload with their checked state",
+      (await page.locator(".checklist-block").count()) === 3 &&
+        (await page.locator(".checklist-block.is-checked").count()) === 2,
+    );
+    await page.locator(".checklist-box").first().click();
+    await page.waitForTimeout(1200);
+    check(
+      "clicking a checked box unchecks it again",
+      (await page.locator(".checklist-block.is-checked").count()) === 1,
+    );
+    await page.goto(quotePageUrl + "/history");
+    await page.waitForTimeout(1000);
+    check(
+      "in read-only history view checklist checkboxes are shown disabled",
+      (await page.locator(".history-page .checklist-box:disabled").count()) === 3,
+    );
+
     // Spec: HOME-1, HOME-2, HOME-3, HOME-4, HOME-5, HOME-6, HOME-7, HOME-8
     await page.setViewportSize({ width: 1200, height: 900 });
     await page.goto(quotePageUrl);

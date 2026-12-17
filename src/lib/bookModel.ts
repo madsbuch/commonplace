@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
+import { checklistToMarkdown, isChecklistChecked } from "./checklistModel";
 import { imageToMarkdown } from "./imageModel";
 import { mathToMarkdown } from "./mathModel";
 import { parseJson } from "./schemas";
@@ -531,6 +532,10 @@ export function toMarkdown(blocks: readonly DocBlock[], pageTitle: (id: string) 
       }
       case "list":
         lines.push(`${indent}${b.props["style"] === "numbered" ? `${n}.` : "-"} ${text}`);
+        break;
+      // Spec: CHK-3
+      case "checklist":
+        lines.push(checklistToMarkdown(isChecklistChecked(b.props["checked"]), text, indent));
         break;
       case "code":
         lines.push(`${indent}\`\`\`${str(b.props["language"])}\n${text}\n${indent}\`\`\``);

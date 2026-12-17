@@ -64,6 +64,8 @@ tauri-plugin-lan = { path = "plugins/lan" }
 tauri-plugin-page-render = { path = "plugins/page-render" }
 # Spec: LIB-30 — what other apps share to this one, on Android.
 tauri-plugin-share-target = { path = "plugins/share-target" }
+# Spec: APP-16 — handing a verified update APK to Android's package installer.
+tauri-plugin-apk-installer = { path = "plugins/apk-installer" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Extracts NVIDIA CUDA 12.4 runtime .so libraries from verified wheel archives on Linux GPU desktops.

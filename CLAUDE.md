@@ -19,7 +19,7 @@ before editing the spec).
   idea; don't bring one back without asking.
 - What isn't decided stays out of the spec. Ask instead of guessing.
 - Requirement id prefixes: `BOOK-` (book), `PAGE-` (pages), `BLK-` (blocks),
-  `PAR-`/`HEAD-`/`LIST-`/`CODE-`/`QUOTE-`/`STAND-`/`MATH-`/`LEAN-`/`VOICE-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
+  `PAR-`/`HEAD-`/`LIST-`/`CHK-`/`CODE-`/`QUOTE-`/`STAND-`/`MATH-`/`LEAN-`/`VOICE-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
   (assistant), `CHAT-` (chats), `ATL-` (assistant tools), `MEM-` (memory), `AI-` (models and costs), `APP-` (app), `STO-` (storage),
   `SYN-` (what syncing a book adds), `ENG-` (engineering), `DEV-` (development builds), `ID-` (row ids), `DIAG-` (diagnostics), `WORK-` (work in
   the background), `HOME-` (the start page). Stories use `US-`. Requirements keep their
@@ -292,7 +292,13 @@ The book syncs peer to peer over the local network, as Tally does
   MATH-1 to MATH-3) store raw LaTeX in `content` as `type = "math"` (editor
   type `mathBlock` so it doesn't collide with the inline `math` node), start
   with `$$ `, `$$` + Enter, or `/math`, show a live KaTeX preview while
-  editing, and settle into a centered display equation when reading.
+  editing, and settle into a centered display equation when reading. Checklist
+  item blocks (`src/blocks/checklist.tsx`, `src/components/ChecklistBlock.tsx`,
+  `src/lib/checklistModel.ts`; CHK-1 to CHK-3) store `type = "checklist"` with
+  `props.checked` and inline content, start immediately on `[]`, `[ ]`, or
+  `[x]` (swallowing a single trailing space if typed right after) or via
+  `/checklist`, continue with another unchecked item on Enter, and show checked
+  items muted with strikethrough.
 - On a phone (BLK-5, BLK-6) a finger drags a block by its handle
   (`src/components/blockTouchDrag.ts`: touch events, a drop line, scrolling
   near the edges, then `removeBlocks` + `insertBlocks` in one `transact`,
@@ -323,7 +329,7 @@ The book syncs peer to peer over the local network, as Tally does
 - Spacing and sizes are CSS over BlockNote's (`src/App.css`), nothing
   stored: blocks stand `blocks.space` apart (BLK-7, a margin between
   `.bn-block-outer`s), except a list's items and everything nested in one
-  (`:has()` on `data-content-type$="ListItem"`); headings take
+  (`:has()` on `data-content-type$="ListItem"` and `data-content-type="checklist"`); headings take
   `heading.size-*` (HEAD-2) through BlockNote's `--level`, all below the
   page's title. Level 1 is set on every heading, since BlockNote leaves a
   default prop off as an attribute (an H1 has no `data-level`).
@@ -684,10 +690,25 @@ the transcript (none until it's transcribed). The settings route is
 - Settings (`/settings`) holds only rows (`src/components/SettingsRows.tsx`),
   each with a line on how its part stands, opening a page nested in it:
   `/settings/ai` (the OpenRouter key and models), `/settings/sync`,
-  `/settings/costs`, the memory and `/settings/diagnostics`; the theme
-  switch sits in its row. A new
+  `/settings/costs`, the memory, `/settings/updates` (self-updater: APP-14 to
+  APP-16) and `/settings/diagnostics`; the theme switch sits in its row. A new
   setting goes on a nested page (or a new row and page), never on Settings
   itself (APP-8). A new route also goes in `ROUTES` (`src/lib/currentView.ts`).
+- Self-updating (APP-14 to APP-16; `src-tauri/src/updater.rs`,
+  `src/lib/updater.ts`, `src/lib/updaterModel.ts`, `src/screens/UpdatesPage.tsx`,
+  `src/components/UpdateNotice.tsx`): each platform workflow (`linux.yml`,
+  `macos.yml`, `android-apk.yml`) uploads its binaries to the GitHub `latest`
+  release first, then its own manifest (`update-linux.json`, `update-macos.json`,
+  `update-android.json`, built by `scripts/update-manifest.mjs`) carrying the
+  commit SHA, build time, URLs, sizes, and SHA-256 digests. Release builds
+  compare their baked-in `VITE_BUILD_COMMIT` quietly on startup and show a
+  subtle link in the sidebar footer when a newer build is ready. Installing
+  verifies the download's SHA-256 against the manifest before applying: Linux
+  swaps the running AppImage or upgrades the RPM (`pkexec rpm -U --replacepkgs`)
+  or DEB (`pkexec dpkg -i`) and relaunches; macOS extracts
+  `Commonplace-macos-universal.app.tar.gz`, swaps the `.app` bundle, and
+  relaunches; Android hands the verified APK to the system installer via
+  `src-tauri/plugins/apk-installer` (`ApkInstallerPlugin.kt`, `ApkFileProvider`).
 - Explanations of how something works go behind an ⓘ
   (`src/components/InfoButton.tsx`, a sheet on phones), never as grey text on
   the screen; the screen's text says how things stand (APP-9). The ⓘ can

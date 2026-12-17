@@ -4,6 +4,7 @@ import { setPath } from "../lib/currentView";
 import { useAppLayout, useOpenChatPane } from "../lib/chatPane";
 import { setNavigate } from "../lib/navigation";
 import { takeShares } from "../lib/share";
+import { startUpdateChecks } from "../lib/updater";
 import { ChatSidePane } from "./ChatSidePane";
 import { HeadphonesIcon, HomeIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./Icons";
 import { LastSync } from "./LastSync";
@@ -12,6 +13,7 @@ import { Logo } from "./Logo";
 import { PageTree } from "./PageTree";
 import { QUICK_OPEN_KEYS, QuickOpen } from "./QuickOpen";
 import { ThemeSwitch } from "./ThemeSwitch";
+import { UpdateNotice } from "./UpdateNotice";
 
 /** The sidebar (the book's pages, the other screens, the theme) and the screen beside it. */
 export function Layout() {
@@ -30,6 +32,8 @@ export function Layout() {
   // Spec: LIB-30
   // After navigate is set: what was shared opens the Library.
   useEffect(() => takeShares(), []);
+  // Spec: APP-14
+  useEffect(() => startUpdateChecks(), []);
   // Spec: APP-10
   useEffect(() => setPath(location.pathname, `${location.pathname}${location.search}${location.hash}`), [location.pathname, location.search, location.hash]);
   // Spec: APP-7
@@ -99,6 +103,7 @@ export function Layout() {
             Settings
           </NavLink>
           <LastSync />
+          <UpdateNotice />
           <ThemeSwitch />
         </div>
       </nav>

@@ -156,6 +156,27 @@ a {
   height: 14px;
   flex: none;
 }
+/* Spec: APP-14 */
+.sidebar-footer a.sidebar-update {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.sidebar-footer a.sidebar-update:hover,
+.sidebar-footer a.sidebar-update.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.sidebar-update svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
 .sidebar-toggle {
   display: none;
 }
@@ -1643,8 +1664,8 @@ kbd {
 .bn-container .bn-editor .bn-block-outer + .bn-block-outer {
   margin-top: 0.6em;
 }
-.bn-container .bn-editor .bn-block-outer:has(> .bn-block > .bn-block-content[data-content-type$="ListItem"]) + .bn-block-outer:has(> .bn-block > .bn-block-content[data-content-type$="ListItem"]),
-.bn-container .bn-editor .bn-block-outer:has(> .bn-block > .bn-block-content[data-content-type$="ListItem"]) .bn-block-outer {
+.bn-container .bn-editor .bn-block-outer:has(> .bn-block > .bn-block-content:is([data-content-type$="ListItem"], [data-content-type="checklist"])) + .bn-block-outer:has(> .bn-block > .bn-block-content:is([data-content-type$="ListItem"], [data-content-type="checklist"])),
+.bn-container .bn-editor .bn-block-outer:has(> .bn-block > .bn-block-content:is([data-content-type$="ListItem"], [data-content-type="checklist"])) .bn-block-outer {
   margin-top: 0;
 }
 
@@ -3528,6 +3549,79 @@ html.phone-scanning body > *:not(.phone-scan-overlay) {
   min-width: 0;
   color: var(--fg);
   min-height: 1.65em;
+}
+
+/* ---------------------------------------------------------------------------
+   Checklist item (CHK-1, CHK-3): a checkable box beside inline text, muted
+   with strikethrough once checked.
+   --------------------------------------------------------------------------- */
+.bn-container .bn-editor .bn-block-content[data-content-type="checklist"] {
+  width: 100%;
+}
+.checklist-block {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+}
+.checklist-gutter {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 1.65em;
+}
+.checklist-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1.5px solid color-mix(in srgb, var(--muted) 68%, var(--line));
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--bg);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.checklist-box::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+.checklist-box:not(:disabled):hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.checklist-box:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.checklist-box.is-checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+.checklist-box.is-checked:not(:disabled):hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--fg));
+  border-color: color-mix(in srgb, var(--accent) 88%, var(--fg));
+}
+.checklist-box:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+.checklist-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 1.65em;
+  color: var(--fg);
+  transition: color 120ms ease;
+}
+.checklist-block.is-checked .checklist-body {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted) 65%, transparent);
 }
 
 /* ---------------------------------------------------------------------------

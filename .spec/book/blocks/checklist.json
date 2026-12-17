@@ -1,0 +1,47 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Checklist item",
+  "summary": "A checkable list item with a checkbox that can be checked and unchecked.",
+  "order": 13,
+  "description": "Checklist items let the author track tasks, reading items, or open steps directly on a page. Typing `[]`, `[ ]`, or `[x]` at the start of a line turns it into an interactive checkbox item whose checked state is stored with the block.",
+  "stories": [
+    {
+      "id": "US-41",
+      "as": "the author of a commonplace book",
+      "want": "to write checklist items with checkboxes I can check and uncheck",
+      "soThat": "tasks and open steps stay trackable alongside my notes",
+      "requirements": [
+        "#CHK-1",
+        "#CHK-2",
+        "#CHK-3"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "CHK-1",
+      "text": "A checklist item block holds inline text beside a checkbox that can be checked and unchecked, supporting the same inline formatting, maths and links as a paragraph, and stands together with adjacent list items.",
+      "related": [
+        "#BOOK-8",
+        "#PAR-1",
+        "#BLK-7"
+      ]
+    },
+    {
+      "id": "CHK-2",
+      "text": "Typing `[]`, `[ ]`, or `[x]` (case-insensitive) at the start of a paragraph or bullet list item immediately turns it into a checklist item (checked for `[x]`, unchecked otherwise), ignoring a single space typed immediately afterwards; pressing `Enter` creates another unchecked checklist item, and pressing `Enter` on an empty checklist item turns it back into a paragraph.",
+      "related": [
+        "#BOOK-7",
+        "#CHK-1"
+      ]
+    },
+    {
+      "id": "CHK-3",
+      "text": "A checked checklist item's text is shown muted with strikethrough, its checked state persists and syncs with the block, and the assistant reads checklist items in Markdown task-list syntax (`- [ ]` / `- [x]`).",
+      "related": [
+        "#CHK-1",
+        "#BLK-2"
+      ]
+    }
+  ]
+}

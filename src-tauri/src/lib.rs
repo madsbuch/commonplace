@@ -19,6 +19,8 @@ mod schema;
 mod store;
 mod sync;
 mod type_id;
+// Spec: APP-14, APP-15, APP-16
+mod updater;
 mod voice;
 mod web;
 mod work;
@@ -752,6 +754,29 @@ async fn sync_remove_device(svc: SyncState<'_>, id: String) -> Result<(), String
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Self-updater (src/updater.rs): check GitHub releases and install in place
+// ---------------------------------------------------------------------------
+
+// Spec: APP-14
+#[tauri::command]
+fn app_update_info() -> updater::UpdateInfo {
+    updater::info()
+}
+
+// Spec: APP-14
+#[tauri::command]
+async fn app_update_check() -> Result<updater::CheckResult, String> {
+    updater::check().await
+}
+
+// Spec: APP-15, APP-16
+#[tauri::command]
+async fn app_update_install(app: tauri::AppHandle) -> Result<updater::InstallOutcome, String> {
+    let service = app.state::<std::sync::Arc<updater::UpdateService>>().inner().clone();
+    updater::install(&app, &service).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -768,8 +793,11 @@ pub fn run() {
         .plugin(tauri_plugin_page_render::init())
         // Spec: LIB-30
         .plugin(tauri_plugin_share_target::init())
+        // Spec: APP-16
+        .plugin(tauri_plugin_apk_installer::init())
         .manage(Database::default())
         .manage(work::Work::default())
+        .manage(std::sync::Arc::new(updater::UpdateService::default()))
         .manage(std::sync::Arc::new(sync::service::SyncService::default()))
         .manage(std::sync::Arc::new(audio::render::AudioService::default()))
         .manage(std::sync::Arc::new(audio::studio::StudioService::default()))
@@ -897,6 +925,9 @@ pub fn run() {
             work_begin,
             work_end,
             work_running,
+            app_update_info,
+            app_update_check,
+            app_update_install,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

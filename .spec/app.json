@@ -70,6 +70,30 @@
     {
       "id": "APP-13",
       "text": "The app is identified as `app.identifier` on every platform. A computer that ran it under its earlier identifier, `com.madsbuch.mybook`, keeps its book, recordings and settings: the first time it starts, the app moves its folders over. A phone can't move another app's data: the app installs beside the old one, starts empty, and gets the book by joining it."
+    },
+    {
+      "id": "APP-14",
+      "text": "A release build checks quietly on startup (and whenever asked on Settings → Updates) whether a newer build for this platform is published on `app.repo`'s `latest` release, comparing commit hashes; when one is available, a subtle update link appears in the sidebar footer and opens Settings → Updates.",
+      "related": [
+        "#APP-8",
+        "#DIAG-4"
+      ]
+    },
+    {
+      "id": "APP-15",
+      "text": "From Settings → Updates, the author can start an update: the app downloads the matching package for this device, verifies its SHA-256 checksum against the release manifest before installing, and reports progress.",
+      "related": [
+        "#APP-14",
+        "#WORK-1"
+      ]
+    },
+    {
+      "id": "APP-16",
+      "text": "Installing an update works in place on every platform in `app.platforms`: on Linux, replacing the running AppImage or upgrading the RPM or DEB package and relaunching; on macOS, swapping the running `.app` bundle and relaunching; on Android, handing the verified APK to the system package installer.",
+      "related": [
+        "#APP-2",
+        "#APP-15"
+      ]
     }
   ],
   "values": [
@@ -94,6 +118,12 @@
       "type": "text",
       "value": "com.madsbuch.commonplace",
       "description": "How the systems know the app (its Android package, its macOS bundle id, its folders' names); development builds add `.dev`."
+    },
+    {
+      "id": "app.repo",
+      "type": "text",
+      "value": "madsbuch/commonplace",
+      "description": "The GitHub repository whose `latest` release publishes updates for every platform."
     },
     {
       "id": "theme.transition",
@@ -170,5 +200,17 @@
       "caption": "The Commonplace logo."
     }
   ],
-  "stories": []
+  "stories": [
+    {
+      "id": "US-42",
+      "as": "the author running Commonplace across my devices",
+      "want": "the app to check for newer builds and update itself in place",
+      "soThat": "I don't have to download and install releases by hand on every device",
+      "requirements": [
+        "#APP-14",
+        "#APP-15",
+        "#APP-16"
+      ]
+    }
+  ]
 }

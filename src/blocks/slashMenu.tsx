@@ -8,6 +8,7 @@ import type { DefaultReactSuggestionItem } from "@blocknote/react";
 import {
   BulletListIcon,
   ChatIcon,
+  ChecklistIcon,
   CodeIcon,
   DisplayMathIcon,
   Heading1Icon,
@@ -55,6 +56,14 @@ export const SLASH_MENU_SPECS: readonly SlashMenuSpec[] = [
   { key: "paragraph", title: "Paragraph", subtext: "Plain body text", group: "Text", aliases: ["p", "text", "body"], badge: "Mod-Alt-0" },
   { key: "bullet_list", title: "Bullet list", subtext: "Unordered list", group: "Text", aliases: ["ul", "list", "bullet", "bullets"], badge: "Mod-Shift-8" },
   { key: "numbered_list", title: "Numbered list", subtext: "Ordered list", group: "Text", aliases: ["ol", "numbered", "ordered", "list"], badge: "Mod-Shift-7" },
+  {
+    key: "checklist",
+    title: "Checklist item",
+    subtext: "Checkable task item (or type [])",
+    group: "Text",
+    aliases: ["checklist", "check", "checkbox", "todo", "task", "[]", "[ ]"],
+    badge: "Mod-Shift-9",
+  },
   {
     key: "table",
     title: "Table",
@@ -130,7 +139,7 @@ function focusLater(blockId: string, selector: string, delayMs = 0): void {
   }, delayMs);
 }
 
-// Spec: BOOK-7, QUOTE-1, STAND-1, STAND-2, MATH-1, LEAN-1, VOICE-1, CHAT-1, IMG-4, TBL-2, PAGE-3, LNK-7
+// Spec: BOOK-7, CHK-1, QUOTE-1, STAND-1, STAND-2, MATH-1, LEAN-1, VOICE-1, CHAT-1, IMG-4, TBL-2, PAGE-3, LNK-7
 /** Builds the full `/` slash menu for `editor` with coherent sections and matching icons on every item. */
 export function buildSlashMenuItems(
   editor: BookEditor,
@@ -163,6 +172,7 @@ export function buildSlashMenuItems(
     item("paragraph", <ParagraphIcon />, () => insertOrUpdateBlockForSlashMenu(editor, { type: "paragraph" })),
     item("bullet_list", <BulletListIcon />, () => insertOrUpdateBlockForSlashMenu(editor, { type: "bulletListItem" })),
     item("numbered_list", <NumberedListIcon />, () => insertOrUpdateBlockForSlashMenu(editor, { type: "numberedListItem" })),
+    item("checklist", <ChecklistIcon />, () => insertOrUpdateBlockForSlashMenu(editor, { type: "checklist", props: { checked: false } })),
     item("table", <TableIcon />, () => {
       const inserted = replaceOrInsert(editor, { type: "tableBlock", props: { data: encodeTableData(defaultTableData()) } });
       if (inserted) focusLater(inserted.id, ".table-cell-view", 0);

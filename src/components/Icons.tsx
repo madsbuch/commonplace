@@ -49,6 +49,13 @@ export const PulseIcon = () => (
     <path d="M2 12h4l3-8 4 16 3-8h6" />
   </Icon>
 );
+export const UpdateIcon = () => (
+  <Icon>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 16V8" />
+    <path d="m8.5 11.5 3.5-3.5 3.5 3.5" />
+  </Icon>
+);
 export const LeanIcon = () => (
   <Icon>
     <path d="M6 4c2.5 0 3.6 1 4.6 3.2L18 20" />
@@ -179,6 +186,12 @@ export const NumberedListIcon = () => (
   <Icon>
     <path d="M10 7h10M10 12h10M10 17h10" />
     <path d="M4 6l1.5-1v4M4 11.5c.3-.5 1-.7 1.5-.3.6.4.4 1.2-.2 1.8L4 14.2h2M4 16.8c.5-.4 1.8-.4 1.8.6 0 .6-.6.8-1 .9.6.1 1.1.5 1.1 1 0 .9-1.3 1.1-1.9.6" />
+  </Icon>
+);
+export const ChecklistIcon = () => (
+  <Icon>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+    <path d="m8 12 2.7 2.7L16 9.3" />
   </Icon>
 );
 export const QuoteIcon = () => (

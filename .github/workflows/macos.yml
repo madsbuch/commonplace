@@ -75,8 +75,9 @@ jobs:
           # Which build this is, for the diagnostics (src/lib/build.ts).
           VITE_BUILD_COMMIT: ${{ github.sha }}
         run: |
-          export VITE_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          bun run --bun tauri build --config src-tauri/tauri.macos-tts.conf.json --target universal-apple-darwin --bundles app,dmg
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "VITE_BUILD_TIME=$BUILD_TIME" >> "$GITHUB_ENV"
+          VITE_BUILD_TIME="$BUILD_TIME" bun run --bun tauri build --config src-tauri/tauri.macos-tts.conf.json --target universal-apple-darwin --bundles app,dmg
 
       - uses: actions/upload-artifact@v6
         with:
@@ -84,16 +85,28 @@ jobs:
           path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
-      # Adds the DMG to the "latest" release, creating it if this job finishes first.
-      - name: Publish DMG to "latest" release
+      # Adds the DMG and updater tarball to the "latest" release, creating it if this job finishes first.
+      # Binaries upload before the manifest so clients never read a manifest pointing at stale bytes.
+      - name: Publish macOS builds to "latest" release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          dmg="$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -n 1)"
+          tarball="$RUNNER_TEMP/Commonplace-macos-universal.app.tar.gz"
+          tar -czf "$tarball" -C src-tauri/target/universal-apple-darwin/release/bundle/macos Commonplace.app
+          bun scripts/update-manifest.mjs \
+            --platform macos \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" \
+            --built-at "$VITE_BUILD_TIME" \
+            --out "$RUNNER_TEMP/update-macos.json" \
+            "appTarGz=$tarball" \
+            "dmg=$dmg"
           gh release view latest >/dev/null 2>&1 || \
             gh release create latest --prerelease --target "$GITHUB_SHA" \
               --title "Latest build" \
               --notes "Automated builds from main. Updated on every push." || \
             gh release view latest >/dev/null
-          gh release upload latest \
-            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg --clobber
+          gh release upload latest "$dmg" "$tarball" --clobber
+          gh release upload latest "$RUNNER_TEMP/update-macos.json" --clobber

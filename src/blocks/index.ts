@@ -13,6 +13,7 @@ import {
 import type { DocBlock } from "../lib/bookModel";
 import { fieldsOf } from "../lib/guards";
 import { chat, chatBlockSpec } from "./chat";
+import { checklist, checklistBlockSpec } from "./checklist";
 import { code, codeBlockSpec } from "./code";
 
 export { syntaxHighlighter } from "./code";
@@ -34,7 +35,7 @@ import { libraryLinkInlineSpec } from "./inline/libraryLink";
 import { dbId, editorId } from "./ids";
 import type { BlockType } from "./types";
 
-export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, code, quote, standout, math, lean, voice, chat, image, table, page];
+export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, checklist, code, quote, standout, math, lean, voice, chat, image, table, page];
 
 export const schema = BlockNoteSchema.create({
   blockSpecs: {
@@ -42,6 +43,7 @@ export const schema = BlockNoteSchema.create({
     heading: createHeadingBlockSpec({ levels: HEADING_LEVELS, allowToggleHeadings: false }),
     bulletListItem: defaultBlockSpecs.bulletListItem,
     numberedListItem: defaultBlockSpecs.numberedListItem,
+    checklist: checklistBlockSpec(),
     codeBlock: codeBlockSpec,
     quote: quoteBlockSpec(),
     standout: standoutBlockSpec(),
