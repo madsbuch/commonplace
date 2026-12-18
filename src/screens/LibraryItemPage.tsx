@@ -399,6 +399,15 @@ export default function LibraryItemPage() {
       ? pieceSuffixOf(reading.rec.id, player.currentPiece)
       : null;
 
+  // Spec: CHAT-3
+  const discuss = () => {
+    if (discussing) return;
+    setDiscussing(true);
+    void createNoteWithChatForItem({ id: item.id, title: item.title })
+      .then(({ pageId }) => navigate(pagePath(pageId)))
+      .finally(() => setDiscussing(false));
+  };
+
   return (
     <div className="library-item">
       <div className="library-item-bar">
@@ -414,19 +423,13 @@ export default function LibraryItemPage() {
               Open player
             </Link>
           ) : null}
-          {/* Spec: CHAT-3 */}
-          <button
-            type="button"
-            disabled={discussing}
-            onClick={() => {
-              setDiscussing(true);
-              void createNoteWithChatForItem({ id: item.id, title: item.title })
-                .then(({ pageId }) => navigate(pagePath(pageId)))
-                .finally(() => setDiscussing(false));
-            }}
-          >
-            Discuss
-          </button>
+          {/* Spec: CHAT-3, LIB-25 */}
+          {/* On a phone it's in the ⋯ menu, so the title has room. */}
+          {!phone ? (
+            <button type="button" disabled={discussing} onClick={discuss}>
+              Discuss
+            </button>
+          ) : null}
           <button type="button" aria-pressed={showDetails} onClick={() => setShowDetails((s) => !s)}>
             Details
           </button>
@@ -434,6 +437,8 @@ export default function LibraryItemPage() {
           <MoreMenu
             label="More for this item"
             actions={[
+              // Spec: CHAT-3
+              ...(phone ? [{ label: "Discuss in a note", onClick: discuss }] : []),
               // Spec: AUD-2
               // Where it was left (its beginning, the first time); a section, from the contents.
               {

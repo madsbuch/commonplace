@@ -478,6 +478,9 @@ function AttributionEditor(props: {
       },
     });
     editorRef.current = ed;
+    // Spec: QUOTE-2
+    // Focus now: TipTap's autofocus waits a tick, and what's typed meanwhile is lost.
+    ed.view.focus();
 
     return () => {
       editorRef.current = null;

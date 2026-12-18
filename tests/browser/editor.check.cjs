@@ -58,6 +58,19 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     page.on("pageerror", (e) => errors.push(process.env.CHECK_SHOTS ? `${e.message}\n${e.stack}` : e.message));
     page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
     await page.addInitScript({ path: join(__dirname, "fake-tauri-init.js") });
+    /**
+     * The caret at the end of a block's text, as a person puts it there: a
+     * click in its text at its left edge (its middle may be maths or a link,
+     * which take no caret), a moment for the editor to take the click (it
+     * sets the selection after the mouse, so a key pressed at once lands
+     * where the click was), then End.
+     */
+    const caretAtEnd = async (locator) => {
+      const box = await locator.boundingBox();
+      await locator.click({ position: { x: 2, y: Math.min(12, (box?.height ?? 20) / 2) } });
+      await page.waitForTimeout(200);
+      await page.keyboard.press("End");
+    };
 
     // Spec: PAGE-1, BOOK-7, BOOK-8, BOOK-9, BOOK-10, BOOK-11, BOOK-5
     await page.goto(APP);
@@ -90,8 +103,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("Lean is highlighted", (await page.locator(".bn-editor pre span.shiki").count()) > 1);
 
     // Spec: PAGE-3, LNK-1
-    await page.locator(".bn-editor h1").click();
-    await page.keyboard.press("End");
+    await caretAtEnd(page.locator(".bn-editor h1"));
     await page.keyboard.press("Enter");
     await page.keyboard.type("/page");
     await page.waitForTimeout(400);
@@ -116,8 +128,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.reload();
     await page.waitForTimeout(1200);
     check("an unknown block type shows a placeholder", (await page.locator(".unknown-block").count()) === 1);
-    await page.locator(".bn-editor h1").click();
-    await page.keyboard.press("End");
+    await caretAtEnd(page.locator(".bn-editor h1"));
     await page.keyboard.type(" again");
     await page.waitForTimeout(1500);
     const unknown = (await q("SELECT type, props, content, deleted_at FROM blocks WHERE id = 'blk_00000000000000000000000000'"))[0];
@@ -383,7 +394,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.goto(url);
     await page.waitForTimeout(1200);
     // Insert a /chat block directly in the note page.
-    await page.locator(".bn-editor p").last().click();
+    await caretAtEnd(page.locator(".bn-editor p").last());
     await page.keyboard.press("Enter");
     await page.keyboard.type("/chat");
     await page.waitForTimeout(400);
@@ -566,8 +577,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     // Spec: PAGE-6
     await page.goto(url);
     await page.waitForTimeout(1200);
-    await page.locator(".bn-editor p").last().click();
-    await page.keyboard.press("End");
+    await caretAtEnd(page.locator(".bn-editor p").last());
     for (let i = 1; i <= 40; i++) {
       await page.keyboard.press("Enter");
       await page.keyboard.type(`Line ${i}`);
@@ -864,12 +874,12 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     // Spec: LNK-4, LNK-5, LNK-6
     await page.goto(url);
     await page.waitForTimeout(1200);
-    await page.locator(".bn-editor h1").click();
-    await page.keyboard.press("End");
+    await caretAtEnd(page.locator(".bn-editor h1"));
     await page.keyboard.press("Enter");
     await page.keyboard.type("Read @Attention");
     await page.waitForTimeout(800);
-    await page.keyboard.press("Enter");
+    // The page the assistant discussion made above matches too; choose the paper.
+    await page.locator(".bn-suggestion-menu").getByText("Attention Is All You Need", { exact: true }).click();
     await page.waitForTimeout(1500);
     check("a link to a library item shows its title", (await page.locator(".library-link").allInnerTexts()).join() === "Attention Is All You Need");
     const linking = (await q(`SELECT id, content FROM blocks WHERE deleted_at IS NULL AND content LIKE '%libraryLink%'`))[0];
@@ -879,14 +889,14 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.waitForTimeout(800);
     const offered = await page.locator(".bn-suggestion-menu").innerText().catch(() => "");
     if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "link-menu.png") });
-    check("the link menu names the pages that link to an item already", offered.includes("linked from Simple types"), offered);
+    check("the link menu names the pages that link to an item already", /linked from [^\n]*Simple types/.test(offered), offered);
     await page.keyboard.press("Escape");
     await page.waitForTimeout(1200);
     await page.goto(APP + "/library/" + arx?.id + "?view=pdf");
     await page.locator(".item-linked-from").waitFor({ timeout: 5000 }).catch(() => undefined);
     check("an item lists the pages that link to it", (await page.locator(".item-linked-from").innerText().catch(() => "")).includes("Simple types"));
     if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "linked-from.png") });
-    await page.locator(".item-linked-from a").first().click();
+    await page.locator(".item-linked-from a", { hasText: "Simple types" }).first().click();
     await page.waitForURL(/\/page\//);
     check("and opens the page at the linking block", page.url() === `${url}#${linking?.id}`, page.url());
     // Spec: SYN-26
@@ -1475,7 +1485,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.locator(".summarize-items label").nth(0).click();
     await page.locator(".summarize-items label").nth(1).click();
     await page.getByRole("radio", { name: "5 min", exact: true }).click();
-    await page.getByRole("button", { name: "Record summary" }).click();
+    await page.getByRole("button", { name: "Create AI summary" }).click();
     await page.waitForURL(/\/audio\/recording_/, { timeout: 10000 });
     await page.waitForTimeout(2000);
     const sum = (await q("SELECT id, title, kind, minutes, items, script, status, provenance FROM recordings WHERE kind = 'summary'"))[0];
@@ -1659,11 +1669,11 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.locator(".quote-add-attr").click();
     await page.locator(".quote-attr-input").waitFor({ timeout: 3000 });
     await page.keyboard.type("Vaswani et al., @Attention");
-    await page.locator(".quote-link-menu .quote-link-option", { hasText: "Attention Is All You Need" }).waitFor({ timeout: 4000 });
-    await page.keyboard.press("Enter");
-    await page.keyboard.type("and @Simple");
-    await page.locator(".quote-link-menu .quote-link-option", { hasText: "Simple types" }).waitFor({ timeout: 4000 });
-    await page.keyboard.press("Enter");
+    // A page made above ("Notes on Attention Is All You Need") matches too; choose the paper.
+    const linkOption = (title) => page.locator(".quote-link-menu .quote-link-option", { has: page.locator(".quote-link-title", { hasText: new RegExp(`^${title}$`) }) });
+    await linkOption("Attention Is All You Need").click({ timeout: 4000 });
+    await page.keyboard.type(" and @Simple");
+    await linkOption("Simple types").click({ timeout: 4000 });
     await page.keyboard.press("Enter");
     await page.waitForTimeout(1200);
     const attrRow = (await q("SELECT id, props FROM blocks WHERE deleted_at IS NULL AND type = 'quote'"))[0];
@@ -1740,6 +1750,8 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.keyboard.press("Enter");
     await page.keyboard.type("$$ ");
     await page.locator(".math-block-input").waitFor({ timeout: 3000 });
+    // It takes the focus a moment after it opens (past the space that opened it).
+    await page.waitForFunction(() => document.activeElement?.classList.contains("math-block-input"), null, { timeout: 3000 }).catch(() => undefined);
     await page.keyboard.type("P(A \\mid B) = \\frac{P(B \\mid A) P(A)}{P(B)}");
     check(
       "typing `$$ ` opens a display maths editor with a live KaTeX preview",
@@ -1788,7 +1800,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     );
     await page.locator(".checklist-box").first().click();
     await page.waitForTimeout(1200);
-    const toggledRow = (await q("SELECT props FROM blocks WHERE id = ?", [checklistRows[0].id]))[0];
+    const toggledRow = (await q(`SELECT props FROM blocks WHERE id = '${checklistRows[0]?.id}'`))[0];
     check(
       "clicking a checklist checkbox toggles its checked state and persists it",
       JSON.parse(toggledRow?.props ?? "{}").checked === true &&

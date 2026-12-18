@@ -660,15 +660,15 @@ if (import.meta.main) {
           return Response.json({ ok: null }, { headers: cors });
         }
         // Spec: AUD-18
-        // A chapter made now: its chunks written, its passages spoken.
-        if (cmd === "audio_make_chapter") {
+        // A chapter made now, or a section's chapters (itself and those within it): their chunks written, their passages spoken.
+        if (cmd === "audio_make_chapter" || cmd === "audio_make_chapters") {
           const id = String(args["id"]);
-          const chapter = z.number().parse(args["chapter"]);
+          const chapters = cmd === "audio_make_chapter" ? [z.number().parse(args["chapter"])] : z.array(z.number()).parse(args["chapters"]);
           const row = z.object({ script: z.string(), voice: z.string(), speech_model: z.string() }).parse(db.query("SELECT script, voice, speech_model FROM recordings WHERE id = ?").get(id));
           const script = ScriptSchema.parse(parseJson(row.script));
           const webm = new Uint8Array(readFileSync(new URL("tests/browser/fixtures/speech.webm", root)));
           const prompt = readFileSync(new URL("src-tauri/src/audio/verbatim.md", root), "utf8");
-          (script.chapters[chapter]?.chunks ?? []).forEach((k, i) => {
+          for (const chapter of chapters) (script.chapters[chapter]?.chunks ?? []).forEach((k, i) => {
             if (k.passages === null) {
               chatRequests.push({ model: "anthropic/claude-haiku-5.5", messages: [{ role: "system", content: prompt }, { role: "user", content: k.source ?? "" }], max_tokens: 16000 });
               const answer = z.object({ paragraphs: z.array(z.string()) }).safeParse(modelAnswer);

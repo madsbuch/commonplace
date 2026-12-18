@@ -39,9 +39,10 @@ export function MathBlock(props: {
 
   useEffect(() => {
     if (!editing || !shouldFocusRef.current) return;
-    shouldFocusRef.current = false;
     // Defer past the triggering Enter/Space keydown so it doesn't insert into the textarea.
+    // The flag is cleared once focused: an effect cleaned up before its timer (StrictMode runs it twice) must leave it set.
     const t = setTimeout(() => {
+      shouldFocusRef.current = false;
       const el = areaRef.current;
       if (el) {
         el.focus();
