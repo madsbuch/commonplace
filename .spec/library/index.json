@@ -3,7 +3,7 @@
   "title": "Library",
   "summary": "The papers, books and blog posts the author reads, in the app.",
   "order": 2,
-  "description": "What the book draws on sits next to it: papers, books and blog posts, each a PDF, a text or both, with a few details, readable on every device.",
+  "description": "What the book draws on sits next to it: papers, books and blog posts, each a PDF, a text or both (a text may come from an EPUB), with a few details, readable on every device.",
   "stories": [
     {
       "id": "US-10",
@@ -92,12 +92,25 @@
         "#LIB-34",
         "#LIB-35"
       ]
+    },
+    {
+      "id": "US-43",
+      "as": "an author who reads books that come as EPUBs",
+      "want": "to add an EPUB to the library as I add a PDF",
+      "soThat": "it reads as text that fits the screen on every device, with its chapters as its contents",
+      "requirements": [
+        "#LIB-2",
+        "#LIB-37",
+        "#LIB-38",
+        "#LIB-39",
+        "#LIB-40"
+      ]
     }
   ],
   "requirements": [
     {
       "id": "LIB-1",
-      "text": "The library holds papers, books and blog posts, each with a PDF, an HTML version, or both; discussion threads, each with its comments; and AI summaries of works, each as a readable HTML document with its provenance and audio.",
+      "text": "The library holds papers, books and blog posts, each with a PDF, an HTML version, or both, and the EPUB it was added from, if it was; discussion threads, each with its comments; and AI summaries of works, each as a readable HTML document with its provenance and audio.",
       "history": [
         {
           "version": 1,
@@ -116,13 +129,28 @@
           "text": "The library holds papers, books and blog posts, each with a PDF, an HTML version, or both, and discussion threads, each with its comments.",
           "reason": "AI summaries are first-class readable documents in the library so they share ToC navigation, search, and @-linking alongside primary works.",
           "date": "2026-12-12"
+        },
+        {
+          "version": 4,
+          "text": "The library holds papers, books and blog posts, each with a PDF, an HTML version, or both; discussion threads, each with its comments; and AI summaries of works, each as a readable HTML document with its provenance and audio.",
+          "reason": "The author reads books, and some papers and posts, that come as EPUBs (DRM-free ones from publishers, Project Gutenberg, Standard Ebooks); a PDF of one reads worse on a phone, or there isn't one.",
+          "date": "2026-12-18"
         }
       ],
-      "version": 4
+      "version": 5
     },
     {
       "id": "LIB-2",
-      "text": "The author adds an item to the library by uploading a PDF of at most `library.max-file-size`."
+      "text": "The author adds an item to the library by uploading a PDF or an EPUB of at most `library.max-file-size`.",
+      "history": [
+        {
+          "version": 1,
+          "text": "The author adds an item to the library by uploading a PDF of at most `library.max-file-size`.",
+          "reason": "The author reads books, and some papers and posts, that come as EPUBs (DRM-free ones from publishers, Project Gutenberg, Standard Ebooks); a PDF of one reads worse on a phone, or there isn't one.",
+          "date": "2026-12-18"
+        }
+      ],
+      "version": 2
     },
     {
       "id": "LIB-3",
@@ -166,7 +194,16 @@
     },
     {
       "id": "LIB-8",
-      "text": "The author can remove an item, and its PDF with it, from the library."
+      "text": "The author can remove an item, and its files (its PDF or EPUB, and its HTML version) with it, from the library.",
+      "history": [
+        {
+          "version": 1,
+          "text": "The author can remove an item, and its PDF with it, from the library.",
+          "reason": "An item can now hold an EPUB, and removing the item must take that with it, as it does the PDF.",
+          "date": "2026-12-18"
+        }
+      ],
+      "version": 2
     },
     {
       "id": "LIB-9",
@@ -312,16 +349,22 @@
     },
     {
       "id": "LIB-30",
-      "text": "On a phone, the author can share to the app from any other app: a web address, or one or more PDFs. Each is added to the library as if the author had added it there (an address by the Hacker News thread's address in what's shared, else its first web address or arXiv number), the library shows it being added, and a single item opens once it's in.",
+      "text": "On a phone, the author can share to the app from any other app: a web address, or one or more PDFs or EPUBs. Each is added to the library as if the author had added it there (an address by the Hacker News thread's address in what's shared, else its first web address or arXiv number), the library shows it being added, and a single item opens once it's in.",
       "history": [
         {
           "version": 1,
           "text": "On a phone, the author can share to the app from any other app: a web address, or one or more PDFs. Each is added to the library as if the author had added it there (an address by the first web address or arXiv number in what's shared), the library shows it being added, and a single item opens once it's in.",
           "reason": "What's shared from Hacker News can carry the article's address beside the thread's; the author shares the discussion, so the thread's address wins.",
           "date": "2026-11-25"
+        },
+        {
+          "version": 2,
+          "text": "On a phone, the author can share to the app from any other app: a web address, or one or more PDFs. Each is added to the library as if the author had added it there (an address by the Hacker News thread's address in what's shared, else its first web address or arXiv number), the library shows it being added, and a single item opens once it's in.",
+          "reason": "EPUBs are added like PDFs, and they're often on the phone already, in a browser's downloads or a store's app; sharing one should add it as sharing a PDF does.",
+          "date": "2026-12-18"
         }
       ],
-      "version": 2,
+      "version": 3,
       "related": [
         "#LIB-2",
         "#LIB-23",
@@ -377,6 +420,41 @@
         "#LIB-28",
         "#LIB-31"
       ]
+    },
+    {
+      "id": "LIB-37",
+      "text": "An EPUB the author adds becomes the item's HTML version: its chapters in the EPUB's reading order, with their figures and maths. The EPUB's own table of contents is the item's contents, each entry going to the place in the text it names.",
+      "related": [
+        "#LIB-24",
+        "#LIB-25",
+        "#LIB-27",
+        "#LIB-14"
+      ]
+    },
+    {
+      "id": "LIB-38",
+      "text": "The EPUB an item was added from is kept with it, stored in the database and synced to the book's devices as a PDF is.",
+      "related": [
+        "#LIB-7",
+        "#LIB-37"
+      ]
+    },
+    {
+      "id": "LIB-39",
+      "text": "An EPUB's title, authors and year come from its own metadata where it gives them, standing over what the model reads; the model reads the beginning of its text for the rest, and the item may be of any kind in `library.kinds` the model finds. Where no model can be asked, the EPUB's metadata stands.",
+      "related": [
+        "#LIB-4",
+        "#LIB-9",
+        "#LIB-12"
+      ]
+    },
+    {
+      "id": "LIB-40",
+      "text": "An EPUB locked with DRM is refused: nothing is added, and the library says the book is locked and can't be read in the app. An EPUB whose only lock is on its fonts is added, without those fonts.",
+      "related": [
+        "#LIB-2",
+        "#LIB-30"
+      ]
     }
   ],
   "values": [
@@ -426,7 +504,7 @@
       "type": "number",
       "value": 100,
       "unit": "MB",
-      "description": "The largest PDF the library takes, so one file always fits a sync message."
+      "description": "The largest PDF or EPUB the library takes, so one file always fits a sync message."
     },
     {
       "id": "library.details-model",
