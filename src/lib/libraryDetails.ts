@@ -13,7 +13,7 @@ import { getItem, hasFile, isKind, LIBRARY_TABLES, readFile, readHtml, updateIte
 import { hostOf } from "./webModel";
 import { notifyTablesChanged } from "./live";
 import { chatJson, errorMessage } from "./openrouter";
-import { DETAILS_FORMAT, detailsMessages, parseDetails, type PostDetails } from "./libraryDetailsModel";
+import { DETAILS_FORMAT, detailsMessages, EPUB_DETAILS_FORMAT, parseDetails, type EpubGiven, type PostDetails } from "./libraryDetailsModel";
 import { openPdf, type OpenPdf } from "./pdf";
 import { itemAuthors, setItemAuthors } from "./people";
 import { splitAuthors } from "./peopleModel";
@@ -117,9 +117,10 @@ async function fallBack(itemId: string, metadataAuthors: string | null): Promise
  */
 export async function readDetails(
   itemId: string,
-  opts: { bytes?: Uint8Array; text?: string; metadataAuthors?: string | null; known?: KnownDetails; post?: PostDetails } = {},
+  opts: { bytes?: Uint8Array; text?: string; metadataAuthors?: string | null; known?: KnownDetails; post?: PostDetails; epub?: EpubGiven } = {},
 ): Promise<boolean> {
-  const metadataAuthors = opts.metadataAuthors ?? null;
+  let metadataAuthors = opts.metadataAuthors ?? null;
+  let epub = opts.epub;
   const key = await getApiKey();
   if (!key) {
     setStatus(itemId, { state: "no-key" });
@@ -131,7 +132,9 @@ export async function readDetails(
   const item = await getItem(itemId);
   // Spec: LIB-28
   // A post stays a post, its title as it stands, when it's read again.
-  const post = opts.post ?? (item?.kind === "post" ? { title: item.title, authors: [], year: null, site: hostOf(item.filename) } : undefined);
+  // An EPUB the model took for a post is read as an EPUB again (LIB-39): only a post read from its address has a site.
+  const post =
+    opts.post ?? (item?.kind === "post" && /^https?:\/\//i.test(item.filename) ? { title: item.title, authors: [], year: null, site: hostOf(item.filename) } : undefined);
   // Spec: WORK-1, DIAG-1
   const work = beginWork("library", `Reading the details of “${item?.title ?? itemId}”`);
   try {
@@ -145,6 +148,13 @@ export async function readDetails(
       // No PDF: the HTML version's text.
       const html = await readHtml(itemId);
       if (html === null) throw new Error("Neither its PDF nor its text is on this device yet.");
+      // Spec: LIB-39
+      // Read again, what the EPUB it came from says of itself still stands.
+      if (!epub && !post) {
+        const { itemEpubDetails } = await import("./epub");
+        epub = (await itemEpubDetails(itemId)) ?? undefined;
+        if (epub && epub.authors.length > 0) metadataAuthors = epub.authors.join(", ");
+      }
       const { textOf } = await import("./paperHtml");
       pages = { text: textOf(new DOMParser().parseFromString(html, "text/html").body).slice(0, MAX_TEXT) };
     } else {
@@ -156,24 +166,27 @@ export async function readDetails(
         pdf.close();
       }
     }
-    const raw = await chatJson(key, await getDetailsModel(), detailsMessages(pages, opts.known, post), DETAILS_FORMAT, { feature: "library_details" });
+    const raw = await chatJson(key, await getDetailsModel(), detailsMessages(pages, opts.known, post, epub), epub ? EPUB_DETAILS_FORMAT : DETAILS_FORMAT, {
+      feature: "library_details",
+    });
     const details = parseDetails(raw);
     if (!(await getItem(itemId))) return false;
-    // Spec: LIB-23, LIB-28
-    // What arXiv says, or what a post's page gives of itself, stands over what the model read.
+    // Spec: LIB-23, LIB-28, LIB-39
+    // What arXiv says, what a post's page or an EPUB's metadata gives of itself, stands over what the model read.
     const known = opts.known;
+    const title = epub?.title ?? details.title.trim();
     await updateItem(itemId, {
       ...(known
         ? { title: known.title, year: known.year }
         : post
           ? { title: post.title, year: post.year ?? details.year }
-          : details.title.trim()
-            ? { title: details.title.trim(), year: details.year }
+          : title
+            ? { title, year: epub?.year ?? details.year }
             : { year: details.year }),
       ...(isKind(details.kind) && !known && !post ? { kind: details.kind } : {}),
     });
     // Those authors stand; the model gives their institutions when it read the same authors.
-    const given = known?.authors ?? (post && post.authors.length > 0 ? post.authors : null);
+    const given = known?.authors ?? (post && post.authors.length > 0 ? post.authors : null) ?? (epub && epub.authors.length > 0 ? epub.authors : null);
     const authors = given
       ? given.map((name, i) => ({
           name,

@@ -163,8 +163,18 @@ async fn the_library_people_recordings_and_threads() {
     assert_eq!(ask(c, json!({ "op": "comments", "itemId": "lib_1" })).0[0]["first_seen_at"], at);
     assert_eq!(ask(c, json!({ "op": "texts", "itemId": "lib_1" })).0, json!([{ "comment_id": "lib_1.2", "text": "hi", "seen_at": at }]));
     assert_eq!(ask(c, json!({ "op": "find_thread", "site": "hn", "storyId": "1" })).0, "lib_1");
+    // Spec: LIB-8
+    // The EPUB it was added from goes with it.
+    {
+        use crate::schema::library_epubs;
+        use diesel::prelude::*;
+        diesel::insert_into(library_epubs::table)
+            .values((library_epubs::item_id.eq("lib_1"), library_epubs::data.eq(b"PK".to_vec())))
+            .execute(c)
+            .unwrap();
+    }
     let (_, changed) = ask(c, json!({ "op": "remove_item", "id": "lib_1" }));
-    for t in ["library_items", "library_html", "threads", "thread_comments", "thread_comment_versions"] {
+    for t in ["library_items", "library_html", "library_epubs", "threads", "thread_comments", "thread_comment_versions"] {
         assert!(changed.iter().any(|c| c == t), "{t} in {changed:?}");
     }
 }

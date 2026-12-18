@@ -115,9 +115,11 @@ pub fn retitle(c: &mut SqliteConnection, id: &str, title: &str, was: &str, at: &
         .execute(c)
 }
 
-/// An item and what's kept with it: its PDF, its HTML version, extracted text, embeddings, a thread's comments.
+// Spec: LIB-8
+/// An item and what's kept with it: its PDF or EPUB, its HTML version, extracted text, embeddings, a thread's comments.
 pub fn remove_item(c: &mut SqliteConnection, id: &str) -> QueryResult<()> {
     diesel::delete(library_files::table.find(id)).execute(c)?;
+    diesel::delete(library_epubs::table.find(id)).execute(c)?;
     diesel::delete(library_html::table.find(id)).execute(c)?;
     diesel::delete(library_text::table.find(id)).execute(c)?;
     diesel::delete(library_embeddings::table.find(id)).execute(c)?;

@@ -127,6 +127,13 @@
       "when": 1797281284106,
       "tag": "0017_pins",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797592833043,
+      "tag": "0018_library_epubs",
+      "breakpoints": true
     }
   ]
 }

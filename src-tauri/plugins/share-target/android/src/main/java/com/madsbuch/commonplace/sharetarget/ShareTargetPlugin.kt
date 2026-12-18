@@ -27,8 +27,9 @@ private class Shared(val text: String?, val subject: String?, val files: List<Ur
 
 /**
  * What other apps share to this one (LIB-30). The share sheet starts the
- * app's activity with ACTION_SEND (text/plain or application/pdf) or
- * ACTION_SEND_MULTIPLE (PDFs); the filters are in the app's manifest
+ * app's activity with ACTION_SEND (text/plain, application/pdf or
+ * application/epub+zip) or
+ * ACTION_SEND_MULTIPLE (PDFs and EPUBs); the filters are in the app's manifest
  * (scripts/android-share.mjs). The activity is singleTask, so a share while
  * the app runs arrives as a new intent. Shares wait here until the frontend
  * takes them: it asks when it starts, when the app comes to the front, and

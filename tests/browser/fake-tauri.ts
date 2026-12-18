@@ -11,6 +11,7 @@ import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import { parseJson, ScriptSchema } from "../../src/lib/schemas";
 import { detectImageType, MAX_IMAGE_BYTES } from "../../src/lib/imageModel";
@@ -64,6 +65,49 @@ export async function startStore(path: string): Promise<(request: unknown) => Pr
   // The first answer means the database is open and migrated.
   await call({ op: "chats" });
   return call;
+}
+
+// Spec: LIB-37
+/** The files of a zip, as Rust's `zip` reads them: stored or deflated, by the central directory. */
+export function unzip(bytes: Uint8Array): { name: string; data: Uint8Array }[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65_557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) throw new Error("the file isn't an EPUB: not a zip");
+  const count = view.getUint16(end + 10, true);
+  let at = view.getUint32(end + 16, true);
+  const out: { name: string; data: Uint8Array }[] = [];
+  for (let n = 0; n < count; n++) {
+    const method = view.getUint16(at + 10, true);
+    const size = view.getUint32(at + 20, true);
+    const nameLength = view.getUint16(at + 28, true);
+    const skip = view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    const local = view.getUint32(at + 42, true);
+    const name = new TextDecoder().decode(bytes.slice(at + 46, at + 46 + nameLength));
+    const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+    const packed = bytes.slice(start, start + size);
+    out.push({ name, data: method === 0 ? packed : new Uint8Array(inflateRawSync(packed)) });
+    at += 46 + nameLength + skip;
+  }
+  return out;
+}
+
+/** What's inside an EPUB, as `epub_unpack` hands it over (src-tauri/src/library.rs). */
+function epubEntries(bytes: Uint8Array): { path: string; text: string | null; data: string | null }[] {
+  const files = unzip(bytes);
+  if (!files.some((f) => f.name === "META-INF/container.xml")) throw new Error("the file isn't an EPUB: it has no META-INF/container.xml");
+  return files.flatMap((f) => {
+    const ext = f.name.split(".").pop()?.toLowerCase() ?? "";
+    if (f.name.endsWith("/")) return [];
+    if (["xhtml", "html", "htm", "xml", "opf", "ncx", "svg", "lcpl"].includes(ext)) return [{ path: f.name, text: new TextDecoder().decode(f.data), data: null }];
+    if (["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp"].includes(ext)) return [{ path: f.name, text: null, data: Buffer.from(f.data).toString("base64") }];
+    return [];
+  });
 }
 
 /** The book's database, as the fake's own stand-ins for Rust write to it beside the store. */
@@ -456,6 +500,22 @@ if (import.meta.main) {
           );
           if (!row) return Response.json({ err: "item has no PDF on this device" }, { headers: cors });
           return Response.json({ ok: Buffer.from(row.data).toString("base64") }, { headers: cors });
+        }
+        // Spec: LIB-37, LIB-38
+        if (cmd === "epub_unpack") {
+          return Response.json({ ok: epubEntries(Uint8Array.from(Buffer.from(String(args["data"]), "base64"))) }, { headers: cors });
+        }
+        if (cmd === "library_save_epub") {
+          const bytes = Uint8Array.from(Buffer.from(String(args["data"]), "base64"));
+          epubEntries(bytes);
+          db.query("INSERT OR REPLACE INTO library_epubs (item_id, data) VALUES (?, ?)").run(String(args["itemId"]), bytes);
+          return Response.json({ ok: null }, { headers: cors });
+        }
+        if (cmd === "library_epub_unpack") {
+          const row = z.object({ data: z.instanceof(Uint8Array) }).optional().parse(
+            db.query("SELECT data FROM library_epubs WHERE item_id = ?").get(String(args["itemId"])) ?? undefined,
+          );
+          return Response.json({ ok: row ? epubEntries(row.data) : null }, { headers: cors });
         }
         if (cmd === "image_save") {
           const id = String(args["id"] ?? "");

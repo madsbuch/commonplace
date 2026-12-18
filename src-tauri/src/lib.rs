@@ -62,6 +62,7 @@ pub(crate) fn migrations() -> Vec<db::Migration> {
         db::Migration { version: 16, description: "library_search", sql: include_str!("../migrations/0015_library_search.sql") },
         db::Migration { version: 17, description: "block_images", sql: include_str!("../migrations/0016_block_images.sql") },
         db::Migration { version: 18, description: "pins", sql: include_str!("../migrations/0017_pins.sql") },
+        db::Migration { version: 19, description: "library_epubs", sql: include_str!("../migrations/0018_library_epubs.sql") },
     ]
 }
 
@@ -126,6 +127,30 @@ async fn library_save_file(app: tauri::AppHandle, item_id: String, media_type: S
 async fn library_read_file(app: tauri::AppHandle, item_id: String) -> Result<String, String> {
     let bytes = library::read(&db_pool(&app).await?, &item_id).await?;
     Ok(library::encode(&bytes))
+}
+
+// Spec: LIB-38
+/// Keeps the EPUB a library item was added from, sent as base64.
+#[tauri::command]
+async fn library_save_epub(app: tauri::AppHandle, item_id: String, data: String) -> Result<(), String> {
+    let bytes = library::decode(&data)?;
+    library::save_epub(&db_pool(&app).await?, &item_id, &bytes).await
+}
+
+// Spec: LIB-37
+/// What's inside an EPUB, sent as base64, for its HTML version.
+#[tauri::command]
+async fn epub_unpack(data: String) -> Result<Vec<library::EpubEntry>, String> {
+    let bytes = library::decode(&data)?;
+    tauri::async_runtime::spawn_blocking(move || library::unpack_epub(&bytes)).await.map_err(|e| e.to_string())?
+}
+
+// Spec: LIB-39
+/// What's inside the EPUB a library item was added from; null when this device doesn't have it.
+#[tauri::command]
+async fn library_epub_unpack(app: tauri::AppHandle, item_id: String) -> Result<Option<Vec<library::EpubEntry>>, String> {
+    let Some(bytes) = library::read_epub(&db_pool(&app).await?, &item_id).await? else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || library::unpack_epub(&bytes).map(Some)).await.map_err(|e| e.to_string())?
 }
 
 // ---------------------------------------------------------------------------
@@ -882,6 +907,9 @@ pub fn run() {
             sync_remove_device,
             library_save_file,
             library_read_file,
+            library_save_epub,
+            epub_unpack,
+            library_epub_unpack,
             image_save,
             image_read,
             audio_listen,

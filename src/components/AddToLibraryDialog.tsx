@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Modal dialog for adding a library item directly from a page (or quote
 // attribution) without leaving it (LNK-7): accepts an arXiv ID, web/PDF URL,
-// Hacker News thread URL, or one or more PDF/HTML files (picked or dropped).
+// Hacker News thread URL, or one or more PDF/EPUB/HTML files (picked or dropped).
 // ---------------------------------------------------------------------------
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +16,7 @@ import {
 } from "../lib/libraryImportModel";
 
 // Spec: LNK-7
-/** Adds a paper, post, thread, or PDF/HTML file to the library and returns its id(s) to link inline. */
+/** Adds a paper, post, thread, or PDF/EPUB/HTML file to the library and returns its id(s) to link inline. */
 export function AddToLibraryDialog(props: {
   initialAddress?: string;
   onAdded: (itemIds: string[]) => void;
@@ -190,7 +190,7 @@ export function AddToLibraryDialog(props: {
           disabled={busy !== null}
           onClick={() => fileInputRef.current?.click()}
         >
-          Add PDF or HTML file…
+          Add PDF, EPUB or HTML file…
         </button>
         <input
           ref={fileInputRef}
@@ -204,7 +204,7 @@ export function AddToLibraryDialog(props: {
             void addFiles(files);
           }}
         />
-        <p className="library-add-hint muted">Or drop PDF or HTML files here.</p>
+        <p className="library-add-hint muted">Or drop PDF, EPUB or HTML files here.</p>
         {busy ? (
           <p className="add-library-status muted" aria-live="polite">
             <span className="spinner" aria-hidden /> {busy}

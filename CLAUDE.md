@@ -482,7 +482,8 @@ the transcript (none until it's transcribed). The settings route is
 - Papers, books and blog posts (`src/lib/library.ts`; kinds `paper`,
   `book`, `post`): details in `library_items`, the PDF's bytes in
   `library_files` (one per item, kept apart so listing never reads
-  megabytes). Both sync; removing an item deletes both rows.
+  megabytes), the EPUB an item was added from in `library_epubs`. All sync;
+  removing an item deletes its rows.
 - The bytes go through Rust (`src-tauri/src/library.rs`) as base64 strings
   both ways (`library_save_file`, `library_read_file`): IPC can only pass
   JSON, and raw IPC bodies (`invoke(cmd, bytes)`,
@@ -542,6 +543,29 @@ the transcript (none until it's transcribed). The settings route is
   title; on a phone, reading down as text steps everything around it aside,
   as the PDF viewer does (`pdf-reading`). The assistant reads it a section at
   a time (`read_section`, maths as `$LaTeX$`) and gets the section in view.
+- EPUBs (LIB-37 to LIB-40; `src/lib/epub.ts`, pure parts in
+  `epubModel.ts`): added like a PDF (picked, dropped or shared), as a
+  `book` until the model says otherwise (it may say `post`). Rust unzips
+  (`epub_unpack` in `src-tauri/src/library.rs`: markup as text, pictures as
+  base64; fonts, style sheets and the rest not handed over); the frontend
+  reads the package (`META-INF/container.xml` → the OPF: metadata, manifest,
+  spine) and joins the spine's chapters into one `article.epub-book`, a
+  `section.epub-chapter#c<i>` each, ids made `c<i>-<id>` and links between
+  chapters pointed at them, pictures as `data:` URLs, all through
+  `sanitizePaper`; that's the item's HTML version (`library_html`), and the
+  EPUB itself is kept (`library_save_epub`). Its own contents (EPUB 3's
+  `toc` nav, else the NCX; else each chapter's first heading) become empty
+  marks, `span.epub-mark#toc-<n>` with `data-toc-depth` and
+  `data-toc-title`, placed where each entry points: `sectionsOf` takes
+  marks over sections and headings, and `hasSections` is false for them, so
+  the reader, the assistant and listening (a mark to the next, `between`)
+  work as for a post. Its metadata's title, authors (creators whose role is
+  `aut`, or all where none says) and year stand over the model's, also when
+  details are read again (`itemEpubDetails`, `library_epub_unpack`). Locked
+  (`isLocked`: anything but fonts encrypted, or an LCP or FairPlay licence)
+  is refused before anything is written. The browser checks make their
+  EPUBs (`tests/browser/epub-fixture.cjs`) and the fake Tauri layer unzips
+  them as Rust would.
 - Adding from arXiv (`src/lib/arxiv.ts`, pure parsing in `arxivModel.ts`):
   an identifier in any form, arXiv's Atom listing (its title, authors and
   year stand over what the model reads; the model adds institutions only
@@ -585,8 +609,9 @@ the transcript (none until it's transcribed). The settings route is
   shell until rendered) and serves a PDF at
   `papers.example.com/files/on-loops.pdf` and behind a GitHub file page.
 - Sharing to the app (LIB-30): on Android the app is in the share sheet for
-  text (a web address) and PDFs. `scripts/android-share.mjs` adds the
-  filters (`SEND` text/plain and application/pdf, `SEND_MULTIPLE` PDFs) to
+  text (a web address), PDFs and EPUBs. `scripts/android-share.mjs` adds the
+  filters (`SEND` text/plain, application/pdf and application/epub+zip,
+  `SEND_MULTIPLE` PDFs and EPUBs) to
   the generated manifest's main activity, so a share reaches the running app
   as a new intent (it's singleTask) with the grant to read its files; CI runs
   it after `tauri android init`, beside the signing and icons scripts.

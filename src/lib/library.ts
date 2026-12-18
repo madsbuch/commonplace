@@ -1,11 +1,11 @@
 // ---------------------------------------------------------------------------
 // The library: papers, books and blog posts, each a PDF, an HTML version or
 // both, with a few details. The details live in `library_items`; the PDF's bytes in
-// `library_files` and the HTML in `library_html`, kept apart so listing the
-// library never reads megabytes. Both sync like the rest of the
-// database (LIB-7). The bytes go through Rust commands (src-tauri/src/
-// library.rs) as base64: IPC passes JSON values, and raw IPC bodies don't
-// reach Rust on Android.
+// `library_files`, the HTML in `library_html` and the EPUB an item was added
+// from in `library_epubs`, kept apart so listing the library never reads
+// megabytes. All sync like the rest of the database (LIB-7, LIB-38). The
+// bytes go through Rust commands (src-tauri/src/library.rs) as base64: IPC
+// passes JSON values, and raw IPC bodies don't reach Rust on Android.
 // ---------------------------------------------------------------------------
 
 import { invoke } from "@tauri-apps/api/core";
@@ -15,6 +15,7 @@ import { newId } from "./ids";
 import { parseCommandFlag, parseOptionalId, parseToc, type TocEntry } from "./schemas";
 import { notifyTablesChanged } from "./live";
 import { removeItemAuthors } from "./people";
+import { isEpubFile } from "./epubModel";
 import { summaryRecordingId } from "./summaryHtml";
 
 // Spec: LIB-3
@@ -41,7 +42,7 @@ export const MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024;
 /** A PDF this long or longer is guessed to be a book when added (the author can change it). */
 const BOOK_PAGES = 120;
 
-export const LIBRARY_TABLES = ["library_items", "library_files", "library_html"] as const;
+export const LIBRARY_TABLES = ["library_items", "library_files", "library_html", "library_epubs"] as const;
 
 const ItemSchema = z
   .object({
@@ -106,14 +107,14 @@ function isHtml(file: File): boolean {
 
 /** Why `file` can't be added, or null. */
 export function problemWith(file: File): string | null {
-  if (!isPdf(file) && !isHtml(file)) return `${file.name} is neither a PDF nor an HTML file.`;
+  if (!isPdf(file) && !isHtml(file) && !isEpubFile(file)) return `${file.name} isn't a PDF, an EPUB or an HTML file.`;
   if (file.size > MAX_FILE_BYTES) return `${file.name} is larger than ${MAX_FILE_MB} MB.`;
   return null;
 }
 
 /** "Some Paper.pdf" → "Some Paper". */
 function fromFilename(name: string): string {
-  return name.replace(/\.(pdf|html?)$/i, "").replace(/[_]+/g, " ").trim() || "Untitled";
+  return name.replace(/\.(pdf|epub|html?)$/i, "").replace(/[_]+/g, " ").trim() || "Untitled";
 }
 
 /** Details known before the model reads anything (arXiv's listing). */
@@ -228,15 +229,58 @@ async function addHtmlFile(file: File): Promise<string> {
   return id;
 }
 
+// Spec: LIB-2, LIB-37, LIB-38, LIB-39, LIB-40
+/**
+ * Adds an EPUB as an item of its own: its HTML version made from it, the
+ * EPUB itself kept beside it, its details from its metadata, the model
+ * reading the rest. A locked one is refused, and nothing is added.
+ */
+async function addEpubFile(file: File): Promise<string> {
+  const data = await base64Of(file);
+  const { convertEpub, unpackEpub } = await import("./epub");
+  // Spec: LIB-40
+  // A locked one fails here, saying so, before anything is written.
+  const book = convertEpub(await unpackEpub(data), MAX_FILE_BYTES);
+  const id = newId("library_items");
+  const at = nowIso();
+  // The files first: a device that syncs the item before them shows them as on their way.
+  await invoke("library_save_epub", { itemId: id, data });
+  await saveHtml(id, book.html, null);
+  await store({
+    op: "add_item",
+    item: {
+      id,
+      kind: "book",
+      title: book.title ?? fromFilename(file.name),
+      authors: book.authors.join(", "),
+      year: book.year,
+      filename: file.name,
+      fileSize: file.size,
+      pages: null,
+      toc: JSON.stringify(book.toc),
+      arxivId: null,
+      addedAt: at,
+      updatedAt: at,
+    },
+  });
+  notifyTablesChanged(LIBRARY_TABLES);
+  const epub = { title: book.title, authors: book.authors, year: book.year };
+  void import("./libraryDetails").then(({ readDetails }) =>
+    readDetails(id, { text: book.text, metadataAuthors: book.authors.length > 0 ? book.authors.join(", ") : null, epub }),
+  );
+  return id;
+}
+
 // Spec: LIB-2, LIB-4, LIB-23
 /**
- * Adds a PDF (or an HTML file) to the library, with the details it carries,
+ * Adds a PDF (or an EPUB, or an HTML file) to the library, with the details it carries,
  * and what came with it from elsewhere. Returns the new item's id.
  */
 export async function addFile(file: File, extra: Extra = {}): Promise<string> {
   const problem = problemWith(file);
   if (problem) throw new Error(problem);
   if (isHtml(file)) return addHtmlFile(file);
+  if (isEpubFile(file)) return addEpubFile(file);
   const bytes = new Uint8Array(await file.arrayBuffer());
   // pdf.js loads when first needed, and takes over the buffer it's given: hand it a copy.
   const { openPdf, pdfDetails, pdfOutline } = await import("./pdf");
@@ -307,7 +351,7 @@ export async function updateToc(id: string, toc: readonly TocEntry[]): Promise<v
 }
 
 // Spec: LIB-8
-/** Removes an item and its PDF (or a thread's comments, or an AI summary's recording) from the library, on every device. */
+/** Removes an item and its files, its PDF or EPUB and its HTML version (or a thread's comments, or an AI summary's recording) from the library, on every device. */
 export async function removeItem(id: string): Promise<void> {
   const existing = await getItem(id);
   const summaryRecId = existing ? summaryRecordingId(existing) : null;

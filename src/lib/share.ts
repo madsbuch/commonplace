@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // What other apps share to this one (LIB-30): on Android the share sheet
-// hands the app a web address or PDFs (the share-target plugin, which keeps
+// hands the app a web address, or PDFs or EPUBs (the share-target plugin, which keeps
 // them until taken). They're taken when the app starts, when it comes back
 // to the front, and when the plugin says one arrived, then handed to the
 // Library, which adds each as if it had been typed or uploaded there.

@@ -324,7 +324,7 @@ export default function LibraryPage() {
                     input.current?.click();
                   }}
                 >
-                  Add PDF or HTML file…
+                  Add PDF, EPUB or HTML file…
                 </button>
                 <button
                   type="button"
@@ -392,7 +392,7 @@ export default function LibraryPage() {
       ) : (
         <>
           {items && items.length === 0 ? (
-            <p className="muted library-empty">Nothing here yet. Use Add above, or drop a PDF or HTML file here.</p>
+            <p className="muted library-empty">Nothing here yet. Use Add above, or drop a PDF, EPUB or HTML file here.</p>
           ) : trimmedQuery !== "" && !searching && shownRows.length === 0 ? (
             <p className="muted library-empty">No matching items.</p>
           ) : null}

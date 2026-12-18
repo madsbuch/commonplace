@@ -2,7 +2,7 @@
 // Pure decisions for adding library items from the library screen or from a
 // page (LNK-7, LIB-2, LIB-23, LIB-28, LIB-29, LIB-31): classifying typed
 // inputs (arXiv IDs, Hacker News threads, web/PDF URLs), recognizing library
-// files (PDF/HTML), and positioning inline `@` menu actions cleanly.
+// files (PDF/EPUB/HTML), and positioning inline `@` menu actions cleanly.
 // Kept free of DOM/Tauri imports so unit tests exercise it directly.
 // ---------------------------------------------------------------------------
 
@@ -15,7 +15,8 @@ export type ClassifiedAddress =
   | { kind: "hn"; hnId: number; raw: string }
   | { kind: "web"; url: string; host: string; raw: string };
 
-export const LIBRARY_FILE_ACCEPT = "application/pdf,.pdf,text/html,.html,.htm";
+// Spec: LIB-2
+export const LIBRARY_FILE_ACCEPT = "application/pdf,.pdf,application/epub+zip,.epub,text/html,.html,.htm";
 
 // Spec: LIB-23, LIB-28, LIB-31, LNK-7
 /**
@@ -59,17 +60,15 @@ export function pendingImportLabel(classified: ClassifiedAddress): string {
   return `Adding from ${classified.host}…`;
 }
 
-/** Whether a file looks like a PDF or HTML file accepted by the library. */
+// Spec: LIB-2
+/** Whether a file looks like a PDF, EPUB or HTML file accepted by the library. */
 export function isLibraryFile(file: { type: string; name: string }): boolean {
   const type = file.type.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (type === "application/pdf" || type === "text/html") return true;
-  if (type === "" || type === "application/octet-stream") {
-    return /\.(pdf|html?)$/i.test(file.name);
-  }
-  return /\.(pdf|html?)$/i.test(file.name);
+  if (type === "application/pdf" || type === "text/html" || type === "application/epub+zip") return true;
+  return /\.(pdf|epub|html?)$/i.test(file.name);
 }
 
-/** Collects all PDF and HTML files from a FileList or iterable. */
+/** Collects all PDF, EPUB and HTML files from a FileList or iterable. */
 export function libraryFilesIn(files: ArrayLike<File> | null | undefined): File[] {
   if (!files) return [];
   const out: File[] = [];

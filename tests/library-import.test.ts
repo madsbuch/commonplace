@@ -98,6 +98,9 @@ describe("library file detection on pages", () => {
     expect(isLibraryFile({ type: "application/octet-stream", name: "article.html" })).toBe(true);
     expect(isLibraryFile({ type: "text/html; charset=utf-8", name: "page" })).toBe(true);
     expect(isLibraryFile({ type: "", name: "notes.htm" })).toBe(true);
+    // Spec: LIB-2
+    expect(isLibraryFile({ type: "application/epub+zip", name: "book" })).toBe(true);
+    expect(isLibraryFile({ type: "", name: "Frankenstein.epub" })).toBe(true);
     expect(isLibraryFile({ type: "image/png", name: "diagram.png" })).toBe(false);
     expect(isLibraryFile({ type: "text/plain", name: "notes.txt" })).toBe(false);
 

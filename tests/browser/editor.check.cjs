@@ -10,6 +10,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { makeEpub } = require("./epub-fixture.cjs");
 
 const ROOT = join(__dirname, "..", "..");
 const APP = "http://localhost:1420";
@@ -1004,6 +1005,68 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.waitForTimeout(1500);
     const shared = (await q("SELECT i.id, i.filename, length(f.data) AS pdf FROM library_items i JOIN library_files f ON f.item_id = i.id WHERE i.filename = 'Shared Contents.pdf'"))[0];
     check("a shared PDF is added as uploading it would, and opens", shared?.pdf > 1000 && page.url().includes(shared?.id), JSON.stringify({ shared, url: page.url() }));
+    // Spec: LIB-2, LIB-37, LIB-38, LIB-39
+    // An EPUB, added as a file: its HTML version made from it, the EPUB kept, its metadata standing.
+    await fetch(`${FAKE}/fake-model`, {
+      method: "POST",
+      body: JSON.stringify({ answer: { title: "The model's title", authors: [{ name: "Ada Example", institutions: ["Analytical Society"] }], year: 1999, kind: "book" } }),
+    });
+    await page.goto(APP + "/library");
+    await page.waitForTimeout(600);
+    await page.locator("input[type=file]").setInputFiles({ name: "Of Gears and Levers.epub", mimeType: "application/epub+zip", buffer: makeEpub() });
+    await page.waitForURL(/\/library\/lib_/, { timeout: 15000 });
+    await page.waitForTimeout(2500);
+    const book = (await q("SELECT i.id, i.title, i.authors, i.year, i.kind, i.toc, h.html, length(e.data) AS epub FROM library_items i JOIN library_html h ON h.item_id = i.id JOIN library_epubs e ON e.item_id = i.id WHERE i.filename = 'Of Gears and Levers.epub'"))[0];
+    check("an EPUB is added with its HTML version and the EPUB itself kept", book?.epub > 500 && typeof book?.html === "string", JSON.stringify({ ...book, html: undefined }));
+    check("its title, authors and year come from its metadata, over the model's (its editor isn't an author)", book?.title === "Of Gears and Levers" && book?.year === 1871 && book?.authors === "Ada Example" && book?.kind === "book", JSON.stringify({ ...book, html: undefined, toc: undefined }));
+    const bookAuthors = await q(`SELECT p.name, i.name AS inst FROM authorships s JOIN people p ON p.id = s.person_id LEFT JOIN affiliations a ON a.authorship_id = s.id LEFT JOIN institutions i ON i.id = a.institution_id WHERE s.item_id = '${book?.id}'`);
+    check("with the institutions the model read", bookAuthors.map((a) => `${a.name}/${a.inst}`).join() === "Ada Example/Analytical Society", JSON.stringify(bookAuthors));
+    const bookAsk = JSON.stringify((await (await fetch(`${FAKE}/fake-requests`)).json()).at(-1));
+    check("the model reads the beginning of its text, told what its metadata gives", bookAsk.includes("The beginning of an EPUB") && bookAsk.includes("Of Gears and Levers") && bookAsk.includes("chapter one paragraph one"), bookAsk.slice(0, 300));
+    check("its chapters in reading order, the one that isn't well-formed too", book?.html.indexOf("chapter one paragraph one") < book?.html.indexOf("chapter two paragraph one") && book?.html.indexOf("chapter one") > 0);
+    check("its picture inside it, its maths kept, nothing that runs", book?.html.includes('src="data:image/png;base64,') && book?.html.includes("<math") && !book?.html.includes("<script") && !book?.html.includes("evil"));
+    check("links between its chapters lead inside the text; links out stay", book?.html.includes('href="#c1-fulcrum"') && book?.html.includes('href="#c0-teeth"') && book?.html.includes('href="https://example.com/levers"'));
+    const bookToc = JSON.parse(book?.toc ?? "[]");
+    check(
+      "its own contents are the item's, an entry inside a chapter included",
+      bookToc.length === 2 && bookToc[0].title === "I. Gears" && bookToc[0].children[0]?.title === "On teeth" && bookToc[1].title === "II. Levers" && bookToc.every((e) => e.anchor),
+      book?.toc,
+    );
+    check("it opens as text", (await page.locator(".html-reader").innerText()).includes("A gear turns another"));
+    if (!(await page.locator(".toc-panel").isVisible())) await page.locator(".toc-toggle").click();
+    const bookTocText = await page.locator(".toc").innerText();
+    check("its contents show beside it", ["I. Gears", "On teeth", "II. Levers"].every((t) => bookTocText.includes(t)), bookTocText);
+    await page.locator(".toc-entry", { hasText: "II. Levers" }).click();
+    await page.waitForTimeout(900);
+    check("choosing an entry goes there, and the address holds it", page.url().endsWith(`#${bookToc[1]?.anchor}`) && (await page.locator(".toc-entry.active").innerText()).includes("II. Levers"), page.url());
+
+    // Spec: LIB-40
+    const itemsBefore = (await q("SELECT count(*) AS n FROM library_items"))[0].n;
+    await page.goto(APP + "/library");
+    await page.waitForTimeout(600);
+    await page.locator("input[type=file]").setInputFiles({ name: "Locked.epub", mimeType: "application/epub+zip", buffer: makeEpub({ locked: true }) });
+    await page.waitForTimeout(2000);
+    check("an EPUB locked with DRM is refused, and says so", (await page.locator(".library-problem").innerText().catch(() => "")).includes("locked with DRM"), await page.locator(".library-problem").innerText().catch(() => ""));
+    check("and nothing of it is added", (await q("SELECT count(*) AS n FROM library_items"))[0].n === itemsBefore && (await q("SELECT count(*) AS n FROM library_epubs"))[0].n === 1);
+
+    // Spec: LIB-30
+    await page.goto(APP + "/settings");
+    await page.waitForTimeout(600);
+    await fetch(`${FAKE}/fake-share`, { method: "POST", body: JSON.stringify({ files: [{ name: "Shared Gears.epub", type: "application/epub+zip", size: 1, data: makeEpub().toString("base64") }] }) });
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForURL(/\/library\/lib_/, { timeout: 15000 });
+    await page.waitForTimeout(1500);
+    const sharedBook = (await q("SELECT i.id, length(e.data) AS epub FROM library_items i JOIN library_epubs e ON e.item_id = i.id WHERE i.filename = 'Shared Gears.epub'"))[0];
+    check("a shared EPUB is added as uploading it would, and opens", sharedBook?.epub > 500 && page.url().includes(sharedBook?.id), JSON.stringify({ sharedBook, url: page.url() }));
+
+    // Spec: LIB-8
+    await page.getByRole("button", { name: "More for this item" }).click();
+    await page.getByRole("menuitem", { name: "Remove from the library" }).click();
+    await page.getByRole("menuitem", { name: "Really remove it?" }).click();
+    await page.waitForURL(/\/library$/);
+    const bookLeft = await q(`SELECT (SELECT count(*) FROM library_items WHERE id = '${sharedBook?.id}') AS items, (SELECT count(*) FROM library_epubs WHERE item_id = '${sharedBook?.id}') AS epubs, (SELECT count(*) FROM library_html WHERE item_id = '${sharedBook?.id}') AS html`);
+    check("removing an item added from an EPUB removes the EPUB and its text", bookLeft[0].items === 0 && bookLeft[0].epubs === 0 && bookLeft[0].html === 0, JSON.stringify(bookLeft));
+
     // Spec: LIB-31, LIB-32
     // A Hacker News thread, by its address: the story and every comment, nested.
     const hn = (items) => fetch(`${FAKE}/fake-hn`, { method: "POST", body: JSON.stringify({ items }) });

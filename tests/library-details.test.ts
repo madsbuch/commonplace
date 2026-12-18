@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DETAILS_FORMAT, detailsMessages, parseDetails } from "../src/lib/libraryDetailsModel";
+import { DETAILS_FORMAT, detailsMessages, EPUB_DETAILS_FORMAT, parseDetails } from "../src/lib/libraryDetailsModel";
 
 describe("reading a library item's details", () => {
   // Spec: LIB-4
@@ -26,9 +26,27 @@ describe("reading a library item's details", () => {
   });
 
   test("the answer's schema is strict, as structured outputs require", () => {
-    const s = DETAILS_FORMAT.schema;
-    expect(s.additionalProperties).toBe(false);
-    expect([...s.required].sort()).toEqual(Object.keys(s.properties).sort());
+    for (const s of [DETAILS_FORMAT.schema, EPUB_DETAILS_FORMAT.schema]) {
+      expect(s.additionalProperties).toBe(false);
+      expect([...s.required].sort()).toEqual(Object.keys(s.properties).sort());
+    }
+  });
+
+  // Spec: LIB-39
+  test("an EPUB's metadata is given to the model to keep, and its kind may be a post", () => {
+    const messages = detailsMessages({ text: "Frankenstein; or, The Modern Prometheus" }, undefined, undefined, {
+      title: "Frankenstein",
+      authors: ["Mary Shelley"],
+      year: 1818,
+    });
+    const content = messages[1]?.content;
+    expect(content).toContain('title "Frankenstein"; authors Mary Shelley; year 1818');
+    expect(content).toContain("Keep what it gives");
+    expect(content).toContain("The Modern Prometheus");
+    const bare = detailsMessages({ text: "…" }, undefined, undefined, { title: null, authors: [], year: null })[1]?.content;
+    expect(bare).not.toContain("Its metadata gives");
+    expect(EPUB_DETAILS_FORMAT.schema.properties.kind.enum).toEqual(["paper", "book", "post"]);
+    expect(DETAILS_FORMAT.schema.properties.kind.enum).toEqual(["paper", "book"]);
   });
 });
 

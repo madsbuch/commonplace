@@ -144,9 +144,33 @@ function headingOf(el: Element): string {
   return (el.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
+// Spec: LIB-37
+/**
+ * Where a converted EPUB's own contents point: an empty mark (`epubMark` in
+ * epub.ts) with the entry's title and depth, its id the anchor. A text with
+ * marks has them as its contents, whatever sections or headings it holds.
+ */
+const MARKS = "[id][data-toc-depth]";
+
+function marksOf(root: Element): TocEntry[] {
+  const out: TocEntry[] = [];
+  const stack: { depth: number; entry: TocEntry }[] = [];
+  for (const m of root.querySelectorAll(MARKS)) {
+    const depth = Number(m.getAttribute("data-toc-depth")) || 1;
+    const entry: TocEntry = { title: m.getAttribute("data-toc-title") ?? "", page: null, anchor: m.id, children: [] };
+    while (stack.length > 0 && (stack[stack.length - 1]?.depth ?? 0) >= depth) stack.pop();
+    const parent = stack[stack.length - 1];
+    if (parent) parent.entry.children.push(entry);
+    else out.push(entry);
+    stack.push({ depth, entry });
+  }
+  return out;
+}
+
 // Spec: LIB-25
 /** A paper's sections as contents: `anchor` is the element's id; nested sections nest. */
 export function sectionsOf(root: Element): TocEntry[] {
+  if (root.querySelector(MARKS)) return marksOf(root);
   const sections = [...root.querySelectorAll("section[id]")].filter((s) => s.querySelector(":scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6"));
   if (sections.length > 0) {
     const parentOf = (s: Element): Element | null => {
@@ -193,8 +217,9 @@ export function between(root: Element, start: Element | null, end: Element | nul
   return box;
 }
 
-/** Whether a paper's sections are `section` elements (LaTeXML's), not just headings. */
+/** Whether a paper's sections are `section` elements (LaTeXML's), not just headings or a converted EPUB's marks. */
 export function hasSections(root: Element): boolean {
+  if (root.querySelector(MARKS)) return false;
   return [...root.querySelectorAll("section[id]")].some((s) => s.querySelector(":scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6"));
 }
 

@@ -108,13 +108,15 @@ function DetailsInfo(props: { itemId: string }) {
       ) : null}
       {status?.state === "no-key" ? (
         <p>
-          These came from the PDF itself, as there's no OpenRouter key yet. <Link to="/settings/ai">Add one in Settings</Link>, then
+          These came from the file itself, as there's no OpenRouter key yet. <Link to="/settings/ai">Add one in Settings</Link>, then
           choose Read details again under Details.
         </p>
       ) : null}
       <p>
         When a PDF is added, a model reads its first pages for the title, the authors and their institutions, the year and
         whether it's a paper or a book. Without a key, or if that fails, the PDF's own metadata is used.
+        {/* Spec: LIB-39 */}
+        An EPUB's own title, authors and year stand; the model reads the beginning of its text for the rest.
       </p>
       <p>Change any of it under Details. Read details again there asks the model again and replaces what's shown.</p>
     </InfoButton>
@@ -553,7 +555,9 @@ export default function LibraryItemPage() {
           </div>
         ) : null
       ) : fileHere === false ? (
-        <p className="muted library-waiting">This PDF hasn't reached this device yet. It arrives with the next sync.</p>
+        <p className="muted library-waiting">
+          This {/\.epub$/i.test(item.filename) ? "book's text" : "PDF"} hasn't reached this device yet. It arrives with the next sync.
+        </p>
       ) : fileHere ? (
         <div className={showContents && hasContents ? "library-body with-contents" : "library-body"} onWheelCapture={stopFollowing} onTouchMoveCapture={stopFollowing}>
           {/* Spec: LIB-15 */}

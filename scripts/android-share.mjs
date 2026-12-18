@@ -1,6 +1,7 @@
-// Spec: LIB-30
+// Spec: LIB-30, LIB-2
 // Puts the app in Android's share sheet: the generated project's main
-// activity gets filters for a shared text (a web address) and shared PDFs.
+// activity gets filters for a shared text (a web address) and shared PDFs
+// and EPUBs.
 // The share-target plugin (src-tauri/plugins/share-target) takes what
 // arrives. Run after generating the project (CI does, in android-apk.yml);
 // running it again changes nothing, and it fails loudly if the template has
@@ -37,11 +38,13 @@ const filters = `            ${MARKER}
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/epub+zip" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/epub+zip" />
             </intent-filter>
 `;
 text = text.slice(0, at) + filters + text.slice(at);

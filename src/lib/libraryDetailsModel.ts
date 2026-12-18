@@ -57,8 +57,25 @@ const DetailsSchema = z.object({
 });
 export type ReadDetails = z.output<typeof DetailsSchema>;
 
+// Spec: LIB-39
+/** An EPUB's answer may also be a blog post or essay: its kinds are the library's, a thread and a summary aside. */
+export const EPUB_DETAILS_FORMAT = {
+  ...DETAILS_FORMAT,
+  schema: {
+    ...DETAILS_FORMAT.schema,
+    properties: { ...DETAILS_FORMAT.schema.properties, kind: { type: "string", enum: ["paper", "book", "post"] } },
+  },
+};
+
 export function parseDetails(raw: unknown): ReadDetails {
   return DetailsSchema.parse(raw);
+}
+
+/** What an EPUB's own metadata gives (LIB-39). */
+export interface EpubGiven {
+  title: string | null;
+  authors: readonly string[];
+  year: number | null;
 }
 
 /** What a blog post's page gives of itself (LIB-28). */
@@ -73,6 +90,7 @@ export function detailsMessages(
   pages: { text: string } | { images: string[] },
   known?: { title: string; authors: readonly string[]; year: number | null },
   post?: PostDetails,
+  epub?: EpubGiven,
 ): RichMessage[] {
   // Spec: LIB-23
   // What arXiv's listing says stands; the pages give the institutions.
@@ -84,7 +102,16 @@ export function detailsMessages(
   const given = post
     ? [`title "${post.title}"`, post.authors.length > 0 ? `authors ${post.authors.join("; ")}` : null, post.year ? `year ${post.year}` : null].filter((x) => x !== null).join("; ")
     : "";
-  const intro = post
+  // Spec: LIB-39
+  // What an EPUB's metadata gives stands; its text gives the rest.
+  const fromEpub = epub
+    ? [epub.title ? `title "${epub.title}"` : null, epub.authors.length > 0 ? `authors ${epub.authors.join("; ")}` : null, epub.year ? `year ${epub.year}` : null]
+        .filter((x) => x !== null)
+        .join("; ")
+    : "";
+  const intro = epub
+    ? `The beginning of an EPUB in my library: a book, or a paper, or a blog post or essay. Give its details.${fromEpub ? ` Its metadata gives: ${fromEpub}. Keep what it gives, and find the rest in the text.` : ""} Its kind may also be "post", for a blog post or an essay published online.`
+    : post
     ? `The text of a blog post in my library, from ${post.site}, as its page shows it. Give its details. The page gives: ${given}. Keep what it gives, and find the rest in the text.`
     : `The first pages of a paper or book in my library. Give its details.${facts}`;
   const content: string | ContentPart[] =

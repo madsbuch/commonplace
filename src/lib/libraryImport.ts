@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Shared library import orchestration (LIB-2, LIB-23, LIB-28, LIB-29, LIB-31,
 // LNK-7): resolves arXiv identifiers, Hacker News threads, web/PDF URLs, and
-// local PDF/HTML files into library items. Used by both LibraryPage and
+// local PDF/EPUB/HTML files into library items. Used by both LibraryPage and
 // in-page adding (AddToLibraryDialog, `@` mentions, and PDF drop on pages).
 // ---------------------------------------------------------------------------
 
@@ -74,9 +74,9 @@ export interface FileImportResult {
   problems: string[];
 }
 
-// Spec: LIB-2, LIB-24, LNK-7
+// Spec: LIB-2, LIB-24, LIB-37, LNK-7
 /**
- * Validates and adds one or more PDF or HTML files to the library, reporting
+ * Validates and adds one or more PDF, EPUB or HTML files to the library, reporting
  * progress via `onStep` and collecting any per-file problems.
  */
 export async function importLibraryFiles(

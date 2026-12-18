@@ -150,6 +150,13 @@ diesel::table! {
 }
 
 diesel::table! {
+    library_epubs (item_id) {
+        item_id -> Text,
+        data -> Binary,
+    }
+}
+
+diesel::table! {
     library_files (item_id) {
         item_id -> Text,
         media_type -> Text,
@@ -423,6 +430,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     institutions,
     lean_checks,
     library_embeddings,
+    library_epubs,
     library_files,
     library_html,
     library_index_state,

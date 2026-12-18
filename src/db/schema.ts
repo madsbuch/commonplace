@@ -237,7 +237,7 @@ export const bookDevices = sqliteTable("book_devices", {
 // ---------------------------------------------------------------------------
 
 // Spec: LIB-1, LIB-3
-/** A paper, book or blog post in the library: its details. Its PDF is in `library_files`, its HTML version in `library_html`. */
+/** A paper, book or blog post in the library: its details. Its PDF is in `library_files`, its HTML version in `library_html`, the EPUB it came from in `library_epubs`. */
 export const libraryItems = sqliteTable(
   "library_items",
   {
@@ -286,6 +286,13 @@ export const libraryFiles = sqliteTable("library_files", {
   /** The item's id: one file per item. */
   itemId: text("item_id").primaryKey(),
   mediaType: text("media_type").notNull(),
+  data: blob("data", { mode: "buffer" }).notNull(),
+});
+
+// Spec: LIB-38
+/** The EPUB a library item was added from, kept as it came (LIB-37 makes its HTML version from it): one per item. */
+export const libraryEpubs = sqliteTable("library_epubs", {
+  itemId: text("item_id").primaryKey(),
   data: blob("data", { mode: "buffer" }).notNull(),
 });
 
