@@ -14,7 +14,8 @@
         "#LIB-1",
         "#LIB-2",
         "#LIB-6",
-        "#LIB-7"
+        "#LIB-7",
+        "#LIB-41"
       ]
     },
     {
@@ -454,6 +455,14 @@
       "related": [
         "#LIB-2",
         "#LIB-30"
+      ]
+    },
+    {
+      "id": "LIB-41",
+      "text": "The library lists each item by its title, with one line of its text under it, cut off where the line ends: its abstract where it has one, else its opening (a thread's story, else its first comment). The line beside them says its year, kind and size, not its authors.",
+      "related": [
+        "#LIB-3",
+        "#AUD-22"
       ]
     }
   ],

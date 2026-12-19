@@ -22,7 +22,8 @@
         "#AUD-18",
         "#AUD-19",
         "#AUD-20",
-        "#AUD-21"
+        "#AUD-21",
+        "#AUD-22"
       ]
     },
     {
@@ -291,6 +292,14 @@
         "#AUD-5",
         "#AUD-13",
         "#AUD-18"
+      ]
+    },
+    {
+      "id": "AUD-22",
+      "text": "The library's list and the audio library show, under each item with a reading and each recording, a bar of its chapters, each as long as the chapter is and filled by how much of it is made, so how much of every work is recorded can be seen at a glance.",
+      "related": [
+        "#AUD-18",
+        "#LIB-41"
       ]
     }
   ],
