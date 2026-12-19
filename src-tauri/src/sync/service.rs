@@ -7,7 +7,7 @@
 use crate::diagnostics::{self, Level};
 use super::discovery;
 use super::engine;
-use super::session::{self, Outcome, PairingOffer, PairingSlot, Received};
+use super::session::{self, AskDone, JoinAsk, Outcome, PairingOffer, PairingSlot, Received};
 use serde::Serialize;
 use crate::db::Db;
 use crate::schema::{book_devices, book_revocations, sync_peers};
@@ -56,6 +56,10 @@ pub struct SyncService {
     discovery_problem: Mutex<Option<String>>,
     /// Devices found nearby (mDNS), by device id: what they announced and when.
     nearby: Mutex<std::collections::HashMap<String, Nearby>>,
+    /// How the join this device's own code last asked for went (SYN-27), and
+    /// whether that has been told yet.
+    asked: Mutex<Option<AskDone>>,
+    asked_told: AtomicBool,
 }
 
 use super::now_iso;
@@ -141,17 +145,24 @@ impl SyncService {
 
         // Incoming connections.
         let (svc, app2) = (self.clone(), app.clone());
-        let (port, _) = session::listen(pool.clone(), self.slot.clone(), "0.0.0.0", move |r| match r {
-            Ok(outcome) => {
-                svc.announce(&app2, &outcome);
-                svc.set_activity(&app2, |a| {
-                    a.last_error = None;
-                    a.last_round_at = Some(now_iso());
-                });
+        let (port, _) = session::listen(pool.clone(), self.slot.clone(), "0.0.0.0", move |r| {
+            // Spec: SYN-27
+            // A device of a book let this one in: everything here changed.
+            if svc.tell_asked(&app2) {
+                return;
             }
-            Err(e) if e == "busy" || e == super::wire::CLOSED_UNOPENED => {}
-            Err(e) => {
-                diagnostics::report(&app2, Level::Warning, "sync", &format!("A device's sync with this one failed: {e}"));
+            match r {
+                Ok(outcome) => {
+                    svc.announce(&app2, &outcome);
+                    svc.set_activity(&app2, |a| {
+                        a.last_error = None;
+                        a.last_round_at = Some(now_iso());
+                    });
+                }
+                Err(e) if e == "busy" || e == super::wire::CLOSED_UNOPENED => {}
+                Err(e) => {
+                    diagnostics::report(&app2, Level::Warning, "sync", &format!("A device's sync with this one failed: {e}"));
+                }
             }
         })
         .await?;
@@ -391,17 +402,101 @@ impl SyncService {
         Ok(offer.encode())
     }
 
+    // Spec: SYN-27
+    /// Shows this device's own code asking to join a book, for a device of
+    /// the book to scan. With `replace` it holds data and the author has
+    /// agreed to have it replaced: a copy is saved in `backups` first.
+    pub async fn ask(&self, app: &AppHandle, replace: bool) -> Result<String, String> {
+        let pool = self.pool()?;
+        let port = self.port();
+        if port == 0 {
+            return Err("sync isn't listening yet".into());
+        }
+        let addrs = session::local_addrs(port);
+        if addrs.is_empty() {
+            return Err("this device isn't on a local network".into());
+        }
+        let backup_to = if replace { Some(app.path().app_data_dir().map_err(|e| e.to_string())?.join("backups")) } else { None };
+        let (ask, done) = session::ask(pool, &self.slot, addrs, backup_to).await?;
+        if let Ok(mut a) = self.asked.lock() {
+            *a = Some(done);
+        }
+        self.asked_told.store(false, Ordering::SeqCst);
+        Ok(ask.encode())
+    }
+
+    /// How the join this device's code asked for went, if it has ended.
+    fn asked(&self) -> Option<Result<(Outcome, Option<String>), String>> {
+        self.asked.lock().ok()?.as_ref()?.lock().ok()?.clone()
+    }
+
+    /// Once the join this device's code asked for has ended: notes it, tells
+    /// the frontend (everything changed, or why not), and says it did.
+    fn tell_asked(&self, app: &AppHandle) -> bool {
+        let Some(result) = self.asked() else { return false };
+        if self.asked_told.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        match &result {
+            Ok((o, _)) => {
+                diagnostics::report(app, Level::Info, "sync", &format!("Joined the book through {}: took in {}", o.peer_name, describe(&o.received)));
+                let _ = app.emit("sync-changed", o.received);
+            }
+            Err(e) => diagnostics::report(app, Level::Error, "sync", &format!("Joining a book failed: {e}")),
+        }
+        self.set_activity(app, |a| {
+            a.last_error = result.as_ref().err().cloned();
+            a.last_round_at = Some(now_iso());
+        });
+        true
+    }
+
+    // Spec: SYN-27
+    /// Lets the device whose code asking to join was scanned (`code`) into
+    /// this book, and brings it everything.
+    pub async fn invite(&self, app: &AppHandle, code: &str) -> Result<Outcome, String> {
+        let pool = self.pool()?;
+        let ask = JoinAsk::decode(code)?;
+        let tag = session::pair_tag(&ask.token);
+        if let Ok(mut j) = self.last_join.lock() {
+            *j = Some((ask.name.clone(), ask.addrs.clone(), tag.clone()));
+        }
+        self.set_activity(app, |a| a.syncing = true);
+        // Spec: tandem.SYN-25
+        // The device showing the code announces its tag nearby, with every address it has.
+        let found = self.showing(&tag, Duration::from_secs(3)).await;
+        let result = session::invite(pool, &ask, &found).await;
+        match &result {
+            Ok(o) => diagnostics::report(app, Level::Info, "sync", &format!("Let {} into the book{}", o.peer_name, at(o))),
+            Err(e) => diagnostics::report(app, Level::Error, "sync", &format!("Letting {} into the book failed: {e}", ask.name)),
+        }
+        self.set_activity(app, |a| {
+            a.syncing = false;
+            a.last_error = result.as_ref().err().cloned();
+            a.last_round_at = Some(now_iso());
+        });
+        // In a book now, if it wasn't: announced as such, and synced from here on.
+        self.kick();
+        result
+    }
+
     pub fn cancel_offer(&self) {
         if let Ok(mut s) = self.slot.lock() {
             *s = None;
         }
     }
 
-    pub fn offer_active(&self) -> bool {
+    /// Whether a code is on screen: a pairing code (`asking` false) or this
+    /// device's own, asking to join (true).
+    fn showing_code(&self, asking: bool) -> bool {
         self.slot
             .lock()
-            .map(|s| s.as_ref().is_some_and(|p| p.expires > std::time::Instant::now()))
+            .map(|s| s.as_ref().is_some_and(|p| p.expires > std::time::Instant::now() && p.asking.is_some() == asking))
             .unwrap_or(false)
+    }
+
+    pub fn offer_active(&self) -> bool {
+        self.showing_code(false)
     }
 
     /// Joins the book behind `code`. With `replace`, a device that already
@@ -442,7 +537,7 @@ impl SyncService {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct JoinResult {
     pub outcome: Outcome,
     /// Where the copy of this device's own data went, when it held any.
@@ -569,8 +664,20 @@ pub struct Status {
     /// What it holds when it does: (table, rows).
     pub held: Vec<Held>,
     pub offer_active: bool,
+    /// This device's own code, asking to join, is on screen.
+    pub asking: bool,
+    /// How the join it asked for went, once it has ended.
+    pub asked: Option<Asked>,
     #[serde(flatten)]
     pub activity: Activity,
+}
+
+/// How a join asked for by this device's own code ended.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asked {
+    pub joined: Option<JoinResult>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -633,6 +740,11 @@ pub async fn status(pool: &Db, svc: &SyncService) -> Result<Status, String> {
         can_join: held.is_empty(),
         held,
         offer_active: svc.offer_active(),
+        asking: svc.showing_code(true),
+        asked: svc.asked().map(|r| match r {
+            Ok((outcome, backup)) => Asked { joined: Some(JoinResult { outcome, backup }), error: None },
+            Err(e) => Asked { joined: None, error: Some(e) },
+        }),
         activity: svc.activity(),
     })
 }

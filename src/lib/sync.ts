@@ -21,22 +21,6 @@ const SyncDeviceSchema = z.object({
 });
 export type SyncDevice = z.infer<typeof SyncDeviceSchema>;
 
-const SyncStatusSchema = z.object({
-  deviceId: z.string(),
-  name: z.string(),
-  platform: z.string(),
-  inBook: z.boolean(),
-  devices: z.array(SyncDeviceSchema),
-  canJoin: z.boolean(),
-  /** What this device holds, when it holds anything: table and row count. */
-  held: z.array(z.object({ table: z.string(), rows: z.number() })),
-  offerActive: z.boolean(),
-  syncing: z.boolean(),
-  lastError: z.string().nullable(),
-  lastRoundAt: z.string().nullable(),
-});
-export type SyncStatus = z.infer<typeof SyncStatusSchema>;
-
 const SyncOutcomeSchema = z.object({
   peer_id: z.string(),
   peer_name: z.string(),
@@ -57,8 +41,30 @@ const JoinResultSchema = z.object({
 });
 export type JoinResult = z.infer<typeof JoinResultSchema>;
 
+const SyncStatusSchema = z.object({
+  deviceId: z.string(),
+  name: z.string(),
+  platform: z.string(),
+  inBook: z.boolean(),
+  devices: z.array(SyncDeviceSchema),
+  canJoin: z.boolean(),
+  /** What this device holds, when it holds anything: table and row count. */
+  held: z.array(z.object({ table: z.string(), rows: z.number() })),
+  offerActive: z.boolean(),
+  /** This device's own code, asking to join, is on screen (SYN-27). */
+  asking: z.boolean(),
+  /** How the join it asked for went, once it has ended. */
+  asked: z.object({ joined: JoinResultSchema.nullable(), error: z.string().nullable() }).nullable(),
+  syncing: z.boolean(),
+  lastError: z.string().nullable(),
+  lastRoundAt: z.string().nullable(),
+});
+export type SyncStatus = z.infer<typeof SyncStatusSchema>;
+
 /** What every pairing code starts with (session.rs, `OFFER_PREFIX`). */
 export const PAIRING_PREFIX = "mybook-pair:";
+/** What every code asking to join starts with (session.rs, `ASK_PREFIX`). */
+export const ASK_PREFIX = "mybook-ask:";
 
 /** Starts listening, discovery and the sync loop (once; later calls are no-ops). */
 export async function startSync(): Promise<void> {
@@ -87,6 +93,30 @@ export async function createPairingCode(): Promise<string> {
   // Announced nearby with the code's tag, so the device that scans it finds this one.
   void announceNearby();
   return code;
+}
+
+// Spec: SYN-27
+/**
+ * This device's own code asking to join a book, for one of the book's devices
+ * to scan; good for one device for `tandem.pairing-lifetime`. `replace`: it
+ * holds data and the author agreed to have it replaced (a copy saved first).
+ */
+export async function askToJoin(replace = false): Promise<string> {
+  const code = parseCommandString(await invoke("sync_ask", { replace }));
+  // Spec: tandem.SYN-25
+  void announceNearby();
+  return code;
+}
+
+// Spec: SYN-27
+/** Lets the device that showed `code` (asking to join) into this book. */
+export async function letIn(code: string): Promise<SyncOutcome> {
+  try {
+    return SyncOutcomeSchema.parse(await invoke("sync_invite", { code }));
+  } finally {
+    // In a book now, if it wasn't: announced as such.
+    void announceNearby();
+  }
 }
 
 export async function cancelPairing(): Promise<void> {

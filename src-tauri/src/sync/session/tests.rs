@@ -556,3 +556,122 @@ fn dev_builds_stay_off_the_release_sync_port() {
     assert_ne!(DEV_PORT, RELEASE_PORT);
     assert_eq!(PREFERRED_PORT, if cfg!(debug_assertions) { DEV_PORT } else { RELEASE_PORT });
 }
+
+// Spec: SYN-27
+// Joining the other way round: the joining device shows a code, the book's scans it.
+
+async fn ask_from(h: &Host, backup_to: Option<std::path::PathBuf>) -> (JoinAsk, AskDone) {
+    ask(&h.device.pool, &h.slot, vec![h.addr.to_string()], backup_to).await.unwrap()
+}
+
+/// What the asking device heard of its join, once it has ended.
+async fn ended(done: &AskDone) -> Result<(Outcome, Option<String>)> {
+    for _ in 0..200 {
+        if let Some(r) = done.lock().unwrap().clone() {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Err("the join never ended".into())
+}
+
+#[tokio::test]
+async fn a_device_that_shows_a_code_is_let_in_by_the_one_that_scans_it() {
+    let book = device().await;
+    with_some_data(&book.pool).await;
+    let asker = host().await;
+    let (a, done) = ask_from(&asker, None).await;
+
+    let outcome = invite(&book.pool, &JoinAsk::decode(&a.encode()).unwrap(), &[]).await.unwrap();
+    assert!(outcome.complete, "{:?}", outcome.differences);
+    assert_eq!(outcome.via.as_deref(), Some(asker.addr.to_string().as_str()));
+    let (theirs, backup) = ended(&done).await.unwrap();
+    assert!(theirs.complete);
+    assert!(theirs.received.applied >= 27);
+    assert_eq!(backup, None);
+    assert_same(&book.pool, &asker.device.pool).await;
+    // The scanning device made its book; both know both, the asker by the key its code named.
+    let (b, j) = (identity(&book.pool).await.unwrap(), identity(&asker.device.pool).await.unwrap());
+    assert_eq!(j.book_id, b.book_id);
+    assert_eq!(j.public, a.key);
+    assert_ne!(j.device_id, asker.device.id, "a joining device takes a new id");
+    assert_eq!(count(&book.pool, "SELECT count(*) FROM book_devices").await, 2);
+    assert_eq!(count(&asker.device.pool, "SELECT count(*) FROM book_devices").await, 2);
+    // The code is down.
+    assert!(asker.slot.lock().unwrap().is_none());
+
+    // Afterwards, plain syncs both ways.
+    exec(&asker.device.pool, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('later', 'paragraph', 'a0', 'Lunch', 'now', 'now')").await;
+    let outcome = sync_now(&book.pool, asker.addr).await.unwrap();
+    assert!(outcome.complete);
+    assert_eq!(count(&book.pool, "SELECT count(*) FROM blocks WHERE id = 'later'").await, 1);
+}
+
+#[tokio::test]
+async fn a_code_asking_to_join_works_once_and_only_with_its_token() {
+    let asker = host().await;
+    let (a, done) = ask_from(&asker, None).await;
+    let mut forged = a.clone();
+    forged.token = rand::random();
+    let err = invite(&device().await.pool, &forged, &[]).await.unwrap_err();
+    assert!(err.contains("expired or was already used"), "{err}");
+    // A wrong token doesn't use the code up.
+    assert!(done.lock().unwrap().is_none());
+
+    invite(&device().await.pool, &a, &[]).await.unwrap();
+    ended(&done).await.unwrap();
+    let err = invite(&device().await.pool, &a, &[]).await.unwrap_err();
+    assert!(err.contains("expired or was already used"), "{err}");
+    assert_eq!(count(&asker.device.pool, "SELECT count(*) FROM book_devices").await, 2);
+}
+
+#[tokio::test]
+async fn a_device_answering_for_a_code_asking_to_join_must_hold_its_key() {
+    let asker = host().await;
+    let (mut a, _) = ask_from(&asker, None).await;
+    a.key = wire::generate_keypair().1;
+    let book = device().await;
+    let err = invite(&book.pool, &a, &[]).await.unwrap_err();
+    assert!(err.contains("isn't the one that showed the code"), "{err}");
+    assert_eq!(identity(&asker.device.pool).await.unwrap().book_id, None);
+}
+
+#[tokio::test]
+async fn a_pairing_code_and_a_code_asking_to_join_are_not_interchangeable() {
+    let h = host().await;
+    // A pairing code on screen doesn't answer an invite…
+    let o = offer_from(&h).await;
+    let a = JoinAsk { name: "x".into(), key: o.host_key.clone(), token: o.token, addrs: vec![h.addr.to_string()] };
+    assert!(invite(&device().await.pool, &a, &[]).await.is_err());
+    // …nor a code asking to join a join.
+    let (a, _) = ask_from(&h, None).await;
+    let o = PairingOffer { book_id: "b".into(), host_id: "h".into(), host_name: "h".into(), host_key: a.key.clone(), token: a.token, addrs: a.addrs.clone() };
+    assert!(join(&device().await.pool, &o, &[], false).await.is_err());
+    assert!(JoinAsk::decode(&offer_from(&h).await.encode()).is_err());
+    assert!(PairingOffer::decode(&a.encode()).is_err());
+}
+
+#[tokio::test]
+async fn a_device_asking_to_join_keeps_its_data_unless_the_author_agreed_to_replace_it() {
+    let book = device().await;
+    with_some_data(&book.pool).await;
+    let asker = host().await;
+    exec(&asker.device.pool, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('mine', 'paragraph', 'a0', 'Old toast', 'now', 'now')").await;
+
+    // Not agreed: refused, untouched.
+    let (a, done) = ask_from(&asker, None).await;
+    let err = invite(&book.pool, &a, &[]).await.unwrap_err();
+    assert!(err.contains("holds data"), "{err}");
+    assert!(ended(&done).await.is_err());
+    assert_eq!(count(&asker.device.pool, "SELECT count(*) FROM blocks").await, 1);
+    assert_eq!(identity(&asker.device.pool).await.unwrap().book_id, None);
+
+    // Agreed: a copy saved first, then the book's.
+    let dir = crate::test_db::Scratch::new();
+    let (a, done) = ask_from(&asker, Some(dir.0.clone())).await;
+    invite(&book.pool, &a, &[]).await.unwrap();
+    let (_, backup) = ended(&done).await.unwrap();
+    assert_same(&book.pool, &asker.device.pool).await;
+    let copy = crate::db::Db::open_as_is(std::path::Path::new(&backup.expect("a copy"))).unwrap();
+    assert_eq!(count(&copy, "SELECT count(*) FROM blocks WHERE id = 'mine'").await, 1);
+}

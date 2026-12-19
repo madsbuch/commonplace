@@ -748,6 +748,22 @@ async fn sync_join(
     svc.join(&app, &code, replace).await
 }
 
+// Spec: SYN-27
+/// This device's own code asking to join a book, for one of its devices to
+/// scan. `replace`: this device holds data, and the author has agreed to have
+/// it replaced (a copy is saved first).
+#[tauri::command]
+async fn sync_ask(app: tauri::AppHandle, svc: SyncState<'_>, replace: bool) -> Result<String, String> {
+    svc.ask(&app, replace).await
+}
+
+// Spec: SYN-27
+/// Lets the device that showed `code` (asking to join) into this book.
+#[tauri::command]
+async fn sync_invite(app: tauri::AppHandle, svc: SyncState<'_>, code: String) -> Result<sync::session::Outcome, String> {
+    svc.invite(&app, &code).await
+}
+
 // Spec: tandem.SYN-5
 /// What this device announces nearby (`plugin:lan|start`'s config); none until sync listens.
 #[tauri::command]
@@ -906,6 +922,8 @@ pub fn run() {
             sync_offer,
             sync_cancel_offer,
             sync_join,
+            sync_ask,
+            sync_invite,
             sync_now,
             sync_check,
             sync_announce,

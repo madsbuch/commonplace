@@ -2,7 +2,8 @@
 //!
 //! - Every connection starts with one plain byte saying what it's for —
 //!   [`PURPOSE_SYNC`] between devices of a book, [`PURPOSE_PAIR`] for a
-//!   device joining one — then a Noise handshake:
+//!   device joining one, [`PURPOSE_INVITE`] for a device of a book letting in
+//!   one that showed a code of its own — then a Noise handshake:
 //!   - sync: `Noise_XX_25519_ChaChaPoly_BLAKE2s`; each side learns the
 //!     other's static key and checks it against the book's device list.
 //!   - pairing: `Noise_XXpsk3_…` keyed with the QR code's one-time token, so
@@ -31,6 +32,8 @@ pub type Result<T> = std::result::Result<T, String>;
 
 pub const PURPOSE_SYNC: u8 = b'S';
 pub const PURPOSE_PAIR: u8 = b'P';
+// Spec: SYN-27
+pub const PURPOSE_INVITE: u8 = b'I';
 
 const SYNC_PARAMS: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const PAIR_PARAMS: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";

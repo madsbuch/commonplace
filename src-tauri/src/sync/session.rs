@@ -22,9 +22,17 @@
 //! itself (`Join`), and is added to the book's device list under the key it
 //! proved in the handshake. The same connection then carries on as a sync,
 //! which brings everything over.
+//!
+//! The other way round ([`JoinAsk`]), for a device that can't take in a code:
+//! it shows one of its own, holding its address, the key it will join under
+//! and a one-time token. A device of the book scans it and connects
+//! (`PURPOSE_INVITE`, Noise XXpsk3 with that token), checks the key, and from
+//! there it's the same: the joiner says `Join`, the book's device welcomes
+//! it, and the sync brings everything over, on the connection the book's
+//! device opened.
 
 use super::engine::{self, ApplyStats, Batch, Digest};
-use super::wire::{self, Channel, PURPOSE_PAIR, PURPOSE_SYNC};
+use super::wire::{self, Channel, PURPOSE_INVITE, PURPOSE_PAIR, PURPOSE_SYNC};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -597,12 +605,32 @@ impl PairingOffer {
     }
 }
 
-/// A QR code on screen, waiting to be scanned.
+/// A QR code on screen, waiting to be scanned: a pairing code, or (with
+/// `asking`) this device's own code asking to join. One at a time.
 #[derive(Clone)]
 pub struct PendingPairing {
     pub token: [u8; 32],
     pub expires: Instant,
+    pub asking: Option<Asking>,
 }
+
+// Spec: SYN-27
+/// What this device needs while its own code asks to join a book.
+#[derive(Clone)]
+pub struct Asking {
+    /// The key it joins under, which the code names: fresh, as a joining device's is.
+    secret: Vec<u8>,
+    public: Vec<u8>,
+    /// Where to save a copy of what it holds first, when the author agreed to
+    /// replace it; none: it joins only while it holds nothing.
+    backup_to: Option<std::path::PathBuf>,
+    /// How the join went, once a device of the book scanned the code.
+    pub done: AskDone,
+}
+
+/// The join an ask ended in: what it took in and where the copy of what was
+/// here went, or why it failed.
+pub type AskDone = Arc<Mutex<Option<Result<(Outcome, Option<String>)>>>>;
 
 pub type PairingSlot = Arc<Mutex<Option<PendingPairing>>>;
 
@@ -653,7 +681,7 @@ fn list_device(pool: &Db, id: &str, name: &str, key: &str, platform: &str) -> Re
 pub async fn offer(pool: &Db, slot: &PairingSlot, addrs: Vec<String>) -> Result<PairingOffer> {
     let me = ensure_book(pool).await?;
     let token: [u8; 32] = rand::random();
-    *slot.lock().map_err(|e| e.to_string())? = Some(PendingPairing { token, expires: Instant::now() + PAIRING_TTL });
+    *slot.lock().map_err(|e| e.to_string())? = Some(PendingPairing { token, expires: Instant::now() + PAIRING_TTL, asking: None });
     Ok(PairingOffer {
         book_id: me.book_id.expect("ensured"),
         host_id: me.device_id,
@@ -685,7 +713,6 @@ pub async fn join(pool: &Db, offer: &PairingOffer, found: &[SocketAddr], replace
     // in memory until the host lets this device in: a failed join changes
     // nothing here.
     let (secret, public) = wire::generate_keypair();
-    let new_id = super::new_uuid();
     // Spec: tandem.SYN-25, tandem.SYN-24
     // Where the host was found showing this code (mDNS, every address it
     // has), and the addresses the code holds: all at once, the first to
@@ -706,26 +733,162 @@ pub async fn join(pool: &Db, offer: &PairingOffer, found: &[SocketAddr], replace
     if ch.remote_key != offer.host_key {
         return Err("the device that answered isn't the one that showed the code".into());
     }
-    // The host is who the code said. Ask to be let in; only once it has,
-    // empty out — a refusal leaves this device exactly as it was.
+    enter(&mut ch, pool, &me, (&secret, &public), Some(&offer.book_id), replace, Some(addr)).await
+}
+
+/// The joining side, once it knows who it's talking to: asks to be let in
+/// under `keys` (the ones it proved in the handshake), and only once it has
+/// been, empties out — a refusal leaves this device exactly as it was — and
+/// syncs everything over. `book`: the book it expects, when it knows.
+async fn enter(
+    ch: &mut Channel,
+    pool: &Db,
+    me: &Identity,
+    keys: (&[u8], &[u8]),
+    book: Option<&str>,
+    replace: bool,
+    addr: Option<SocketAddr>,
+) -> Result<Outcome> {
+    let new_id = super::new_uuid();
     ch.send(&Msg::Join { device_id: new_id.clone(), name: me.name.clone(), platform: me.platform.clone() }).await?;
-    match expect(&mut ch).await? {
-        Msg::Welcome { book_id } if book_id == offer.book_id => {}
+    let book_id = match expect(ch).await? {
+        Msg::Welcome { book_id } if book.is_none_or(|b| b == book_id) => book_id,
         _ => return Err("the host didn't let this device in".into()),
-    }
-    engine::reset_for_join(pool, &offer.book_id, &new_id, Some((&secret, &public)), replace).await?;
+    };
+    engine::reset_for_join(pool, &book_id, &new_id, Some(keys), replace).await?;
     let me = identity(pool).await?;
     let hello = hello(pool, &me).await?;
-    let host_key = offer.host_key.clone();
-    client_session(&mut ch, pool, &hello, Some(addr), Some(&host_key)).await
+    let host_key = ch.remote_key.clone();
+    client_session(ch, pool, &hello, addr, Some(&host_key)).await
+}
+
+/// The book's side of a join, from the joining device's first message: lets
+/// it in under the key it proved in the handshake, whatever it claims, then
+/// syncs everything over to it.
+async fn admit(ch: &mut Channel, pool: &Db, first: Msg) -> Result<Outcome> {
+    let (device_id, name, platform) = match first {
+        Msg::Join { device_id, name, platform } => (device_id, name, platform),
+        Msg::Refused { reason } => return Err(reason),
+        _ => return Err("expected a join".into()),
+    };
+    let me = ensure_book(pool).await?;
+    let key = hex::encode(&ch.remote_key);
+    let taken: Option<String> = pool.with(|c| book_devices::table.find(&device_id).select(book_devices::public_key).first(c).optional())?;
+    if revoked(pool, &key)? || taken.is_some_and(|k| k != key) {
+        let _ = ch.send(&Msg::Refused { reason: "that device can't join".into() }).await;
+        return Err("refused a join under another device's id or a revoked key".into());
+    }
+    // Listed under the key it proved, whatever it claims.
+    list_device(pool, &device_id, &name, &key, &platform)?;
+    ch.send(&Msg::Welcome { book_id: me.book_id.clone().expect("ensured") }).await?;
+    let Msg::Hello(theirs) = expect(ch).await? else {
+        return Err("expected a hello".into());
+    };
+    let hello = hello(pool, &me).await?;
+    server_session(ch, pool, &hello, theirs).await
+}
+
+// ---------------------------------------------------------------------------
+// Joining the other way round: this device shows a code, the book's scans it
+// ---------------------------------------------------------------------------
+
+// Spec: SYN-27
+/// What a code asking to join carries: who shows it, the key it will join
+/// under, a one-time token and where it listens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JoinAsk {
+    pub name: String,
+    #[serde(with = "serde_bytes")]
+    pub key: Vec<u8>,
+    pub token: [u8; 32],
+    pub addrs: Vec<String>,
+}
+
+const ASK_PREFIX: &str = "mybook-ask:1:";
+
+impl JoinAsk {
+    pub fn encode(&self) -> String {
+        let bytes = rmp_serde::to_vec(self).expect("serializable");
+        format!("{ASK_PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    pub fn decode(s: &str) -> Result<JoinAsk> {
+        let body = s.trim().strip_prefix(ASK_PREFIX).ok_or("not a Commonplace code asking to join")?;
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body).map_err(|_| "the code is damaged")?;
+        rmp_serde::from_slice(&bytes).map_err(|_| "the code is damaged".into())
+    }
+}
+
+/// Shows a code asking to join (in place of any code on screen): a fresh key
+/// to join under, a fresh one-time token. With `backup_to`, the author has
+/// agreed that what this device holds is replaced, a copy saved there first;
+/// without, it joins only while it holds nothing. `done` hears how it went.
+pub async fn ask(pool: &Db, slot: &PairingSlot, addrs: Vec<String>, backup_to: Option<std::path::PathBuf>) -> Result<(JoinAsk, AskDone)> {
+    let me = identity(pool).await?;
+    let (secret, public) = wire::generate_keypair();
+    let token: [u8; 32] = rand::random();
+    let done: AskDone = Arc::default();
+    let asking = Asking { secret, public: public.clone(), backup_to, done: done.clone() };
+    *slot.lock().map_err(|e| e.to_string())? = Some(PendingPairing { token, expires: Instant::now() + PAIRING_TTL, asking: Some(asking) });
+    Ok((JoinAsk { name: me.name, key: public, token, addrs }, done))
+}
+
+/// Lets in the device that showed `ask`: connects to it (where it was found
+/// showing the code, and the addresses the code holds, all at once), checks
+/// it's the device the code named, and brings it everything this book has.
+/// This device starts a book of its own if it isn't in one.
+pub async fn invite(pool: &Db, ask: &JoinAsk, found: &[SocketAddr]) -> Result<Outcome> {
+    let me = ensure_book(pool).await?;
+    let Some(_guard) = try_busy(&me.device_id) else {
+        return Err("a sync is running; try again in a moment".into());
+    };
+    let mut addrs: Vec<SocketAddr> = found.to_vec();
+    addrs.extend(ask.addrs.iter().filter_map(|a| a.parse::<SocketAddr>().ok()));
+    addrs.dedup();
+    if addrs.is_empty() {
+        return Err(format!("couldn't reach {}: the code holds no address, and it wasn't found nearby", ask.name));
+    }
+    let (stream, addr) = super::check::connect_any(&super::check::candidates(&addrs))
+        .await
+        .map_err(|tried| format!("couldn't reach {}: {}", ask.name, tried.join("; ")))?;
+    let expired = || format!("the code on {} has expired or was already used; show a new one there", ask.name);
+    let mut ch = Channel::initiate(stream, PURPOSE_INVITE, &me.secret, Some(&ask.token)).await.map_err(|_| expired())?;
+    if ch.remote_key != ask.key {
+        return Err("the device that answered isn't the one that showed the code".into());
+    }
+    // The token is proven only by the handshake's last message, which the
+    // other side checks: a wrong one shows here, as the connection closing.
+    let first = ch.recv_limited::<Msg>(PRE_AUTH_LIMIT).await.map_err(|_| expired())?;
+    let mut outcome = admit(&mut ch, pool, first).await?;
+    outcome.via = Some(addr.to_string());
+    Ok(outcome)
+}
+
+/// The joining side of an invite, on the connection the book's device
+/// opened: refuses while it holds data the author didn't agree to replace,
+/// saves a copy of it when they did, and joins.
+async fn joined_by(ch: &mut Channel, pool: &Db, asking: &Asking) -> Result<(Outcome, Option<String>)> {
+    let me = identity(pool).await?;
+    let held = engine::data_tables(pool).await?;
+    let backup = match (&asking.backup_to, held.is_empty()) {
+        (_, true) => None,
+        (Some(dir), false) => Some(super::service::backup_before_join(pool, dir).await?.to_string_lossy().into_owned()),
+        (None, false) => {
+            let reason = format!("{} holds data now, so it can't join as it is; show the code there again", me.name);
+            let _ = ch.send(&Msg::Refused { reason: reason.clone() }).await;
+            return Err(reason);
+        }
+    };
+    let outcome = enter(ch, pool, &me, (&asking.secret, &asking.public), None, asking.backup_to.is_some(), None).await?;
+    Ok((outcome, backup))
 }
 
 // ---------------------------------------------------------------------------
 // The listening side
 // ---------------------------------------------------------------------------
 
-/// Handles one incoming connection: a sync, or a device joining with the
-/// code currently on screen.
+/// Handles one incoming connection: a sync, a device joining with the
+/// code currently on screen, or a device of a book letting this one in.
 pub async fn serve(pool: &Db, mut stream: TcpStream, slot: &PairingSlot) -> Result<Outcome> {
     let me = identity(pool).await?;
     match Channel::purpose(&mut stream).await? {
@@ -748,7 +911,7 @@ pub async fn serve(pool: &Db, mut stream: TcpStream, slot: &PairingSlot) -> Resu
             let token = {
                 let slot = slot.lock().map_err(|e| e.to_string())?;
                 match slot.as_ref() {
-                    Some(p) if p.expires > Instant::now() => p.token,
+                    Some(p) if p.expires > Instant::now() && p.asking.is_none() => p.token,
                     _ => return Err("no pairing code is showing".into()),
                 }
             };
@@ -759,33 +922,45 @@ pub async fn serve(pool: &Db, mut stream: TcpStream, slot: &PairingSlot) -> Resu
                 return Err("busy".into());
             };
             // The token is good for one device only.
-            {
-                let mut slot = slot.lock().map_err(|e| e.to_string())?;
+            use_up(slot, &token)?;
+            let first = ch.recv_limited::<Msg>(PRE_AUTH_LIMIT).await?;
+            admit(&mut ch, pool, first).await
+        }
+        // Spec: SYN-27
+        PURPOSE_INVITE => {
+            let (token, asking) = {
+                let slot = slot.lock().map_err(|e| e.to_string())?;
                 match slot.as_ref() {
-                    Some(p) if p.token == token => *slot = None,
-                    _ => return Err("pairing code already used".into()),
+                    Some(PendingPairing { token, expires, asking: Some(a) }) if *expires > Instant::now() => (*token, a.clone()),
+                    _ => return Err("no code asking to join is showing".into()),
                 }
-            }
-            let Msg::Join { device_id, name, platform } = ch.recv_limited::<Msg>(PRE_AUTH_LIMIT).await? else {
-                return Err("expected a join".into());
             };
-            let me = ensure_book(pool).await?;
-            let key = hex::encode(&ch.remote_key);
-            let taken: Option<String> = pool.with(|c| book_devices::table.find(&device_id).select(book_devices::public_key).first(c).optional())?;
-            if revoked(pool, &key)? || taken.is_some_and(|k| k != key) {
-                let _ = ch.send(&Msg::Refused { reason: "that device can't join".into() }).await;
-                return Err("refused a join under another device's id or a revoked key".into());
-            }
-            // Listed under the key it proved, whatever it claims.
-            list_device(pool, &device_id, &name, &key, &platform)?;
-            ch.send(&Msg::Welcome { book_id: me.book_id.clone().expect("ensured") }).await?;
-            let Msg::Hello(theirs) = expect(&mut ch).await? else {
-                return Err("expected a hello".into());
+            // Keyed with the code's token, under the key the code named.
+            let mut ch = Channel::respond(stream, &asking.secret, Some(&token)).await?;
+            let Some(_guard) = try_busy(&me.device_id) else {
+                let _ = ch.send(&Msg::Refused { reason: "busy; scan again in a moment".into() }).await;
+                return Err("busy".into());
             };
-            let hello = hello(pool, &me).await?;
-            server_session(&mut ch, pool, &hello, theirs).await
+            use_up(slot, &token)?;
+            let result = joined_by(&mut ch, pool, &asking).await;
+            if let Ok(mut done) = asking.done.lock() {
+                *done = Some(result.clone());
+            }
+            result.map(|(outcome, _)| outcome)
         }
         _ => Err("not a Commonplace connection".into()),
+    }
+}
+
+/// Takes the code on screen down once a device has used it: it's good for one.
+fn use_up(slot: &PairingSlot, token: &[u8; 32]) -> Result<()> {
+    let mut slot = slot.lock().map_err(|e| e.to_string())?;
+    match slot.as_ref() {
+        Some(p) if &p.token == token => {
+            *slot = None;
+            Ok(())
+        }
+        _ => Err("pairing code already used".into()),
     }
 }
 

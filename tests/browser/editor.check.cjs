@@ -530,6 +530,65 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     const joins = await (await fetch(`${FAKE}/fake-joins`)).json();
     check("and then joins, replacing what it held", joins.length === 1 && joins[0].replace === true && joins[0].code === decoded, JSON.stringify(joins).slice(0, 80));
 
+    // Spec: SYN-27
+    // The other way round: this device shows a code of its own, and a device of the book scans it.
+    await page.goto(APP + "/settings/sync");
+    await page.getByRole("button", { name: "Show a code to scan" }).click();
+    await page.getByRole("button", { name: "Replace and show code" }).waitFor({ timeout: 3000 });
+    check("a device holding data asks before it shows a code asking to join", (await page.locator(".mantine-Alert-root").innerText()).includes("holds"));
+    await page.getByRole("button", { name: "Replace and show code" }).click();
+    const askImg = page.getByRole("img", { name: "Code asking to join" });
+    await askImg.waitFor({ timeout: 5000 });
+    const askSrc = await askImg.getAttribute("src");
+    await page.addScriptTag({ path: require.resolve("jsqr") });
+    const askCode = await askImg.evaluate(async (img) => {
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = c.height = 300;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, 300, 300);
+      ctx.drawImage(img, 0, 0, 300, 300);
+      const data = ctx.getImageData(0, 0, 300, 300);
+      return window.jsQR(data.data, 300, 300)?.data ?? null;
+    });
+    check("the code asking to join reads back as one", askCode?.startsWith("mybook-ask:1:"), String(askCode).slice(0, 40));
+    await page.waitForTimeout(500);
+    check("and is announced nearby, by its tag", (await (await fetch(`${FAKE}/fake-lan`)).json()).slice(-1)[0]?.pair === "pairfaketag");
+    await fetch(`${FAKE}/fake-asked`, { method: "POST" });
+    const joinedByScan = await page.getByText("Joined Phone's book").waitFor({ timeout: 8000 }).then(() => true, () => false);
+    check(
+      "once a device of the book scans it, this one has joined, a copy of what it held saved first",
+      joinedByScan && (await page.getByText("/backups/before-join.db").isVisible()),
+    );
+    // The book's side: its webcam sees the code (a canvas of it, in place of Chromium's test pattern).
+    await page.goto(APP + "/settings/sync");
+    await page.getByRole("button", { name: "Scan the new device's code" }).waitFor({ timeout: 5000 });
+    await page.evaluate(async (src) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = c.height = 400;
+      // In the page (out of sight): a canvas outside it sends no frames.
+      c.style.cssText = "position: fixed; left: -500px; top: 0";
+      document.body.append(c);
+      const ctx = c.getContext("2d");
+      const draw = () => {
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, 400, 400);
+        ctx.drawImage(img, 50, 50, 300, 300);
+      };
+      draw();
+      setInterval(draw, 100);
+      // A stream of its own each time, as a camera gives: one that's put away stops its tracks.
+      navigator.mediaDevices.getUserMedia = async () => c.captureStream(10);
+    }, askSrc);
+    await page.getByRole("button", { name: "Scan the new device's code" }).click();
+    const added = await page.getByText("Added Kitchen laptop").waitFor({ timeout: 8000 }).then(() => true, () => false);
+    const letIns = await (await fetch(`${FAKE}/fake-let-in`)).json();
+    check("a device of the book scans the new device's code with its webcam and lets it in", added && letIns.length === 1 && letIns[0] === askCode, JSON.stringify(letIns).slice(0, 60));
+
     // Spec: tandem.SYN-23, tandem.SYN-24
     await page.locator(".sync-check").getByRole("button", { name: "Check the connection" }).click();
     await page.locator(".sync-check-verdict").waitFor({ timeout: 5000 });

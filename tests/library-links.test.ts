@@ -55,6 +55,8 @@ describe("the sidebar's sync line", () => {
     canJoin: false,
     held: [],
     offerActive: false,
+    asking: false,
+    asked: null,
     syncing: false,
     lastError: null,
     lastRoundAt: null,

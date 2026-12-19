@@ -335,6 +335,16 @@
       "related": [
         "#tandem.SYN-1"
       ]
+    },
+    {
+      "id": "SYN-27",
+      "text": "A device without a camera, or without a way to take in a code, can join the other way round: it shows a code of its own, and a device of the book scans it and lets it in. The code works for one device and for `tandem.pairing-lifetime`. A device that holds data asks before it shows the code; it saves a complete copy of its database before the book replaces it.",
+      "related": [
+        "#tandem.SYN-9",
+        "#tandem.SYN-21",
+        "#tandem.SYN-22",
+        "#tandem.SYN-25"
+      ]
     }
   ],
   "values": [

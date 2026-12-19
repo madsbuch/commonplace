@@ -8,9 +8,11 @@ import { MoreMenu } from "../components/MoreMenu";
 import { Alert, Button, Group, Loader, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
+  ASK_PREFIX,
   LOCAL_NETWORK_SETTINGS,
   PAIRING_PREFIX,
   ago,
+  askToJoin,
   blockedByLocalNetwork,
   cancelPairing,
   checkConnection,
@@ -21,6 +23,7 @@ import {
   getSyncStatus,
   isAndroid,
   joinBook,
+  letIn,
   onSyncStatus,
   removeDevice,
   setDeviceName,
@@ -77,9 +80,9 @@ function PhoneScanOverlay() {
   );
 }
 
-// Spec: tandem.SYN-21
-/** The computer's webcam, read frame by frame until a pairing code shows up (as in Tally). */
-function WebcamScanner({ onCode, onError }: { onCode: (c: string) => void; onError: (e: string) => void }) {
+// Spec: tandem.SYN-21, SYN-27
+/** The computer's webcam, read frame by frame until a code starting with `prefix` shows up (as in Tally). */
+function WebcamScanner({ prefix, onCode, onError }: { prefix: string; onCode: (c: string) => void; onError: (e: string) => void }) {
   const video = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -96,7 +99,7 @@ function WebcamScanner({ onCode, onError }: { onCode: (c: string) => void; onErr
         ctx.drawImage(v, 0, 0);
         const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const hit = jsQR(img.data, img.width, img.height);
-        if (hit?.data.startsWith(PAIRING_PREFIX)) {
+        if (hit?.data.startsWith(prefix)) {
           done = true;
           onCode(hit.data);
           return;
@@ -128,7 +131,7 @@ function WebcamScanner({ onCode, onError }: { onCode: (c: string) => void; onErr
       cancelAnimationFrame(frame);
       stream?.getTracks().forEach((tr) => tr.stop());
     };
-  }, [onCode, onError]);
+  }, [prefix, onCode, onError]);
   return <video ref={video} className="pairing-camera" muted playsInline />;
 }
 
@@ -213,6 +216,12 @@ export default function SyncPage() {
   /** A code in hand on a device that holds data: joining waits for the author's yes. */
   const [pending, setPending] = useState<string | null>(null);
   const [removing, setRemoving] = useState<SyncDevice | null>(null);
+  // Spec: SYN-27
+  /** This device's own code, asking to join, and its QR; "confirm" while a device holding data asks first. */
+  const [ask, setAsk] = useState<{ code: string; qr: string } | "confirm" | null>(null);
+  /** Scanning the code a new device shows, to let it in. */
+  const [letting, setLetting] = useState<"idle" | "scanning" | "working">("idle");
+  const [letInDone, setLetInDone] = useState<string | null>(null);
   const android = isAndroid();
 
   const refresh = useCallback(async () => {
@@ -241,6 +250,8 @@ export default function SyncPage() {
 
   async function showCode() {
     setError(null);
+    setAsk(null);
+    setLetInDone(null);
     try {
       const c = await createPairingCode();
       setCode(c);
@@ -265,6 +276,101 @@ export default function SyncPage() {
       setCopied(true);
     } catch (e) {
       setError(`Couldn't copy the code (${errMsg(e)}).`);
+    }
+  }
+
+  // Spec: SYN-27, tandem.SYN-22
+  /** Shows this device's own code for a device of the book to scan; one holding data asks first. */
+  async function showAsk(replace: boolean) {
+    setError(null);
+    if (!replace && status && !status.canJoin) {
+      setAsk("confirm");
+      return;
+    }
+    try {
+      setCode(null);
+      setQr(null);
+      const c = await askToJoin(replace);
+      setAsk({ code: c, qr: await qrImage(c) });
+      void refresh();
+    } catch (e) {
+      setAsk(null);
+      setError(errMsg(e));
+    }
+  }
+
+  async function hideAsk() {
+    await cancelPairing().catch(() => {});
+    setAsk(null);
+  }
+
+  // Spec: SYN-27
+  // A device of the book scanned the code: joined (or why not).
+  const asked = status?.asked ?? null;
+  useEffect(() => {
+    if (ask === null || ask === "confirm" || !asked) return;
+    setAsk(null);
+    if (asked.joined) {
+      const { outcome, backup } = asked.joined;
+      setJoined(
+        (outcome.complete
+          ? `Joined ${outcome.peer_name}'s book: everything is here.`
+          : `Joined ${outcome.peer_name}'s book; the rest follows on the next sync.`) +
+          (backup ? ` What this device held before is saved at ${backup}.` : ""),
+      );
+    } else if (asked.error) {
+      setError(asked.error);
+    }
+  }, [ask, asked, setError]);
+
+  // Spec: SYN-27
+  /** The code a new device shows, in hand: it's let in and gets the whole book. */
+  const takeAsk = useCallback(
+    (raw: string) => {
+      const c = raw.trim();
+      setError(null);
+      if (!c.startsWith(ASK_PREFIX)) {
+        setLetting("idle");
+        setError(
+          c.startsWith(PAIRING_PREFIX)
+            ? "That's a pairing code: scan it from the device that joins (Join another device's book → Scan code)."
+            : "That isn't a code from a Commonplace device asking to join.",
+        );
+        return;
+      }
+      setLetting("working");
+      letIn(c)
+        .then((o) => {
+          setLetInDone(
+            o.complete ? `Added ${o.peer_name}: it has a full copy of the book.` : `Added ${o.peer_name}; the rest follows on the next sync.`,
+          );
+          void refresh();
+        })
+        .catch((e: unknown) => setError(errMsg(e)))
+        .finally(() => setLetting("idle"));
+    },
+    [refresh, setError],
+  );
+  const letScanFailed = useCallback(
+    (e: string) => {
+      setLetting("idle");
+      setError(e);
+    },
+    [setError],
+  );
+
+  async function scanAsk() {
+    setError(null);
+    setLetInDone(null);
+    setLetting("scanning");
+    if (!android) return;
+    try {
+      const c = await scanWithPhone();
+      if (c) takeAsk(c);
+      else setLetting("idle");
+    } catch (e) {
+      setLetting("idle");
+      setError(errMsg(e));
     }
   }
 
@@ -332,9 +438,9 @@ export default function SyncPage() {
 
   // Leaving the page while the camera is up puts it away.
   useEffect(() => {
-    if (!android || joining !== "scanning") return;
+    if (!android || (joining !== "scanning" && letting !== "scanning")) return;
     return () => void cancelPhoneScan();
-  }, [android, joining]);
+  }, [android, joining, letting]);
 
   async function saveName() {
     const n = name.trim();
@@ -455,7 +561,11 @@ export default function SyncPage() {
               <InfoButton title="Adding a device">
                 <p>This device shows a code; the other one scans it (Sync → Scan code) or pastes it, and gets a full copy of this book.</p>
                 <p>
-                  The code works for one device, for ten minutes, on this network. A device that already holds something saves a copy of it
+                  Or the other way round, for a device without a camera: it shows a code (Sync → Show a code to scan), and this one scans
+                  it and lets it in.
+                </p>
+                <p>
+                  A code works for one device, for ten minutes, on this network. A device that already holds something saves a copy of it
                   and then replaces it with this book, once you agree.
                 </p>
               </InfoButton>
@@ -477,10 +587,40 @@ export default function SyncPage() {
                   </Button>
                 </Group>
               </>
+            ) : letting === "working" ? (
+              <Group gap="sm">
+                <Loader size="xs" />
+                <Text size="sm">Letting it in and copying everything over…</Text>
+              </Group>
             ) : (
-              <Button size="xs" onClick={() => void showCode()}>
-                Show pairing code
-              </Button>
+              <>
+                {letInDone && (
+                  <Text size="sm" mb="sm">
+                    {letInDone}
+                  </Text>
+                )}
+                {letting === "scanning" && android && <PhoneScanOverlay />}
+                {letting === "scanning" && !android && (
+                  <div className="pairing-camera-wrap">
+                    <WebcamScanner prefix={ASK_PREFIX} onCode={takeAsk} onError={letScanFailed} />
+                  </div>
+                )}
+                <Group gap="xs">
+                  <Button size="xs" onClick={() => void showCode()}>
+                    Show pairing code
+                  </Button>
+                  {/* Spec: SYN-27 */}
+                  {letting === "scanning" && !android ? (
+                    <Button size="xs" variant="default" onClick={() => setLetting("idle")}>
+                      Stop scanning
+                    </Button>
+                  ) : (
+                    <Button size="xs" variant="default" onClick={() => void scanAsk()}>
+                      Scan the new device's code
+                    </Button>
+                  )}
+                </Group>
+              </>
             )}
           </Paper>
 
@@ -492,6 +632,10 @@ export default function SyncPage() {
               <InfoButton title="Joining a book">
                 <p>Scan the code another device shows (Sync → Add a device), or paste it. Both must be on the same network.</p>
                 <p>
+                  Without a camera, show a code here instead, and scan it with a device of the book (Sync → Add a device → Scan the new
+                  device's code).
+                </p>
+                <p>
                   An empty device simply becomes a copy of that book. One that holds something asks first; then a complete copy of its
                   database is saved in the app's backups folder, and what's here is replaced by the book.
                 </p>
@@ -499,6 +643,26 @@ export default function SyncPage() {
             </div>
             {joined ? (
               <Text size="sm">{joined}</Text>
+            ) : ask === "confirm" ? (
+              <Confirm
+                text={`This device holds ${describeHeld(status.held)}. Joining replaces all of it with the book of the device that scans the code; a complete copy of it is saved first.`}
+                confirmLabel="Replace and show code"
+                onConfirm={() => void showAsk(true)}
+                onCancel={() => setAsk(null)}
+              />
+            ) : ask ? (
+              <>
+                {/* Spec: SYN-27 */}
+                <Text size="sm" mb="sm">
+                  Scan this with a device of the book: Sync → Add a device → Scan the new device's code.
+                </Text>
+                <div className="pairing-qr">
+                  <img src={ask.qr} alt="Code asking to join" />
+                </div>
+                <Button size="xs" variant="subtle" onClick={() => void hideAsk()}>
+                  Cancel
+                </Button>
+              </>
             ) : pending ? (
               <Confirm
                 text={`This device holds ${describeHeld(status.held)}. Joining replaces all of it with the other device's book; a complete copy of it is saved first.`}
@@ -516,7 +680,7 @@ export default function SyncPage() {
                 {joining === "scanning" && android && <PhoneScanOverlay />}
                 {joining === "scanning" && !android && (
                   <div className="pairing-camera-wrap">
-                    <WebcamScanner onCode={takeCode} onError={scanFailed} />
+                    <WebcamScanner prefix={PAIRING_PREFIX} onCode={takeCode} onError={scanFailed} />
                   </div>
                 )}
                 <Group gap="xs" mb="sm">
@@ -529,6 +693,9 @@ export default function SyncPage() {
                       Scan code
                     </Button>
                   )}
+                  <Button size="xs" variant="default" onClick={() => void showAsk(false)}>
+                    Show a code to scan
+                  </Button>
                 </Group>
                 <Group gap="xs" wrap="nowrap" align="flex-end">
                   <TextInput

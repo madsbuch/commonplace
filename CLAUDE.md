@@ -228,6 +228,19 @@ The book syncs peer to peer over the local network, as Tally does
   `replace` (a backup first). `src-tauri/Info.plist` gives macOS the local
   network and camera descriptions; without the first, macOS blocks sync
   silently.
+- Joining the other way round (SYN-27), for a device without a camera: it
+  shows a code of its own ("Show a code to scan"; `mybook-ask:1:`,
+  `session::JoinAsk`: its name, a fresh key it will join under, a one-time
+  token, its addresses), held in the same slot as a pairing code (one code
+  on screen at a time, `PendingPairing::asking`) and announced by the same
+  tag. A device of the book scans it ("Scan the new device's code",
+  `sync_invite` → `session::invite`) and connects to it (`PURPOSE_INVITE`,
+  Noise XXpsk3 keyed with that token), checks the key, and lets it in on
+  that connection: the joining side runs `enter`, the book's `admit`, the
+  same halves a scanned pairing code uses. A device holding data asks
+  before it shows the code (`sync_ask` with `replace`: a copy is saved in
+  `backups` when the join comes); the page learns how it ended from
+  `status.asked`.
 - Checking the connection (tandem.SYN-23, tandem.SYN-24; `src-tauri/src/sync/check.rs`,
   the Connection card on Settings → Sync): this device's networks, whether
   sync listens, which of the book's devices answer the search, and a timed

@@ -195,6 +195,13 @@ const lanStarts: unknown[] = [];
 // What the checks shared to the app, until it takes it (`plugin:share-target|take`).
 const sharesWaiting: unknown[] = [];
 let offerShown = false;
+// Spec: SYN-27
+// This device's own code asking to join: shown (and whether the author agreed
+// to replace what it holds), how its join ended once the checks "scan" it, and
+// the codes it let in.
+let askShown: { replace: boolean } | null = null;
+let asked: { joined: unknown; error: string | null } | null = null;
+const letIns: string[] = [];
 // Spec: VOICE-1, VOICE-4
 // Voice notes as Rust keeps them: what each recording under way has been
 // handed, and whether the speech model is "here" (the checks download it).
@@ -418,7 +425,9 @@ if (import.meta.main) {
     devices: [{ id: "dev_this", name: "This computer", platform: "linux", isSelf: true, lastSyncAt: null, lastCompleteAt: null, complete: false }],
     canJoin: blocks === 0,
     held: blocks === 0 ? [] : [{ table: "blocks", rows: blocks }],
-    offerActive: false,
+    offerActive: offerShown,
+    asking: askShown !== null,
+    asked,
     syncing: false,
     lastError: null,
     lastRoundAt: null,
@@ -458,6 +467,16 @@ if (import.meta.main) {
       }
       if (url.pathname === "/fake-requests") return Response.json(chatRequests, { headers: cors });
       if (url.pathname === "/fake-joins") return Response.json(joins, { headers: cors });
+      if (url.pathname === "/fake-let-in") return Response.json(letIns, { headers: cors });
+      // Spec: SYN-27
+      // A device of the book scans the code on screen: the join ends as Rust would say.
+      if (url.pathname === "/fake-asked") {
+        const replace = askShown?.replace === true;
+        askShown = null;
+        const outcome = { peer_id: "dev_phone", peer_name: "Phone", received: { applied: 40, conflicts: 0, unique_merges: 0 }, complete: true, differences: [] };
+        asked = { joined: { outcome, backup: replace ? "/backups/before-join.db" : null }, error: null };
+        return Response.json({ ok: true }, { headers: cors });
+      }
       if (url.pathname === "/fake-work") return Response.json({ log: workLog, running }, { headers: cors });
       if (url.pathname === "/fake-lan") return Response.json(lanStarts, { headers: cors });
       if (url.pathname === "/fake-voice") return Response.json(voiceLog, { headers: cors });
@@ -921,16 +940,32 @@ if (import.meta.main) {
         }
         if (cmd === "sync_announce") {
           return Response.json(
-            { ok: { serviceName: "Commonplace-fake", port: 47832, deviceId: "dev-fake", book: "bookfaketag", pair: offerShown ? "pairfaketag" : "" } },
+            { ok: { serviceName: "Commonplace-fake", port: 47832, deviceId: "dev-fake", book: "bookfaketag", pair: offerShown || askShown ? "pairfaketag" : "" } },
             { headers: cors },
           );
         }
         if (cmd === "sync_cancel_offer") {
           offerShown = false;
+          askShown = null;
           return Response.json({ ok: null }, { headers: cors });
+        }
+        if (cmd === "sync_ask") {
+          offerShown = false;
+          askShown = { replace: args["replace"] === true };
+          asked = null;
+          const body = Buffer.from(Array.from({ length: 120 }, (_, i) => (i * 31 + 7) % 256)).toString("base64url");
+          return Response.json({ ok: `mybook-ask:1:${body}` }, { headers: cors });
+        }
+        if (cmd === "sync_invite") {
+          const code = String(args["code"]);
+          if (!code.startsWith("mybook-ask:1:")) return Response.json({ err: "not a Commonplace code asking to join" }, { headers: cors });
+          letIns.push(code);
+          const outcome = { peer_id: "dev_new", peer_name: "Kitchen laptop", received: { applied: 0, conflicts: 0, unique_merges: 0 }, complete: true, differences: [] };
+          return Response.json({ ok: outcome }, { headers: cors });
         }
         if (cmd === "sync_offer") {
           offerShown = true;
+          askShown = null;
           const body = Buffer.from(Array.from({ length: 230 }, (_, i) => (i * 97 + 13) % 256)).toString("base64url");
           return Response.json({ ok: `mybook-pair:1:${body}` }, { headers: cors });
         }
