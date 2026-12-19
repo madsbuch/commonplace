@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { quote, QUOTE_INPUT_RULE, shouldConvertToQuote } from "../src/blocks/quote";
+import { quote, QUOTE_INPUT_RULE, shouldConvertToQuote, splitQuotePasteLines } from "../src/blocks/quote";
 import { blockLibraryLinks, canonical, planSave, snapshotOf, toMarkdown, type BlockRow, type DocBlock } from "../src/lib/bookModel";
 import {
   attributionQueryAt,
@@ -7,6 +7,7 @@ import {
   encodeAttribution,
   isAttributionEmpty,
   normalizeAttribution,
+  splitTextWithWebLinks,
   tipTapToAttribution,
   trimAttribution,
 } from "../src/lib/quoteModel";
@@ -145,5 +146,62 @@ describe("quote block storage and Markdown", () => {
     expect(shouldConvertToQuote("numberedListItem")).toBe(false);
     expect(shouldConvertToQuote("heading")).toBe(false);
     expect(shouldConvertToQuote(null)).toBe(false);
+  });
+
+  // Spec: QUOTE-1
+  test("splits multiline pasted text while preserving blank lines and leaves single-line text alone", () => {
+    expect(splitQuotePasteLines("Single line quote")).toBeNull();
+    const sample =
+      "There are three boxes:\r\n\r\na box containing two gold coins,\na box containing two silver coins,\na box containing one gold coin and one silver coin.";
+    expect(splitQuotePasteLines(sample)).toEqual([
+      "There are three boxes:",
+      "",
+      "a box containing two gold coins,",
+      "a box containing two silver coins,",
+      "a box containing one gold coin and one silver coin.",
+    ]);
+  });
+
+  // Spec: QUOTE-2, QUOTE-3
+  test("supports pasted web links in attribution, round-trips through TipTap, and serializes to Markdown", () => {
+    const url = "https://en.wikipedia.org/wiki/Bertrand%27s_box_paradox";
+    const linked = trimAttribution([txt(`  ${url}  `)]);
+    expect(linked).toEqual([{ type: "link", href: url, content: [txt(url)] }]);
+
+    // Strips trailing sentence punctuation while keeping balanced parens.
+    expect(splitTextWithWebLinks(`See ${url}.`)).toEqual([
+      txt("See "),
+      { type: "link", href: url, content: [txt(url)] },
+      txt("."),
+    ]);
+
+    // Rejects non-http(s) URLs in schema parsing.
+    expect(
+      parseAttributionValue([
+        { type: "link", href: "javascript:alert(1)", content: [txt("bad")] },
+        { type: "link", href: url, content: [txt("Bertrand's box paradox")] },
+      ]),
+    ).toEqual([{ type: "link", href: url, content: [txt("Bertrand's box paradox")] }]);
+
+    // Round-trips through TipTap JSON.
+    const runs: AttributionRun[] = [
+      txt("Wikipedia: "),
+      { type: "link", href: url, content: [txt("Bertrand's box paradox", { italic: true })] },
+    ];
+    expect(tipTapToAttribution(attributionToTipTap(runs))).toEqual(runs);
+
+    // Multiline quote + web link attribution in Markdown.
+    const blocks: DocBlock[] = [
+      {
+        id: "q3",
+        type: "quote",
+        props: { attribution: linked },
+        content: [txt("There are three boxes:\n\na box containing two gold coins.")],
+        children: [],
+      },
+    ];
+    expect(toMarkdown(blocks, () => "?")).toBe(
+      `> There are three boxes:\n> \n> a box containing two gold coins.\n> — [${url}](${url})`,
+    );
   });
 });

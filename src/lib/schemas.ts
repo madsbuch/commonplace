@@ -582,11 +582,18 @@ const AttributionLibraryLinkSchema = z.object({
   }),
 });
 
+const AttributionWebLinkSchema = z.object({
+  type: z.literal("link"),
+  href: z.string().refine((u) => /^https?:\/\//i.test(u)),
+  content: z.array(AttributionTextSchema),
+});
+
 // Spec: QUOTE-2, keel.JSN-3
 export const AttributionRunSchema = z.discriminatedUnion("type", [
   AttributionTextSchema,
   AttributionPageLinkSchema,
   AttributionLibraryLinkSchema,
+  AttributionWebLinkSchema,
 ]);
 export type AttributionRun = z.infer<typeof AttributionRunSchema>;
 

@@ -329,7 +329,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     };
 
     const onPaste = (e: ClipboardEvent) => {
-      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .math-block-edit, .table-block, input, textarea")) {
+      if (e.target instanceof Element && e.target.closest(".image-block, .lean-block, .chat-block, .math-block-edit, .table-block, .quote-footer, input, textarea")) {
         return;
       }
       const image = findClipboardImage(e.clipboardData);
