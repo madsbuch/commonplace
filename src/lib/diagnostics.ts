@@ -56,10 +56,14 @@ export function maskKeys(s: string): string {
   return s.replace(/Bearer [A-Za-z0-9_.-]+/g, "Bearer …").replace(/sk-or-[A-Za-z0-9_.-]+/g, "sk-or-…");
 }
 
-/** What an error says. */
+/**
+ * What an error says. A mobile plugin's rejection is an object, `{ message,
+ * code }` (Tauri's `ErrorResponse`): its message.
+ */
 export function messageOf(e: unknown): string {
   if (e instanceof Error) return e.message;
   if (typeof e === "string") return e;
+  if (typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" && e.message) return e.message;
   try {
     return JSON.stringify(e) ?? String(e);
   } catch {

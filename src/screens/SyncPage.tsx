@@ -30,12 +30,11 @@ import {
   syncNow,
 } from "../lib/sync";
 import type { CheckReport, SyncDevice, SyncStatus } from "../lib/sync";
-import { useNotedProblem } from "../lib/diagnostics";
+import { detailsOf, messageOf, note, useNotedProblem } from "../lib/diagnostics";
 import { einkShown } from "../lib/theme";
 
-function errMsg(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
+/** What went wrong, in words: an Android plugin rejects with `{ message }`, not an Error. */
+const errMsg = messageOf;
 
 // Spec: tandem.SYN-9
 /**
@@ -45,20 +44,38 @@ function errMsg(e: unknown): string {
  * the plugin's own full-screen view has no way back. Cancelled: null.
  */
 async function scanWithPhone(): Promise<string | null> {
-  const { scan, Format, checkPermissions, requestPermissions } = await import("@tauri-apps/plugin-barcode-scanner");
-  let perm = await checkPermissions();
-  if (perm !== "granted") perm = await requestPermissions();
-  if (perm !== "granted") throw new Error("Commonplace needs the camera to scan the code.");
-  document.documentElement.classList.add("phone-scanning");
   try {
-    const r = await scan({ formats: [Format.QRCode], windowed: true });
-    return r.content || null;
+    const { scan, Format, checkPermissions, requestPermissions } = await import("@tauri-apps/plugin-barcode-scanner");
+    let perm = await checkPermissions();
+    if (perm !== "granted") perm = await requestPermissions();
+    if (perm !== "granted") throw new Error(CAMERA_REFUSED);
+    document.documentElement.classList.add("phone-scanning");
+    try {
+      const r = await scan({ formats: [Format.QRCode], windowed: true });
+      return r.content || null;
+    } finally {
+      document.documentElement.classList.remove("phone-scanning");
+    }
   } catch (e) {
-    if (errMsg(e).includes("cancelled")) return null;
-    throw e;
-  } finally {
-    document.documentElement.classList.remove("phone-scanning");
+    const said = errMsg(e);
+    if (said.includes("cancelled")) return null;
+    // Spec: DIAG-1
+    note("warning", "sync", `Scanning with the camera failed: ${said}`, detailsOf(e));
+    throw new Error(said.includes("No permission to use camera") ? CAMERA_REFUSED : `The camera couldn't scan: ${said}`);
   }
+}
+
+/** What the page says when Android doesn't let the app use the camera; it offers the app's settings. */
+const CAMERA_REFUSED = "Commonplace isn't allowed to use the camera. Allow it in the app's settings, then scan again.";
+
+/** Whether the page's problem is the camera's, which no connection check helps with. */
+function cameraProblem(error: string): boolean {
+  return error === CAMERA_REFUSED || error.startsWith("The camera");
+}
+
+async function openCameraSettings(): Promise<void> {
+  const { openAppSettings } = await import("@tauri-apps/plugin-barcode-scanner");
+  await openAppSettings();
 }
 
 async function cancelPhoneScan(): Promise<void> {
@@ -488,14 +505,21 @@ export default function SyncPage() {
           {error}
           {/* Spec: tandem.SYN-23, tandem.SYN-24 */}
           <Group gap="xs" mt="sm">
+            {error === CAMERA_REFUSED ? (
+              <Button size="xs" onClick={() => void openCameraSettings().catch((e: unknown) => setError(errMsg(e)))}>
+                Open app settings
+              </Button>
+            ) : null}
             {blockedByLocalNetwork(error) ? (
               <Button size="xs" onClick={openLocalNetwork}>
                 Open Local Network settings
               </Button>
             ) : null}
-            <Button size="xs" variant="default" onClick={runCheck} loading={checking}>
-              Check the connection
-            </Button>
+            {cameraProblem(error) ? null : (
+              <Button size="xs" variant="default" onClick={runCheck} loading={checking}>
+                Check the connection
+              </Button>
+            )}
           </Group>
         </Alert>
       )}

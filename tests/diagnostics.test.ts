@@ -1,7 +1,7 @@
 // The diagnostics' copy for a coding agent: its shape, its order, and that
 // no key gets into it.
 import { describe, expect, test } from "bun:test";
-import { maskKeys, type DiagnosticEntry } from "../src/lib/diagnostics";
+import { maskKeys, messageOf, type DiagnosticEntry } from "../src/lib/diagnostics";
 import { entryText, lasting, reportText, stamp } from "../src/lib/diagnosticsModel";
 import { took } from "../src/lib/work";
 
@@ -63,5 +63,18 @@ describe("the key", () => {
     expect(maskKeys(`the key ${key} failed`)).toBe("the key sk-or-… failed");
     const text = reportText({ facts: [["AI", key]], running: [], entries: [entry(1, 0, { details: key })], now: 0 });
     expect(text).not.toContain("0123456789abcdef");
+  });
+});
+
+// Spec: DIAG-1
+describe("what an error says", () => {
+  test("an Android plugin's rejection, an object, by its message", () => {
+    expect(messageOf({ message: "No permission to use camera. Did you request it yet?", code: null })).toBe(
+      "No permission to use camera. Did you request it yet?",
+    );
+    expect(messageOf(new Error("cancelled"))).toBe("cancelled");
+    expect(messageOf("refused")).toBe("refused");
+    // Anything else, as it is.
+    expect(messageOf({ code: "E1" })).toBe('{"code":"E1"}');
   });
 });
