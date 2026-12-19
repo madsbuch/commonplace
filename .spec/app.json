@@ -19,11 +19,33 @@
     },
     {
       "id": "APP-4",
-      "text": "The app has a light and a dark theme, made of the `color.*` values; it follows the system's setting unless the author picks one, on each device."
+      "text": "The app has a light and a dark theme, made of the `color.*` values, and an e-ink theme (APP-17). On each device the author picks one of them, or it follows the system: the e-ink theme on an e-ink device (APP-19), else the system's light or dark.",
+      "history": [
+        {
+          "version": 1,
+          "text": "The app has a light and a dark theme, made of the `color.*` values; it follows the system's setting unless the author picks one, on each device.",
+          "reason": "The author reads on an Onyx Boox Max Lumi 2, a black-and-white e-ink tablet, where the light theme's tints are lost and its motion smears.",
+          "date": "2026-12-19"
+        }
+      ],
+      "version": 2,
+      "related": [
+        "#APP-17",
+        "#APP-19"
+      ]
     },
     {
       "id": "APP-5",
-      "text": "A change between the light and the dark theme animates over `theme.transition`, whoever made it; when the system asks for reduced motion, it switches at once."
+      "text": "A change between the light and the dark theme animates over `theme.transition`, whoever made it; when the system asks for reduced motion, it switches at once. A change to or from the e-ink theme always switches at once.",
+      "history": [
+        {
+          "version": 1,
+          "text": "A change between the light and the dark theme animates over `theme.transition`, whoever made it; when the system asks for reduced motion, it switches at once.",
+          "reason": "An e-ink screen can't show the animation: it only smears.",
+          "date": "2026-12-19"
+        }
+      ],
+      "version": 2
     },
     {
       "id": "APP-6",
@@ -93,6 +115,30 @@
       "related": [
         "#APP-2",
         "#APP-15"
+      ]
+    },
+    {
+      "id": "APP-17",
+      "text": "The e-ink theme is black on white, made of the `eink.*` values, with no tints, shadows or translucency. Nothing in it moves: no animation, transition, fade or pulse, and no smooth scrolling; what's under way shows as a still mark where the other themes spin.",
+      "related": [
+        "#APP-4",
+        "#APP-18"
+      ]
+    },
+    {
+      "id": "APP-18",
+      "text": "Where the other themes say something by colour alone, the e-ink theme says it by weight, line or shape: links are underlined, a standout's tone shows in its border as well as its icon, a Lean verdict in its symbol, and what's recorded is filled in black, the rest outlined.",
+      "related": [
+        "#APP-17",
+        "#STAND-2",
+        "#AUD-22"
+      ]
+    },
+    {
+      "id": "APP-19",
+      "text": "On an Onyx Boox, following the system means the e-ink theme. On any device the author can pick it.",
+      "related": [
+        "#APP-4"
       ]
     }
   ],
@@ -191,6 +237,36 @@
       "value": "#b4532a",
       "dark": "#e0895f",
       "description": "Links, chips, the main button and the logo's ribbon."
+    },
+    {
+      "id": "eink.paper",
+      "type": "color",
+      "value": "#ffffff",
+      "description": "The e-ink theme's background, the sidebar's and the assistant's too."
+    },
+    {
+      "id": "eink.ink",
+      "type": "color",
+      "value": "#000000",
+      "description": "The e-ink theme's text, links, chips and main button."
+    },
+    {
+      "id": "eink.muted",
+      "type": "color",
+      "value": "#404040",
+      "description": "The e-ink theme's secondary text."
+    },
+    {
+      "id": "eink.line",
+      "type": "color",
+      "value": "#808080",
+      "description": "The e-ink theme's borders and rules, which also set the sidebar apart."
+    },
+    {
+      "id": "eink.hover",
+      "type": "color",
+      "value": "#e0e0e0",
+      "description": "In the e-ink theme, what the pointer is over and the current item in a list."
     }
   ],
   "figures": [
@@ -210,6 +286,19 @@
         "#APP-14",
         "#APP-15",
         "#APP-16"
+      ]
+    },
+    {
+      "id": "US-44",
+      "as": "an author reading on an e-ink tablet",
+      "want": "the app to look and read like an e-reader there",
+      "soThat": "the screen stays clear and reading is restful",
+      "requirements": [
+        "#APP-17",
+        "#APP-18",
+        "#APP-19",
+        "#LIB-42",
+        "#LIB-43"
       ]
     }
   ]

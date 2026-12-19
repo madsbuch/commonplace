@@ -464,6 +464,22 @@
         "#LIB-3",
         "#AUD-22"
       ]
+    },
+    {
+      "id": "LIB-42",
+      "text": "In the e-ink theme, an item's PDF or text is read a screenful at a time instead of by scrolling. A PDF fits its whole page to the view, so a screenful is a page; a text keeps the last `eink.page-overlap` lines of one screenful at the top of the next.",
+      "related": [
+        "#APP-17",
+        "#LIB-18"
+      ]
+    },
+    {
+      "id": "LIB-43",
+      "text": "In the e-ink theme, a tap on the right third of what's read turns forward a screenful, and on the left third back. A tap in the middle third, or on a link, does what it does in the other themes.",
+      "related": [
+        "#LIB-42",
+        "#LIB-19"
+      ]
     }
   ],
   "values": [
@@ -534,6 +550,13 @@
       "value": 2,
       "unit": "times",
       "description": "How far a double tap zooms a PDF page in."
+    },
+    {
+      "id": "eink.page-overlap",
+      "type": "number",
+      "value": 2,
+      "unit": "lines",
+      "description": "How much of one screenful of text stays in view when the e-ink theme turns to the next."
     }
   ]
 }
