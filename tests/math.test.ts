@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import katex from "katex";
 import { math } from "../src/blocks/math";
 import { canonical, planSave, snapshotOf, toMarkdown, type BlockRow, type DocBlock } from "../src/lib/bookModel";
+import {
+  LATEX_COMMANDS,
+  applyLatexCompletion,
+  extractLatexQuery,
+  matchLatexCommands,
+} from "../src/lib/latexCompletions";
 import { mathToMarkdown, renderDisplayMath } from "../src/lib/mathModel";
 
 describe("display maths rendering", () => {
@@ -68,5 +75,60 @@ describe("display maths storage and Markdown", () => {
       { id: "m1", type: "math", props: {}, content: "P(A \\mid B) = \\frac{P(B \\mid A) P(A)}{P(B)}", children: [] },
     ];
     expect(toMarkdown(blocks, () => "?")).toBe("$$\nP(A \\mid B) = \\frac{P(B \\mid A) P(A)}{P(B)}\n$$");
+  });
+});
+
+describe("LaTeX command autocomplete", () => {
+  test("extracts the active backslash command token and ignores escaped backslashes", () => {
+    expect(extractLatexQuery("A \\union B", 8)).toEqual({ start: 2, end: 8, query: "union" });
+    expect(extractLatexQuery("\\", 1)).toBeNull();
+    expect(extractLatexQuery("a \\\\b", 5)).toBeNull();
+    expect(extractLatexQuery("a \\\\\\cup", 8)).toEqual({ start: 4, end: 8, query: "cup" });
+    expect(extractLatexQuery("A \\cup ", 7)).toBeNull();
+  });
+
+  test("resolves natural-language aliases like \\union -> \\cup and \\intersect -> \\cap", () => {
+    const union = matchLatexCommands("union");
+    expect(union[0]?.cmd).toBe("\\cup");
+
+    const intersect = matchLatexCommands("intersect");
+    expect(intersect[0]?.cmd).toBe("\\cap");
+
+    const given = matchLatexCommands("given");
+    expect(given[0]?.cmd).toBe("\\mid");
+
+    // Case sensitivity prefers capital Greek when typing uppercase.
+    expect(matchLatexCommands("Gam")[0]?.cmd).toBe("\\Gamma");
+    expect(matchLatexCommands("gam")[0]?.cmd).toBe("\\gamma");
+
+    // Exact unambiguous command with no snippet stays quiet.
+    expect(matchLatexCommands("emptyset")).toEqual([]);
+  });
+
+  test("applies completions and places the caret inside snippet placeholders", () => {
+    const cup = LATEX_COMMANDS.find((c) => c.cmd === "\\cup");
+    expect(cup).toBeDefined();
+    if (cup) {
+      expect(applyLatexCompletion("A \\union B", { start: 2, end: 8 }, cup)).toEqual({
+        text: "A \\cup B",
+        caret: 6,
+      });
+    }
+
+    const frac = LATEX_COMMANDS.find((c) => c.cmd === "\\frac");
+    expect(frac).toBeDefined();
+    if (frac) {
+      expect(applyLatexCompletion("x = \\fr", { start: 4, end: 7 }, frac)).toEqual({
+        text: "x = \\frac{}{}",
+        caret: 10,
+      });
+    }
+  });
+
+  test("every catalog entry renders cleanly with KaTeX", () => {
+    for (const item of LATEX_COMMANDS) {
+      const src = item.preview ?? item.cmd;
+      expect(() => katex.renderToString(src, { throwOnError: true, displayMode: false })).not.toThrow();
+    }
   });
 });
