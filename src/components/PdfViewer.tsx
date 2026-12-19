@@ -5,7 +5,7 @@ import { setPdfInView } from "../lib/currentView";
 import { useNotedProblem } from "../lib/diagnostics";
 import { isCompactViewport } from "../lib/layout";
 import { usePaging } from "../lib/paging";
-import { pdfTurn, tapTurn } from "../lib/pagingModel";
+import { pageAt, pdfTurn, tapTurn } from "../lib/pagingModel";
 import { useEink } from "../lib/theme";
 
 /** How far outside the view a page starts rendering, so scrolling finds it drawn. */
@@ -157,6 +157,8 @@ export function PdfViewer(props: {
   const stack = useRef<HTMLDivElement>(null);
   const anchor = useRef<Anchor | null>(null);
   const restore = useRef<number | null>(null);
+  /** On e-ink, the page a turn put at the top (0-based), kept there as the view changes size. */
+  const einkAt = useRef<number | null>(null);
   const { load, itemId, onOpen, onPage, jump, initialPage } = props;
 
   // Spec: ATL-1
@@ -244,18 +246,13 @@ export function PdfViewer(props: {
       // Spec: LIB-42
       // On e-ink, where a turn would put it, so the next turn goes a whole page on.
       const at = eink ? pageTops()[n - 1] : undefined;
-      if (at !== undefined) s.scrollTop = at;
-      else el.scrollIntoView({ block: "start" });
+      if (at !== undefined) {
+        s.scrollTop = at;
+        einkAt.current = n - 1;
+      } else el.scrollIntoView({ block: "start" });
     },
     [eink, pageTops],
   );
-
-  // Spec: LIB-42, LIB-43
-  const onTap = usePaging(scroller, eink, (turn) => {
-    const s = scroller.current;
-    if (!s) return;
-    s.scrollTop = pdfTurn({ top: s.scrollTop, view: s.clientHeight, max: s.scrollHeight - s.clientHeight }, pageTops(), turn);
-  });
 
   // Spec: LIB-20
   // Back to the page last read, once the pages are laid out.
@@ -310,13 +307,44 @@ export function PdfViewer(props: {
     if (!s || root.classList.contains("pdf-reading") === !show) return;
     const before = s.getBoundingClientRect().top;
     root.classList.toggle("pdf-reading", !show);
-    const after = s.getBoundingClientRect().top;
-    s.scrollTop += after - before;
+    if (einkRef.current) {
+      // Spec: LIB-44
+      // The page at the top stays at the top, in the view's new size.
+      setHeight(s.clientHeight);
+    } else {
+      const after = s.getBoundingClientRect().top;
+      s.scrollTop += after - before;
+    }
     lastTop.current = s.scrollTop;
     ignoreScroll.current = Date.now();
     setReading(!show);
   }, []);
   useEffect(() => () => document.documentElement.classList.remove("pdf-reading"), []);
+
+  // Spec: LIB-42, LIB-43, LIB-44
+  const onTap = usePaging(scroller, eink, (turn) => {
+    const s = scroller.current;
+    if (!s) return;
+    const tops = pageTops();
+    s.scrollTop = pdfTurn({ top: s.scrollTop, view: s.clientHeight, max: s.scrollHeight - s.clientHeight }, tops, turn);
+    einkAt.current = pageAt(tops, s.scrollTop);
+    // Turning on, the page takes the whole screen.
+    if (turn === "forward" && isPhone()) showChrome(false);
+  });
+
+  // Spec: LIB-42, LIB-44
+  // On e-ink a screenful stays a page: when the view changes size (what's
+  // around it coming or going, the screen turning) or a page's size is read,
+  // the page at the top goes back to the top.
+  useLayoutEffect(() => {
+    const s = scroller.current;
+    const i = einkAt.current;
+    if (!eink || zoom !== 1 || !s || i === null) return;
+    const top = pageTops()[i];
+    if (top === undefined || Math.abs(s.scrollTop - top) < 1) return;
+    s.scrollTop = top;
+    lastTop.current = s.scrollTop;
+  }, [eink, zoom, width, height, sizes, pageTops]);
 
   // The page in view (the one at the middle of the scroller), and hiding the controls while reading down.
   const onScroll = () => {
@@ -337,7 +365,9 @@ export function PdfViewer(props: {
       }
       const dy = s.scrollTop - lastTop.current;
       lastTop.current = s.scrollTop;
-      if (!isPhone() || Date.now() - ignoreScroll.current < 150) return;
+      // Spec: LIB-44
+      // On e-ink a turn isn't reading down or up: turning on puts what's around away, a tap in the middle brings it back.
+      if (einkRef.current || !isPhone() || Date.now() - ignoreScroll.current < 150) return;
       if (dy > 12 && s.scrollTop > 60) showChrome(false);
       else if (dy < -12) showChrome(true);
     });
@@ -467,14 +497,16 @@ export function PdfViewer(props: {
 
   const widest = sizes.reduce((m, s) => Math.max(m, s.width), 0) || 612;
   const tallest = sizes.reduce((m, s) => Math.max(m, s.height), 0) || 792;
-  const fitWidth = width > 0 ? Math.max((width - (isPhone() ? 16 : 32)) / widest, 0.1) : 1;
+  // The stack's padding on either side (App.css's `.pdf-stack`).
+  const side = isPhone() ? 8 : 16;
+  const fitWidth = width > 0 ? Math.max((width - 2 * side) / widest, 0.1) : 1;
   // Spec: LIB-42
   // On e-ink a whole page fits, so a screenful is a page.
   const fit = eink && height > 0 ? Math.max(Math.min(fitWidth, (height - 2 * PAGE_GAP) / tallest), 0.1) : fitWidth;
   const scale = fit * zoom;
   // Spec: LIB-42
   // On e-ink, a page to a screen: the room a fitted page leaves goes between it and the next.
-  const pageAtATime = eink && height > 0 ? { padding: `${PAGE_GAP}px 16px`, gap: Math.max(PAGE_GAP, height - tallest * scale) } : undefined;
+  const pageAtATime = eink && height > 0 ? { padding: `${PAGE_GAP}px ${side}px`, gap: Math.max(PAGE_GAP, height - tallest * scale) } : undefined;
   const step = (f: number) => zoomTo(Math.round(zoom * f * 100) / 100);
   const total = pdf?.doc.numPages ?? 0;
 

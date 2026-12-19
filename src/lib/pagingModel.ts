@@ -46,6 +46,16 @@ export function pdfTurn(at: ScrollAt, pageTops: readonly number[], turn: Turn): 
   return clamp(Math.max(at.top - at.view, prev ?? 0), at.max);
 }
 
+// Spec: LIB-42, LIB-44
+/** Which page (0-based) a scroll position `top` is in, from the pages' tops (in scroll positions, in order). */
+export function pageAt(pageTops: readonly number[], top: number): number {
+  let at = 0;
+  pageTops.forEach((t, i) => {
+    if (t <= top + 2) at = i;
+  });
+  return at;
+}
+
 /** How many CSS pixels `lines` lines of text take, from an element's computed font size and line height. */
 export function linesHeight(lines: number, style: { fontSize: string; lineHeight: string }): number {
   const size = parseFloat(style.fontSize) || 16;
