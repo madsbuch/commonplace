@@ -66,9 +66,7 @@ tauri-plugin-page-render = { path = "plugins/page-render" }
 tauri-plugin-share-target = { path = "plugins/share-target" }
 # Spec: APP-16 — handing a verified update APK to Android's package installer.
 tauri-plugin-apk-installer = { path = "plugins/apk-installer" }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# Extracts NVIDIA CUDA 12.4 runtime .so libraries from verified wheel archives on Linux GPU desktops.
+# Unpacks EPUBs (src/library.rs) and extracts CUDA wheel archives on Linux GPU desktops.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
