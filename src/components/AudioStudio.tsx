@@ -26,10 +26,12 @@ import { useTablesVersion } from "../lib/live";
 import { errorMessage } from "../lib/openrouter";
 import type { Recording, StudioJobView, StudioScriptMode, TocEntry } from "../lib/schemas";
 
+type KindFilter = "all" | "book" | "other";
+
 function engineLabel(engine: string): string {
-  if (engine === "cuda") return "On-device Qwen3-TTS · NVIDIA GPU";
-  if (engine === "metal") return "On-device Qwen3-TTS · Apple Metal";
-  if (engine === "cpu") return "On-device Qwen3-TTS · CPU";
+  if (engine === "cuda") return "Qwen3-TTS · NVIDIA GPU";
+  if (engine === "metal") return "Qwen3-TTS · Apple Metal";
+  if (engine === "cpu") return "Qwen3-TTS · CPU";
   return "OpenRouter cloud speech";
 }
 
@@ -38,6 +40,33 @@ function jobStateLabel(job: StudioJobView, paused: boolean): string {
   if (job.state === "done") return "Finished";
   if (job.state === "failed") return "Failed";
   return paused ? "Paused" : "Queued";
+}
+
+interface ItemStatusBadge {
+  label: string;
+  tone: "running" | "queued" | "done" | "part" | "failed";
+}
+
+function statusForItem(
+  itemId: string,
+  jobByItem: ReadonlyMap<string, StudioJobView>,
+  readingByItem: ReadonlyMap<string, Recording>,
+  paused: boolean,
+): ItemStatusBadge | null {
+  const job = jobByItem.get(itemId);
+  if (job) {
+    const pct = Math.round(job.progress * 100);
+    if (job.state === "running") return { label: paused ? `Paused ${pct}%` : `${pct}%`, tone: paused ? "queued" : "running" };
+    if (job.state === "queued") return { label: paused ? "Paused" : "Queued", tone: "queued" };
+    if (job.state === "failed") return { label: "Failed", tone: "failed" };
+    if (job.state === "done") return { label: "Done", tone: "done" };
+  }
+  const rec = readingByItem.get(itemId);
+  if (rec) {
+    if (rec.status === "ready" || rec.progress >= 1) return { label: "Done", tone: "done" };
+    if (rec.progress > 0) return { label: `${Math.round(rec.progress * 100)}%`, tone: "part" };
+  }
+  return null;
 }
 
 function ChapterRowCheckbox(props: {
@@ -62,12 +91,13 @@ function ChapterRowCheckbox(props: {
 }
 
 // Spec: AUD-21
-/** Batch audiobook studio: chapter-tree selector, direct-prose vs script-LLM mode, and persistent pausable queue. */
-export function AudioStudio(props: { initialItemId?: string | null }) {
+/** Batch audiobook studio: 3-pane desktop workspace with library list, chapter tree, and persistent pausable queue. */
+export function AudioStudio(props: { initialItemId?: string | null; recordings?: readonly Recording[] }) {
   const studio = useStudio();
   const version = useTablesVersion([...LIBRARY_TABLES, ...AUDIO_TABLES]);
   const [items, setItems] = useState<LibraryItem[]>([]);
   const [filter, setFilter] = useState("");
+  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [selectedItemId, setSelectedItemId] = useState<string>(props.initialItemId ?? "");
   const [reading, setReading] = useState<Recording | null>(null);
   const [toc, setToc] = useState<TocEntry[]>([]);
@@ -81,7 +111,10 @@ export function AudioStudio(props: { initialItemId?: string | null }) {
   const initializedSelectionFor = useRef<string | null>(null);
 
   useEffect(() => {
-    if (props.initialItemId) setSelectedItemId(props.initialItemId);
+    if (props.initialItemId) {
+      initializedSelectionFor.current = null;
+      setSelectedItemId(props.initialItemId);
+    }
   }, [props.initialItemId]);
 
   useEffect(() => {
@@ -110,18 +143,52 @@ export function AudioStudio(props: { initialItemId?: string | null }) {
     };
   }, [version, props.initialItemId]);
 
+  const jobs = useMemo(() => studio?.jobs ?? [], [studio?.jobs]);
+
+  const jobByItem = useMemo(() => {
+    const map = new Map<string, StudioJobView>();
+    for (const j of jobs) {
+      if (!map.has(j.itemId)) map.set(j.itemId, j);
+    }
+    return map;
+  }, [jobs]);
+
+  const readingByItem = useMemo(() => {
+    const map = new Map<string, Recording>();
+    for (const r of props.recordings ?? []) {
+      const itemId = r.items[0];
+      if (r.kind === "verbatim" && itemId && !map.has(itemId)) {
+        map.set(itemId, r);
+      }
+    }
+    return map;
+  }, [props.recordings]);
+
   const filteredItems = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (i) => i.title.toLowerCase().includes(q) || i.authors.toLowerCase().includes(q) || KIND_NAMES[i.kind].toLowerCase().includes(q),
-    );
-  }, [items, filter]);
+    return items.filter((i) => {
+      if (kindFilter === "book" && i.kind !== "book") return false;
+      if (kindFilter === "other" && i.kind === "book") return false;
+      if (!q) return true;
+      return (
+        i.title.toLowerCase().includes(q) ||
+        i.authors.toLowerCase().includes(q) ||
+        KIND_NAMES[i.kind].toLowerCase().includes(q)
+      );
+    });
+  }, [items, filter, kindFilter]);
 
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedItemId) ?? null,
     [items, selectedItemId],
   );
+
+  const selectItem = (itemId: string) => {
+    if (itemId === selectedItemId) return;
+    initializedSelectionFor.current = null;
+    setActionError(null);
+    setSelectedItemId(itemId);
+  };
 
   // Load existing reading + pieces whenever the selected item changes or pieces arrive.
   useEffect(() => {
@@ -192,8 +259,8 @@ export function AudioStudio(props: { initialItemId?: string | null }) {
   }, [toc, reading, madePieces]);
 
   const queuedJobForSelected = useMemo(
-    () => (reading ? studio?.jobs.find((j) => j.recordingId === reading.id) ?? null : null),
-    [studio, reading],
+    () => (reading ? jobs.find((j) => j.recordingId === reading.id) ?? null : null),
+    [jobs, reading],
   );
 
   // Initialize checked chapters when switching to a newly loaded book.
@@ -280,277 +347,238 @@ export function AudioStudio(props: { initialItemId?: string | null }) {
     }
   };
 
-  const jobs = studio?.jobs ?? [];
+  const paused = studio?.paused ?? false;
   const hasActive = jobs.some((j) => j.state === "running" || j.state === "queued");
   const hasDone = jobs.some((j) => j.state === "done");
+  const bookCount = useMemo(() => items.filter((i) => i.kind === "book").length, [items]);
+  const otherCount = items.length - bookCount;
 
   return (
-    <div className="studio-root">
-      {/* Queue panel */}
-      <section className="studio-card" aria-label="Production queue">
-        <div className="studio-card-head">
-          <div>
-            <h2>Production queue</h2>
-            <p className="muted studio-engine-line">
-              {studio ? engineLabel(studio.engine) : "Loading studio…"}
-              {studio?.engine === "openrouter" ? (
-                <>
-                  {" · "}
-                  <Link to="/settings/ai">Enable free on-device Qwen3-TTS</Link>
-                </>
-              ) : null}
-            </p>
-          </div>
-          <div className="studio-queue-controls">
-            {hasActive ? (
+    <div className="studio-workspace">
+      {/* Left pane: searchable, scrollable library list */}
+      <aside className="studio-pane studio-pane-library" aria-label="Library items">
+        <div className="studio-pane-head">
+          <h2>
+            Library <span className="studio-count">{filteredItems.length}</span>
+          </h2>
+          <input
+            type="search"
+            className="studio-filter-input"
+            placeholder="Filter books & papers…"
+            aria-label="Filter library items"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          {bookCount > 0 && otherCount > 0 ? (
+            <div className="studio-kind-filters" role="group" aria-label="Filter by kind">
               <button
                 type="button"
-                onClick={() => void setStudioPaused(!(studio?.paused ?? false))}
+                className={kindFilter === "all" ? "active" : undefined}
+                onClick={() => setKindFilter("all")}
               >
-                {studio?.paused ? "Resume queue" : "Pause queue"}
+                All ({items.length})
               </button>
-            ) : null}
-            {hasDone ? (
-              <button type="button" onClick={() => void clearDoneStudioJobs()}>
-                Clear finished
+              <button
+                type="button"
+                className={kindFilter === "book" ? "active" : undefined}
+                onClick={() => setKindFilter("book")}
+              >
+                Books ({bookCount})
               </button>
-            ) : null}
-          </div>
+              <button
+                type="button"
+                className={kindFilter === "other" ? "active" : undefined}
+                onClick={() => setKindFilter("other")}
+              >
+                Papers &amp; posts ({otherCount})
+              </button>
+            </div>
+          ) : null}
         </div>
 
-        {jobs.length === 0 ? (
-          <p className="muted studio-empty">
-            No books queued on this device yet. Pick a book below, choose which chapters to include, and queue it to generate in the background.
-          </p>
+        <div className="studio-pane-body">
+          {items.length === 0 ? (
+            <p className="muted studio-empty">
+              Your library is empty. <Link to="/library">Add a book or paper</Link> first.
+            </p>
+          ) : filteredItems.length === 0 ? (
+            <p className="muted studio-empty">No matching items.</p>
+          ) : (
+            <ul className="studio-library-list">
+              {filteredItems.map((item) => {
+                const selected = item.id === selectedItemId;
+                const status = statusForItem(item.id, jobByItem, readingByItem, paused);
+                const meta = [KIND_NAMES[item.kind], item.pages ? `${item.pages} pp` : null, item.authors || null]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      className={selected ? "studio-lib-item selected" : "studio-lib-item"}
+                      aria-current={selected ? "true" : undefined}
+                      onClick={() => selectItem(item.id)}
+                    >
+                      <div className="studio-lib-item-top">
+                        <span className="studio-lib-title">{item.title}</span>
+                        {status ? (
+                          <span className={`studio-lib-status studio-lib-status-${status.tone}`}>{status.label}</span>
+                        ) : null}
+                      </div>
+                      <span className="studio-lib-meta muted">{meta}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </aside>
+
+      {/* Center pane: selected book's mode + chapter tree + pinned action bar */}
+      <section className="studio-pane studio-pane-editor" aria-label="Prepare a book for audio">
+        {!selectedItem ? (
+          <div className="studio-empty-center">
+            <p className="muted">Pick a book or paper on the left to choose chapters and queue audio generation.</p>
+          </div>
         ) : (
-          <ol className="studio-queue-list">
-            {jobs.map((job, idx) => {
-              const pct = Math.round(job.progress * 100);
-              const badge = jobStateLabel(job, studio?.paused ?? false);
-              return (
-                <li key={job.recordingId} className={`studio-job studio-job-${job.state}`}>
-                  <div className="studio-job-top">
-                    <div className="studio-job-title-wrap">
-                      <Link to={`/audio/${job.recordingId}`} className="studio-job-title">
-                        {job.title}
-                      </Link>
-                      <span className={`studio-badge studio-badge-${job.state}`}>{badge}</span>
-                      <span className="studio-pill">
-                        {job.mode === "direct" ? "Direct prose · offline" : "Script LLM"}
-                      </span>
-                    </div>
-                    <div className="studio-job-actions">
-                      {job.state === "queued" && idx > 0 ? (
-                        <button
-                          type="button"
-                          aria-label={`Move ${job.title} up`}
-                          title="Move earlier in queue"
-                          onClick={() => void reorderStudioJob(job.recordingId, -1)}
-                        >
-                          ↑
-                        </button>
-                      ) : null}
-                      {job.state === "queued" && idx < jobs.length - 1 ? (
-                        <button
-                          type="button"
-                          aria-label={`Move ${job.title} down`}
-                          title="Move later in queue"
-                          onClick={() => void reorderStudioJob(job.recordingId, 1)}
-                        >
-                          ↓
-                        </button>
-                      ) : null}
-                      {job.state === "failed" ? (
-                        <button type="button" onClick={() => void retryStudioJob(job.recordingId)}>
-                          Retry
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        aria-label={`Remove ${job.title} from queue`}
-                        title="Remove from queue (keeps already-made audio)"
-                        onClick={() => void removeStudioJob(job.recordingId)}
-                      >
-                        Remove
+          <>
+            <div className="studio-pane-head studio-editor-head">
+              <div className="studio-editor-title-row">
+                <div className="studio-editor-title-wrap">
+                  <h2>{selectedItem.title}</h2>
+                  <p className="muted studio-editor-meta">
+                    {[KIND_NAMES[selectedItem.kind], selectedItem.authors || null, selectedItem.pages ? `${selectedItem.pages} pp` : null]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </div>
+                <div className="studio-editor-links">
+                  <Link to={`/library/${selectedItem.id}`} className="studio-subtle-link">
+                    Open
+                  </Link>
+                  {reading ? (
+                    <Link to={`/audio/${reading.id}`} className="studio-subtle-link">
+                      Listen
+                    </Link>
+                  ) : null}
+                </div>
+              </div>
+
+              {reading && nodes.length > 0 ? (
+                <>
+                  <div className="studio-mode-group" role="radiogroup" aria-label="Script preparation mode">
+                    <label className={mode === "llm" ? "studio-mode-option selected" : "studio-mode-option"}>
+                      <input
+                        type="radio"
+                        name="studio-mode"
+                        checked={mode === "llm"}
+                        onChange={() => setMode("llm")}
+                      />
+                      <div>
+                        <strong>Script LLM (math &amp; science)</strong>
+                        <span className="muted">
+                          Speaks formulas aloud and strips PDF clutter via OpenRouter, pipelined 3 chunks ahead.
+                        </span>
+                      </div>
+                    </label>
+                    <label className={mode === "direct" ? "studio-mode-option selected" : "studio-mode-option"}>
+                      <input
+                        type="radio"
+                        name="studio-mode"
+                        checked={mode === "direct"}
+                        onChange={() => setMode("direct")}
+                      />
+                      <div>
+                        <strong>Direct prose (offline, $0)</strong>
+                        <span className="muted">
+                          Fast pure-Rust cleanup with zero LLM calls. Best for non-math books.
+                        </span>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="studio-chapters-head">
+                    <span className="studio-chapters-label">Chapters ({nodes.length})</span>
+                    <div className="studio-preset-buttons">
+                      <button type="button" onClick={() => applyPreset("recommended")}>
+                        Recommended
+                      </button>
+                      <button type="button" onClick={() => applyPreset("unmade")}>
+                        Unmade
+                      </button>
+                      <button type="button" onClick={() => applyPreset("all")}>
+                        All
+                      </button>
+                      <button type="button" onClick={() => applyPreset("none")}>
+                        None
                       </button>
                     </div>
                   </div>
-
-                  <div className="progress-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-                    <div style={{ width: `${pct}%` }} />
-                  </div>
-
-                  <div className="studio-job-meta muted">
-                    <span>
-                      {job.doneChapters}/{job.totalChapters} chapters · {pct}%
-                    </span>
-                    {job.totalSeconds > 0 ? (
-                      <span>
-                        {clock(job.doneSeconds)} / ~{clock(job.totalSeconds)} audio
-                      </span>
-                    ) : null}
-                    {job.state === "running" && job.activeChapter ? (
-                      <span className="studio-active-ch">Now: {job.activeChapter}</span>
-                    ) : null}
-                    {job.rateRt ? <span>{job.rateRt.toFixed(1)}× real-time</span> : null}
-                    {job.state === "running" && job.etaSeconds !== null && job.etaSeconds > 2 ? (
-                      <span>~{formatDurationRough(job.etaSeconds)} left</span>
-                    ) : null}
-                  </div>
-                  {job.error ? <p className="ai-error">{job.error}</p> : null}
-                </li>
-              );
-            })}
-          </ol>
-        )}
-      </section>
-
-      {/* Book & Chapter picker */}
-      <section className="studio-card" aria-label="Prepare a book for audio">
-        <div className="studio-card-head">
-          <h2>Prepare a book or paper</h2>
-        </div>
-
-        {items.length === 0 ? (
-          <p className="muted">
-            Your library is empty. <Link to="/library">Add a book or paper</Link> first.
-          </p>
-        ) : (
-          <>
-            <div className="studio-picker-row">
-              {items.length > 6 ? (
-                <input
-                  type="search"
-                  className="studio-filter-input"
-                  placeholder="Filter books & papers…"
-                  aria-label="Filter library items"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                />
+                </>
               ) : null}
-              <select
-                className="studio-item-select"
-                aria-label="Choose a book or paper"
-                value={selectedItemId}
-                onChange={(e) => {
-                  initializedSelectionFor.current = null;
-                  setSelectedItemId(e.target.value);
-                }}
-              >
-                {filteredItems.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.title} ({KIND_NAMES[i.kind]}
-                    {i.pages ? `, ${i.pages} pp` : ""})
-                  </option>
-                ))}
-              </select>
             </div>
 
-            {selectedItem && !reading ? (
-              <div className="studio-load-box">
-                <p className="muted">
-                  Extract chapters from <strong>{selectedItem.title}</strong> to pick sections, skip front/back matter, and estimate length.
-                </p>
-                <button
-                  type="button"
-                  className="button-primary"
-                  disabled={loadingChapters}
-                  onClick={() => void loadItemChapters(selectedItem.id)}
-                >
-                  {loadingChapters ? "Reading chapters…" : "Load chapters"}
-                </button>
-                {chapterError ? <p className="ai-error">{chapterError}</p> : null}
+            {!reading ? (
+              <div className="studio-pane-body studio-empty-center">
+                <div className="studio-load-box">
+                  <p className="muted">
+                    Extract chapters from <strong>{selectedItem.title}</strong> to pick sections, skip front/back matter, and estimate length.
+                  </p>
+                  <button
+                    type="button"
+                    className="button-primary"
+                    disabled={loadingChapters}
+                    onClick={() => void loadItemChapters(selectedItem.id)}
+                  >
+                    {loadingChapters ? "Reading chapters…" : "Load chapters"}
+                  </button>
+                  {chapterError ? <p className="ai-error">{chapterError}</p> : null}
+                </div>
               </div>
-            ) : null}
-
-            {selectedItem && reading && nodes.length > 0 ? (
+            ) : nodes.length === 0 ? (
+              <div className="studio-pane-body studio-empty-center">
+                <p className="muted">No chapters were extracted from this item.</p>
+              </div>
+            ) : (
               <>
-                <div className="studio-mode-group" role="radiogroup" aria-label="Script preparation mode">
-                  <label className={mode === "llm" ? "studio-mode-option selected" : "studio-mode-option"}>
-                    <input
-                      type="radio"
-                      name="studio-mode"
-                      checked={mode === "llm"}
-                      onChange={() => setMode("llm")}
-                    />
-                    <div>
-                      <strong>Script LLM (math &amp; science)</strong>
-                      <span className="muted">
-                        Speaks formulas aloud and strips PDF clutter via OpenRouter, pipelined 3 chunks ahead so the GPU stays busy.
-                      </span>
-                    </div>
-                  </label>
-                  <label className={mode === "direct" ? "studio-mode-option selected" : "studio-mode-option"}>
-                    <input
-                      type="radio"
-                      name="studio-mode"
-                      checked={mode === "direct"}
-                      onChange={() => setMode("direct")}
-                    />
-                    <div>
-                      <strong>Direct prose (offline, $0)</strong>
-                      <span className="muted">
-                        Fast pure-Rust cleanup (de-hyphenates lines, drops page numbers, URLs &amp; citations) with zero LLM calls. Best for non-math books.
-                      </span>
-                    </div>
-                  </label>
+                <div className="studio-pane-body studio-chapter-body">
+                  <ul className="studio-chapter-tree" aria-label="Book chapters">
+                    {nodes.map((node) => {
+                      const checkedCount = node.subtreeIndices.filter((idx) => checkedChapters.has(idx)).length;
+                      const allChecked = checkedCount === node.subtreeIndices.length;
+                      const someChecked = checkedCount > 0 && !allChecked;
+                      const doneLabel =
+                        node.made >= 1
+                          ? "Done"
+                          : node.made > 0
+                            ? `${Math.round(node.made * 100)}%`
+                            : null;
+                      return (
+                        <li
+                          key={node.chapterIndex}
+                          className={!node.recommended ? "studio-ch-row skippable" : "studio-ch-row"}
+                          style={{ paddingLeft: 8 + node.depth * 18 }}
+                        >
+                          <label className="studio-ch-label">
+                            <ChapterRowCheckbox
+                              checked={allChecked}
+                              indeterminate={someChecked}
+                              label={node.title}
+                              onToggle={() => toggleNode(node)}
+                            />
+                            <span className="studio-ch-title">{node.title}</span>
+                            {!node.recommended ? <span className="studio-ch-skip-tag">front/back</span> : null}
+                          </label>
+                          <span className="studio-ch-meta muted">
+                            {node.estimatedSeconds > 0 ? `~${formatDurationRough(node.estimatedSeconds)}` : ""}
+                            {doneLabel ? <span className={node.made >= 1 ? "studio-ch-done" : "studio-ch-part"}>{doneLabel}</span> : null}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 </div>
-
-                <div className="studio-chapters-head">
-                  <span className="studio-chapters-label">
-                    Chapters ({nodes.length})
-                  </span>
-                  <div className="studio-preset-buttons">
-                    <button type="button" onClick={() => applyPreset("recommended")}>
-                      Recommended
-                    </button>
-                    <button type="button" onClick={() => applyPreset("unmade")}>
-                      Unmade
-                    </button>
-                    <button type="button" onClick={() => applyPreset("all")}>
-                      All
-                    </button>
-                    <button type="button" onClick={() => applyPreset("none")}>
-                      None
-                    </button>
-                  </div>
-                </div>
-
-                <ul className="studio-chapter-tree" aria-label="Book chapters">
-                  {nodes.map((node) => {
-                    const checkedCount = node.subtreeIndices.filter((idx) => checkedChapters.has(idx)).length;
-                    const allChecked = checkedCount === node.subtreeIndices.length;
-                    const someChecked = checkedCount > 0 && !allChecked;
-                    const doneLabel =
-                      node.made >= 1
-                        ? "Done"
-                        : node.made > 0
-                          ? `${Math.round(node.made * 100)}%`
-                          : null;
-                    return (
-                      <li
-                        key={node.chapterIndex}
-                        className={!node.recommended ? "studio-ch-row skippable" : "studio-ch-row"}
-                        style={{ paddingLeft: 8 + node.depth * 18 }}
-                      >
-                        <label className="studio-ch-label">
-                          <ChapterRowCheckbox
-                            checked={allChecked}
-                            indeterminate={someChecked}
-                            label={node.title}
-                            onToggle={() => toggleNode(node)}
-                          />
-                          <span className="studio-ch-title">{node.title}</span>
-                          {!node.recommended ? <span className="studio-ch-skip-tag">front/back</span> : null}
-                        </label>
-                        <span className="studio-ch-meta muted">
-                          {node.estimatedSeconds > 0 ? `~${formatDurationRough(node.estimatedSeconds)}` : ""}
-                          {doneLabel ? <span className={node.made >= 1 ? "studio-ch-done" : "studio-ch-part"}>{doneLabel}</span> : null}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
 
                 <div className="studio-footer">
                   <div className="studio-estimates muted">
@@ -560,12 +588,13 @@ export function AudioStudio(props: { initialItemId?: string | null }) {
                     <span>
                       {selectionStats.unmadeChapters === 0
                         ? "All selected chapters are already made."
-                        : `~${formatDurationRough(selectionStats.unmadeSeconds)} unmade audio · ~${formatModelBytes(selectionStats.estimatedBytes)} Opus · ${
+                        : `~${formatDurationRough(selectionStats.unmadeSeconds)} unmade · ~${formatModelBytes(selectionStats.estimatedBytes)} Opus · ${
                             mode === "direct"
                               ? "offline · $0"
-                              : `${selectionStats.unwrittenChunks} script chunks to prep`
+                              : `${selectionStats.unwrittenChunks} script chunks`
                           }`}
                     </span>
+                    {actionError ? <span className="ai-error">{actionError}</span> : null}
                   </div>
                   <button
                     type="button"
@@ -582,12 +611,144 @@ export function AudioStudio(props: { initialItemId?: string | null }) {
                           : "Start generating"}
                   </button>
                 </div>
-                {actionError ? <p className="ai-error">{actionError}</p> : null}
               </>
-            ) : null}
+            )}
           </>
         )}
       </section>
+
+      {/* Right pane: compact production queue */}
+      <aside className="studio-pane studio-pane-queue" aria-label="Production queue">
+        <div className="studio-pane-head">
+          <div className="studio-queue-head-row">
+            <h2>
+              Queue {jobs.length > 0 ? <span className="studio-count">{jobs.length}</span> : null}
+            </h2>
+            <div className="studio-queue-controls">
+              {hasActive ? (
+                <button type="button" onClick={() => void setStudioPaused(!paused)}>
+                  {paused ? "Resume" : "Pause"}
+                </button>
+              ) : null}
+              {hasDone ? (
+                <button type="button" onClick={() => void clearDoneStudioJobs()}>
+                  Clear done
+                </button>
+              ) : null}
+            </div>
+          </div>
+          <p className="muted studio-engine-line">
+            {studio ? engineLabel(studio.engine) : "Loading studio…"}
+            {studio?.engine === "openrouter" ? (
+              <>
+                {" · "}
+                <Link to="/settings/ai">Enable Qwen3-TTS</Link>
+              </>
+            ) : null}
+          </p>
+        </div>
+
+        <div className="studio-pane-body">
+          {jobs.length === 0 ? (
+            <p className="muted studio-empty">
+              Nothing queued yet. Pick a book, select chapters, and start generating in the background.
+            </p>
+          ) : (
+            <ol className="studio-queue-list">
+              {jobs.map((job, idx) => {
+                const pct = Math.round(job.progress * 100);
+                const badge = jobStateLabel(job, paused);
+                const isSelected = job.itemId === selectedItemId;
+                return (
+                  <li
+                    key={job.recordingId}
+                    className={`studio-job studio-job-${job.state}${isSelected ? " selected" : ""}`}
+                  >
+                    <div className="studio-job-top">
+                      <button
+                        type="button"
+                        className="studio-job-title-btn"
+                        title="Show this book's chapters"
+                        onClick={() => selectItem(job.itemId)}
+                      >
+                        {job.title}
+                      </button>
+                      <span className={`studio-badge studio-badge-${job.state}`}>{badge}</span>
+                    </div>
+
+                    <div className="progress-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+                      <div style={{ width: `${pct}%` }} />
+                    </div>
+
+                    <div className="studio-job-meta muted">
+                      <span>
+                        {job.doneChapters}/{job.totalChapters} ch · {pct}%
+                      </span>
+                      {job.totalSeconds > 0 ? (
+                        <span>
+                          {clock(job.doneSeconds)} / ~{clock(job.totalSeconds)}
+                        </span>
+                      ) : null}
+                      <span className="studio-pill">
+                        {job.mode === "direct" ? "Direct · $0" : "Script LLM"}
+                      </span>
+                      {job.rateRt ? <span>{job.rateRt.toFixed(1)}×</span> : null}
+                      {job.state === "running" && job.etaSeconds !== null && job.etaSeconds > 2 ? (
+                        <span>~{formatDurationRough(job.etaSeconds)} left</span>
+                      ) : null}
+                    </div>
+                    {job.state === "running" && job.activeChapter ? (
+                      <div className="studio-active-ch">Now: {job.activeChapter}</div>
+                    ) : null}
+                    {job.error ? <p className="ai-error">{job.error}</p> : null}
+
+                    <div className="studio-job-actions">
+                      <Link to={`/audio/${job.recordingId}`} className="studio-job-listen">
+                        Listen
+                      </Link>
+                      <div className="studio-job-action-btns">
+                        {job.state === "queued" && idx > 0 ? (
+                          <button
+                            type="button"
+                            aria-label={`Move ${job.title} up`}
+                            title="Move earlier in queue"
+                            onClick={() => void reorderStudioJob(job.recordingId, -1)}
+                          >
+                            ↑
+                          </button>
+                        ) : null}
+                        {job.state === "queued" && idx < jobs.length - 1 ? (
+                          <button
+                            type="button"
+                            aria-label={`Move ${job.title} down`}
+                            title="Move later in queue"
+                            onClick={() => void reorderStudioJob(job.recordingId, 1)}
+                          >
+                            ↓
+                          </button>
+                        ) : null}
+                        {job.state === "failed" ? (
+                          <button type="button" onClick={() => void retryStudioJob(job.recordingId)}>
+                            Retry
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${job.title} from queue`}
+                          title="Remove from queue (keeps already-made audio)"
+                          onClick={() => void removeStudioJob(job.recordingId)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </div>
+      </aside>
     </div>
   );
 }

@@ -55,7 +55,7 @@ export default function AudioPage() {
   }, [version]);
 
   return (
-    <div className="screen">
+    <div className={view === "studio" ? "screen screen-studio" : "screen"}>
       <div className="library-head">
         <div className="with-info">
           <h1>Audio</h1>
@@ -102,7 +102,7 @@ export default function AudioPage() {
       </div>
 
       {view === "studio" ? (
-        <AudioStudio initialItemId={itemParam} />
+        <AudioStudio initialItemId={itemParam} recordings={recordings ?? []} />
       ) : (
         <>
           {recordings && recordings.length === 0 ? <p className="muted">No recordings yet.</p> : null}
