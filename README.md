@@ -12,9 +12,11 @@ Needs [Bun](https://bun.sh), Rust, and [Tauri's system dependencies](https://tau
 
 ```sh
 bun install
-bun run tauri dev     # runs as "Commonplace Dev", with its own data
-bun test              # includes the spec check
-bun run build         # typecheck, lint, bundle
+bun run tauri dev                                # runs as "Commonplace Dev", with its own data
+bun test                                         # TypeScript tests, including the spec check
+cargo test --manifest-path src-tauri/Cargo.toml  # Rust tests (store, sync, updater, etc.)
+bun run test:browser                             # browser checks in Chromium against real SQLite
+bun run build                                    # typecheck, lint, bundle
 ```
 
 Builds for Android, Linux and macOS are published to the `latest` release on every push to main.
