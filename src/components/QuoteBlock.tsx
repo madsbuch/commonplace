@@ -13,6 +13,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Editor, Mark, Node } from "@tiptap/core";
+import { Fragment as PmFragment, Slice } from "@tiptap/pm/model";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { LibraryLinkView } from "../blocks/inline/libraryLink";
 import { PageLinkView } from "../blocks/inline/pageLink";
 import { linksToLibrary, loadBlock, plainText } from "../lib/book";
@@ -36,6 +38,7 @@ import {
   attributionQueryAt,
   attributionToTipTap,
   encodeAttribution,
+  splitTextWithWebLinks,
   tipTapToAttribution,
   trimAttribution,
 } from "../lib/quoteModel";
@@ -94,6 +97,33 @@ const AttrStrike = Mark.create({
   name: "strike",
   parseHTML: () => [{ tag: "s" }, { tag: "del" }],
   renderHTML: () => ["s", 0],
+});
+
+const AttrLink = Mark.create({
+  name: "link",
+  inclusive: false,
+  addAttributes: () => ({
+    href: { default: "" },
+  }),
+  parseHTML: () => [
+    {
+      tag: "a[href]",
+      getAttrs: (el) => {
+        if (!(el instanceof HTMLElement)) return false;
+        const href = el.getAttribute("href") ?? "";
+        return /^https?:\/\//i.test(href) ? { href } : false;
+      },
+    },
+  ],
+  renderHTML: ({ HTMLAttributes }) => [
+    "a",
+    {
+      ...HTMLAttributes,
+      class: "quote-attr-link",
+      rel: "noopener noreferrer",
+    },
+    0,
+  ],
 });
 
 const AttrPageLink = Node.create({
@@ -200,6 +230,25 @@ function AttributionRuns(props: { runs: readonly AttributionRun[] }) {
     <>
       {props.runs.map((run, i) => {
         if (run.type === "text") return <StyledRun key={i} run={run} />;
+        if (run.type === "link") {
+          return (
+            <a
+              key={i}
+              href={run.href}
+              className="quote-attr-link"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (/^https?:\/\//i.test(run.href)) void openUrl(run.href);
+              }}
+            >
+              {run.content.map((child, j) => (
+                <StyledRun key={j} run={child} />
+              ))}
+            </a>
+          );
+        }
         if (run.type === "pageLink") return <PageLinkView key={i} pageId={run.props.pageId} blockId={run.props.blockId} />;
         return <LibraryLinkView key={i} itemId={run.props.itemId} />;
       })}
@@ -404,7 +453,7 @@ function AttributionEditor(props: {
 
     const ed = new Editor({
       element: el,
-      extensions: [AttrDoc, AttrParagraph, AttrText, AttrBold, AttrItalic, AttrCode, AttrStrike, AttrPageLink, AttrLibraryLink],
+      extensions: [AttrDoc, AttrParagraph, AttrText, AttrBold, AttrItalic, AttrCode, AttrStrike, AttrLink, AttrPageLink, AttrLibraryLink],
       content: attributionToTipTap(props.initialRuns),
       autofocus: "end",
       editorProps: {
@@ -413,10 +462,22 @@ function AttributionEditor(props: {
           role: "textbox",
           "aria-label": "Quote attribution",
         },
-        // Paste as plain single-line text so foreign HTML never breaks the line.
+        // Paste as single-line text, turning pasted http(s) URLs into clickable links.
         clipboardTextParser: (text, $context) => {
           const singleLine = text.replace(/\s+/g, " ");
-          return $context.doc.type.schema.text(singleLine).slice(0);
+          const schema = $context.doc.type.schema;
+          const linkMark = schema.marks["link"];
+          const parts = splitTextWithWebLinks(singleLine);
+          const nodes = [];
+          for (const part of parts) {
+            if (part.type === "text" && part.text) {
+              nodes.push(schema.text(part.text));
+            } else if (part.type === "link" && linkMark) {
+              const label = part.content.map((c) => c.text).join("");
+              if (label) nodes.push(schema.text(label, [linkMark.create({ href: part.href })]));
+            }
+          }
+          return new Slice(PmFragment.fromArray(nodes), 0, 0);
         },
         handleKeyDown: (_view, event) => {
           const m = mentionRef.current;
