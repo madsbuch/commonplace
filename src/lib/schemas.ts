@@ -502,6 +502,14 @@ export const AudioEventSchema = z.object({ id: z.string(), progress: z.number().
 /** A recording's pieces as listed: which are made, and how long each is. */
 export const PieceRowSchema = z.object({ id: z.string(), seconds: z.number() });
 
+// Spec: AUD-22
+/** A recording's chapters as its bar shows them (`recordings_made`): how long each is, and how much of it is made, 0 to 1. */
+export const RecordingMadeSchema = z.object({
+  recording_id: z.string(),
+  chapters: z.array(z.object({ title: z.string(), length: z.number().nonnegative(), made: z.number().min(0).max(1) })),
+});
+export type ChapterMade = z.infer<typeof RecordingMadeSchema>["chapters"][number];
+
 /** Where a recording was left: seconds into its piece, or into the recording when it's one file. */
 export const ListeningRowSchema = z.object({ position: z.number(), piece: z.string().nullable() });
 

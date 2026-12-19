@@ -5042,3 +5042,43 @@ html.phone-scanning body > *:not(.phone-scan-overlay) {
     font-size: 34px;
   }
 }
+
+/* Spec: AUD-22 — how much of a recording is made: a fragment a chapter, filled as far as it's made. */
+.made-bar {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  max-width: 420px;
+  height: 5px;
+  margin-top: 5px;
+}
+.made-bar[data-many] {
+  gap: 1px;
+}
+.made-bar-part {
+  position: relative;
+  flex-basis: 0;
+  min-width: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--muted) 22%, transparent);
+}
+.made-bar-part.made {
+  background: var(--accent);
+}
+.made-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+}
+
+/* Spec: LIB-41 — one line of an item's text, cut off where the line ends. */
+.library-teaser {
+  font-size: 14px;
+  color: var(--fg);
+  opacity: 0.86;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}

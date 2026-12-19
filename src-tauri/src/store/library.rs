@@ -430,6 +430,101 @@ pub fn pieces(c: &mut SqliteConnection, id: &str) -> QueryResult<Vec<PieceSecond
         .load(c)
 }
 
+// Spec: AUD-22
+/// How much of each chapter of every recording is made: a chapter as long
+/// as its text (what's written of it, else its source), made as far as its
+/// passages are; a recording made before as one file is all made, its
+/// chapters as long as they play.
+pub fn recordings_made(c: &mut SqliteConnection) -> QueryResult<Vec<RecordingMade>> {
+    let recs: Vec<(String, Option<String>, Option<String>, Option<f64>)> = recordings::table
+        .select((recordings::id, recordings::script, recordings::chapters, recordings::duration_seconds))
+        .load(c)?;
+    let mut made: HashMap<String, std::collections::HashSet<(i64, i64, i64)>> = HashMap::new();
+    for (rec, chapter, chunk, passage) in recording_pieces::table
+        .filter(recording_pieces::chapter.ge(0))
+        .select((recording_pieces::recording_id, recording_pieces::chapter, recording_pieces::chunk, recording_pieces::passage))
+        .load::<(String, i64, i64, i64)>(c)?
+    {
+        made.entry(rec).or_default().insert((chapter, chunk, passage));
+    }
+    let none = std::collections::HashSet::new();
+    Ok(recs
+        .into_iter()
+        .map(|(id, script, chapters, duration)| {
+            let chapters = match duration {
+                Some(total) => one_file_chapters(chapters.as_deref(), total),
+                None => script
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<crate::audio::plan::Script>(s).ok())
+                    .map(|script| chapters_made(&script, made.get(&id).unwrap_or(&none)))
+                    .unwrap_or_default(),
+            };
+            RecordingMade { recording_id: id, chapters }
+        })
+        .collect())
+}
+
+/// A script's chapters, each as long as its text and made as far as its passages are.
+pub(crate) fn chapters_made(script: &crate::audio::plan::Script, made: &std::collections::HashSet<(i64, i64, i64)>) -> Vec<ChapterMade> {
+    let index = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+    script
+        .chapters
+        .iter()
+        .enumerate()
+        .map(|(c, chapter)| {
+            let (mut length, mut done, mut all) = (0usize, 0usize, true);
+            for (k, chunk) in chapter.chunks().iter().enumerate() {
+                match &chunk.passages {
+                    Some(passages) => {
+                        for (p, text) in passages.iter().enumerate() {
+                            let n = text.chars().count();
+                            length += n;
+                            if made.contains(&(index(c), index(k), index(p))) {
+                                done += n;
+                            } else {
+                                all = false;
+                            }
+                        }
+                    }
+                    None => {
+                        length += chunk.source.as_deref().map_or(0, |s| s.chars().count());
+                        all = false;
+                    }
+                }
+            }
+            let made = if all { 1.0 } else if length > 0 { (done as f64 / length as f64).min(0.99) } else { 0.0 };
+            ChapterMade { title: chapter.title.clone(), length: length as f64, made }
+        })
+        .collect()
+}
+
+/// A recording made as one file: its chapters, as long as they play, all made.
+fn one_file_chapters(chapters: Option<&str>, total: f64) -> Vec<ChapterMade> {
+    #[derive(serde::Deserialize)]
+    struct Start {
+        title: String,
+        start: f64,
+    }
+    let starts: Vec<Start> = chapters.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+    if starts.is_empty() {
+        return vec![ChapterMade { title: String::new(), length: total, made: 1.0 }];
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let end = starts.get(i + 1).map_or(total, |n| n.start);
+            ChapterMade { title: s.title.clone(), length: (end - s.start).max(0.0), made: 1.0 }
+        })
+        .collect()
+}
+
+// Spec: LIB-41
+/// Keeps an item's line for the list ("" where its text gives none).
+pub fn set_teaser(c: &mut SqliteConnection, id: &str, teaser: &str) -> QueryResult<usize> {
+    diesel::update(library_items::table.find(id)).set(library_items::teaser.eq(teaser)).execute(c)
+}
+
 pub fn listening_at(c: &mut SqliteConnection, id: &str) -> QueryResult<Option<Listening>> {
     listening::table.find(id).select((listening::position, listening::piece)).first(c).optional()
 }

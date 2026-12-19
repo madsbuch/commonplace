@@ -194,6 +194,7 @@ diesel::table! {
         updated_at -> Text,
         toc -> Nullable<Text>,
         arxiv_id -> Nullable<Text>,
+        teaser -> Nullable<Text>,
     }
 }
 

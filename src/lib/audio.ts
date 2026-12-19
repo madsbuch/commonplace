@@ -47,6 +47,8 @@ import {
   parseSqlRow,
   parseSqlRows,
   PieceRowSchema,
+  RecordingMadeSchema,
+  type ChapterMade,
   StudioSnapshotSchema,
   type LocalSpeechTestResult,
   type LocalTtsStatus,
@@ -868,6 +870,13 @@ export async function recordingPieces(id: string): Promise<Map<string, number>> 
   // Pieces kept aside for a chunk to be written again (AUD-17) aren't in its timeline.
   const rows = z.array(PieceRowSchema).parse(await store({ op: "pieces", id }));
   return new Map(rows.map((r) => [r.id, r.seconds]));
+}
+
+// Spec: AUD-22
+/** Every recording's chapters, as its bar shows them: recording id → its chapters. */
+export async function recordingsMade(): Promise<Map<string, ChapterMade[]>> {
+  const rows = z.array(RecordingMadeSchema).parse(await store({ op: "recordings_made" }));
+  return new Map(rows.map((r) => [r.recording_id, r.chapters]));
 }
 
 /** A piece's audio. */

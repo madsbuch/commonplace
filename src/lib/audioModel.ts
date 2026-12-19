@@ -624,3 +624,62 @@ export function buildStudioChapterTree(
   }
   return rawNodes;
 }
+
+// ---------------------------------------------------------------------------
+// The bar of a recording's chapters (AUD-22)
+// ---------------------------------------------------------------------------
+
+/** The most fragments a bar shows: past this, neighbouring chapters share one, so each stays wide enough to see. */
+export const BAR_MOST = 60;
+
+/** A fragment of a recording's bar: one chapter, or neighbouring ones sharing it. */
+export interface BarPart {
+  title: string;
+  length: number;
+  made: number;
+}
+
+// Spec: AUD-22
+/**
+ * A recording's chapters as its bar's fragments: each as long as its
+ * chapter, made as far as it is. Past `most`, neighbouring chapters share a
+ * fragment (as long as they are together, made as far as they are, named
+ * from first to last), each holding about as much of the whole.
+ */
+export function barParts(chapters: readonly { title: string; length: number; made: number }[], most = BAR_MOST): BarPart[] {
+  const shown = chapters.filter((c) => c.length > 0);
+  if (shown.length <= most) return shown.map((c) => ({ title: c.title, length: c.length, made: c.made }));
+  const total = shown.reduce((n, c) => n + c.length, 0);
+  const share = total / most;
+  const parts: BarPart[] = [];
+  let group: { title: string; length: number; made: number }[] = [];
+  const close = () => {
+    const first = group[0];
+    const last = group[group.length - 1];
+    if (!first || !last) return;
+    const length = group.reduce((n, c) => n + c.length, 0);
+    const done = group.reduce((n, c) => n + c.length * c.made, 0);
+    const all = group.every((c) => c.made >= 1);
+    parts.push({
+      title: first === last ? first.title : `${first.title} – ${last.title}`,
+      length,
+      made: all ? 1 : Math.min(0.99, done / length),
+    });
+    group = [];
+  };
+  for (const c of shown) {
+    const now = group.reduce((n, g) => n + g.length, 0);
+    if (group.length > 0 && now + c.length / 2 > share) close();
+    group.push(c);
+  }
+  close();
+  return parts;
+}
+
+// Spec: AUD-22
+/** How much of the whole is made, 0 to 1: 1 only when every chapter is. */
+export function madeOfAll(chapters: readonly { length: number; made: number }[]): number {
+  const total = chapters.reduce((n, c) => n + c.length, 0);
+  if (chapters.length > 0 && chapters.every((c) => c.made >= 1)) return 1;
+  return total > 0 ? Math.min(0.99, chapters.reduce((n, c) => n + c.length * c.made, 0) / total) : 0;
+}

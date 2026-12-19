@@ -13,6 +13,7 @@ import { followAudio, resumeRecordings } from "./audio";
 import { migrateStandaloneChats } from "./chatMigration";
 import { followLeanChecks } from "./lean";
 import { startLibraryIndexing } from "./librarySearch";
+import { followTeasers } from "./teaser";
 import { checkInstance, onSyncChanged, onSyncStatus, startSync } from "./sync";
 import { announceNearby } from "./lan";
 
@@ -36,6 +37,8 @@ onDatabaseOpen(async () => {
   migrateStandaloneChats().catch((e: unknown) => console.warn("Standalone chats didn't migrate", e));
   // Spec: SRCH-3, SRCH-4
   startLibraryIndexing();
+  // Spec: LIB-41
+  followTeasers();
 });
 
 onSyncChanged(() => notifyTablesChanged("all"));

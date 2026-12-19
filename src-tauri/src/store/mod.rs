@@ -95,6 +95,7 @@ pub enum Request {
     RemoveItem { id: String },
     ItemLines { ids: Vec<String> },
     SetAuthorsLine { id: String, line: String },
+    SetTeaser { id: String, teaser: String },
     // People and institutions
     People,
     Institutions,
@@ -129,6 +130,7 @@ pub enum Request {
     RemoveRecording { id: String },
     HasRecordingFile { id: String },
     Pieces { id: String },
+    RecordingsMade,
     Listening { id: String },
     SaveListening { id: String, position: f64, piece: Option<String>, at: String },
     // Library search and indexing (SRCH-1 to SRCH-5)
@@ -226,6 +228,7 @@ pub fn handle(c: &mut Conn, r: Request) -> QueryResult<Value> {
         R::RemoveItem { id } => json(library::remove_item(c, &id)?),
         R::ItemLines { ids } => json(library::item_lines(c, &ids)?),
         R::SetAuthorsLine { id, line } => json(library::set_authors_line(c, &id, &line)?),
+        R::SetTeaser { id, teaser } => json(library::set_teaser(c, &id, &teaser)?),
         R::People => json(library::people_all(c)?),
         R::Institutions => json(library::institutions_all(c)?),
         R::AddPerson { id, name, at } => json(library::add_person(c, &id, &name, &at)?),
@@ -258,6 +261,7 @@ pub fn handle(c: &mut Conn, r: Request) -> QueryResult<Value> {
         R::RemoveRecording { id } => json(library::remove_recording(c, &id)?),
         R::HasRecordingFile { id } => json(library::has_recording_file(c, &id)?),
         R::Pieces { id } => json(library::pieces(c, &id)?),
+        R::RecordingsMade => json(library::recordings_made(c)?),
         R::Listening { id } => json(library::listening_at(c, &id)?),
         R::SaveListening { id, position, piece, at } => json(library::save_listening(c, &id, position, piece.as_deref(), &at)?),
         R::SaveLibraryText { item_id, pages, at } => json(search::save_library_text(c, &item_id, &pages, &at)?),
@@ -341,6 +345,7 @@ impl Request {
             | R::Recording { .. }
             | R::HasRecordingFile { .. }
             | R::Pieces { .. }
+            | R::RecordingsMade
             | R::Listening { .. }
             | R::LibraryText { .. }
             | R::ItemsMissingText
@@ -380,6 +385,7 @@ impl Request {
             | R::Retitle { .. }
             | R::RemoveItem { .. }
             | R::SetAuthorsLine { .. }
+            | R::SetTeaser { .. }
             | R::AddPerson { .. }
             | R::AddInstitution { .. }
             | R::RenamePerson { .. }

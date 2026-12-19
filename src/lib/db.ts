@@ -147,6 +147,7 @@ export type StoreRequest =
   | { op: "remove_item"; id: string }
   | { op: "item_lines"; ids: string[] }
   | { op: "set_authors_line"; id: string; line: string }
+  | { op: "set_teaser"; id: string; teaser: string }
   // People and institutions
   | { op: "people" }
   | { op: "institutions" }
@@ -184,6 +185,7 @@ export type StoreRequest =
   | { op: "remove_recording"; id: string }
   | { op: "has_recording_file"; id: string }
   | { op: "pieces"; id: string }
+  | { op: "recordings_made" }
   | { op: "listening"; id: string }
   | { op: "save_listening"; id: string; position: number; piece: string | null; at: string }
   // The start page

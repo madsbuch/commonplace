@@ -106,6 +106,8 @@ pub struct Item {
     pub updated_at: String,
     pub toc: Option<String>,
     pub arxiv_id: Option<String>,
+    // Spec: LIB-41
+    pub teaser: Option<String>,
 }
 
 /// A library item as it's added.
@@ -382,4 +384,22 @@ pub struct ContributionDay {
     pub day: String,
     #[diesel(sql_type = BigInt)]
     pub count: i64,
+}
+
+// Spec: AUD-22
+/// A chapter of a recording in its bar: how long it is (characters, or
+/// seconds for a recording made before as one file) and how much is made.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ChapterMade {
+    pub title: String,
+    pub length: f64,
+    /// 0 to 1; 1 only when all of it is made.
+    pub made: f64,
+}
+
+/// A recording's chapters, as its bar shows them.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct RecordingMade {
+    pub recording_id: String,
+    pub chapters: Vec<ChapterMade>,
 }

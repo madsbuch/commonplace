@@ -61,13 +61,15 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     /**
      * The caret at the end of a block's text, as a person puts it there: a
      * click in its text at its left edge (its middle may be maths or a link,
-     * which take no caret), a moment for the editor to take the click (it
+     * which take no caret), or past a short line's end at its right edge
+     * where something else is at its left, a moment for the editor to take the click (it
      * sets the selection after the mouse, so a key pressed at once lands
      * where the click was), then End.
      */
-    const caretAtEnd = async (locator) => {
+    const caretAtEnd = async (locator, edge = "left") => {
       const box = await locator.boundingBox();
-      await locator.click({ position: { x: 2, y: Math.min(12, (box?.height ?? 20) / 2) } });
+      const x = edge === "left" ? 2 : Math.max(2, (box?.width ?? 4) - 4);
+      await locator.click({ position: { x, y: Math.min(12, (box?.height ?? 20) / 2) } });
       await page.waitForTimeout(200);
       await page.keyboard.press("End");
     };
@@ -1467,6 +1469,44 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.waitForTimeout(800);
     check("the audio library lists the reading, and offers no deleting", (await page.locator(".library-list").innerText()).includes("Reading · ") && (await page.locator(".library-list").innerText()).includes("Attention Is All You Need") && (await page.locator(".library-list button").count()) === 0);
     check("what's playing stays at hand on other screens", await page.locator(".mini-player").isVisible());
+    // Spec: AUD-22
+    const audioBar = page.locator(".library-row", { hasText: "Attention Is All You Need" }).filter({ hasText: "Reading · " }).first().locator(".made-bar");
+    check(
+      "each recording shows a bar of its chapters, each filled as far as it's made",
+      (await audioBar.count()) === 1 &&
+        (await audioBar.locator(".made-bar-part").count()) >= 3 &&
+        (await audioBar.locator(".made-bar-part.made, .made-bar-fill").count()) >= 1 &&
+        /^\d+% recorded$/.test((await audioBar.getAttribute("aria-label")) ?? ""),
+      String(await audioBar.getAttribute("aria-label").catch(() => null)),
+    );
+    const audioLabel = await audioBar.getAttribute("aria-label").catch(() => null);
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "audio-list.png") });
+    await page.goto(APP + "/library");
+    await page.waitForTimeout(1500);
+    const attentionRow = page.locator(".library-row", { hasText: "Attention Is All You Need" }).first();
+    check(
+      "the library's list shows the same bar under an item with a reading",
+      audioLabel !== null && (await attentionRow.locator(".made-bar").getAttribute("aria-label").catch(() => null)) === audioLabel,
+      String(audioLabel),
+    );
+    check("and none under an item without one", (await page.locator(".library-row", { hasText: "Of Gears and Levers" }).locator(".made-bar").count()) === 0);
+    // Spec: LIB-41
+    const teaser = await attentionRow.locator(".library-teaser").innerText().catch(() => "");
+    check("an item shows a line of its text, its abstract, and not its authors", teaser.startsWith("The dominant sequence transduction models") && !(await attentionRow.innerText()).includes("Vaswani"), teaser);
+    check(
+      "cut off where the line ends",
+      await attentionRow.locator(".library-teaser").evaluate((e) => getComputedStyle(e).whiteSpace === "nowrap" && getComputedStyle(e).textOverflow === "ellipsis" && e.scrollHeight <= e.clientHeight + 1),
+    );
+    const pdfTeaser = await page.locator(".library-row", { hasText: "On Computable Numbers, with an Application" }).first().locator(".library-teaser").innerText().catch(() => "");
+    check("a PDF's line comes from its text", pdfTeaser.length > 20, pdfTeaser);
+    const threadTeaser = await page.locator(".library-row", { hasText: "Show HN: Loops all the way" }).first().locator(".library-teaser").innerText().catch(() => "");
+    check("a thread's line is its story's text, else its first comment, its paragraphs apart", threadTeaser.startsWith("Loved it. A second thought"), threadTeaser);
+    if (process.env.CHECK_SHOTS) {
+      await attentionRow.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.CHECK_SHOTS, "library-list.png") });
+    }
+    await page.goto(APP + "/audio");
+    await page.waitForTimeout(800);
 
     // Spec: AUD-4
     await fetch(`${FAKE}/fake-model`, {
@@ -1745,8 +1785,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     // Spec: MATH-1, MATH-2, MATH-3
     await page.goto(quotePageUrl);
     await page.waitForTimeout(1000);
-    await page.locator(".standout-block .standout-body").click();
-    await page.keyboard.press("End");
+    await caretAtEnd(page.locator(".standout-block .standout-body"), "right");
     await page.keyboard.press("Enter");
     await page.keyboard.type("$$ ");
     await page.locator(".math-block-input").waitFor({ timeout: 3000 });
@@ -1774,8 +1813,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     );
 
     // Spec: CHK-1, CHK-2, CHK-3
-    await page.locator(".standout-block .standout-body").click();
-    await page.keyboard.press("End");
+    await caretAtEnd(page.locator(".standout-block .standout-body"), "right");
     await page.keyboard.press("Enter");
     await page.keyboard.type("[] Check the proof");
     await page.keyboard.press("Enter");

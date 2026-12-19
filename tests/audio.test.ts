@@ -42,6 +42,8 @@ import {
   timeOfFragment,
   titleWords,
   VOICES,
+  barParts,
+  madeOfAll,
 } from "../src/lib/audioModel";
 
 /** What the script model is told for a verbatim recording: Rust's prompt (src-tauri/src/audio/verbatim.md). */
@@ -413,5 +415,32 @@ describe("AI Summary library documents", () => {
         ],
       }).jobs[0]?.mode,
     ).toBe("direct");
+  });
+});
+
+// Spec: AUD-22
+describe("a recording's bar", () => {
+  const ch = (title: string, length: number, made: number) => ({ title, length, made });
+
+  test("is a fragment a chapter, as long as it is, made as far as it is", () => {
+    expect(barParts([ch("One", 10, 1), ch("Two", 30, 0.5), ch("Empty", 0, 0)])).toEqual([ch("One", 10, 1), ch("Two", 30, 0.5)]);
+  });
+
+  test("past the most, neighbouring chapters share a fragment, about as long as each other", () => {
+    const many = Array.from({ length: 200 }, (_, i) => ch(`S${i}`, 10, i < 100 ? 1 : 0));
+    const parts = barParts(many, 20);
+    expect(parts.length).toBe(20);
+    expect(parts.every((p) => p.length === 100)).toBe(true);
+    expect(parts[0]).toEqual({ title: "S0 – S9", length: 100, made: 1 });
+    expect(parts[19]?.made).toBe(0);
+    const mixed = barParts([...many.slice(95, 105), ...many.slice(0, 190)], 20);
+    expect(mixed[0]?.made).toBe(0.5);
+  });
+
+  test("the whole is made only when every chapter is", () => {
+    expect(madeOfAll([ch("a", 10, 1), ch("b", 10, 1)])).toBe(1);
+    expect(madeOfAll([ch("a", 10, 1), ch("b", 10, 0.995)])).toBe(0.99);
+    expect(madeOfAll([ch("a", 30, 1), ch("b", 10, 0)])).toBe(0.75);
+    expect(madeOfAll([])).toBe(0);
   });
 });

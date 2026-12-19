@@ -63,6 +63,7 @@ pub(crate) fn migrations() -> Vec<db::Migration> {
         db::Migration { version: 17, description: "block_images", sql: include_str!("../migrations/0016_block_images.sql") },
         db::Migration { version: 18, description: "pins", sql: include_str!("../migrations/0017_pins.sql") },
         db::Migration { version: 19, description: "library_epubs", sql: include_str!("../migrations/0018_library_epubs.sql") },
+        db::Migration { version: 20, description: "library_teasers", sql: include_str!("../migrations/0019_library_teasers.sql") },
     ]
 }
 

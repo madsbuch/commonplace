@@ -661,9 +661,20 @@ the transcript (none until it's transcribed). The settings route is
   concurrently elsewhere still land; readers resolve chains, and a cycle
   from merges on two devices resolves to its smallest id everywhere.
   `library_items.authors` is a display line kept in step with the
-  authorships (lists and search read it). Above what's read, an item shows
-  the first three names, each a link to the person (PPL-8); "and N more"
-  opens the whole list with institutions (`AuthorsEditor`, not editing).
+  authorships (search reads it; the Library's list doesn't show it). Above
+  what's read, an item shows the first three names, each a link to the
+  person (PPL-8); "and N more" opens the whole list with institutions
+  (`AuthorsEditor`, not editing).
+- The Library's list shows each item's title, then one line of its text, cut
+  off with an ellipsis (LIB-41): `library_items.teaser` (synced; null until
+  taken, "" where its text gives none), picked by `teaserModel.ts` (an HTML
+  version's abstract, `.ltx_abstract` and the like, else its first paragraph
+  of prose; a PDF's text after "Abstract" up to the first section, else from
+  its first line of prose; a thread's story, else its first comment) and
+  taken by `teaser.ts` (`followTeasers`, started in `syncBoot.ts`: every
+  item without one, one at a time, on whichever device has its text; a PDF
+  from the text extracted for search, else read with pdf.js here; looked at
+  again when text arrives). A search's excerpt takes its place.
 
 ## Look and feel
 
@@ -852,6 +863,14 @@ one file stay as they are.
   On a computer, two audio elements on Blobs (`audio_piece`, base64), the
   next piece loaded while one plays; Media Session for media keys.
   `MiniPlayer` shows what's playing on other screens.
+- How much of each recording is made shows as a bar (AUD-22, `MadeBar`)
+  under each reading in the Library's list and each recording in Audio's: a
+  fragment a chapter, as long as its text, filled as far as its passages are
+  made. The store works it out for every recording at once
+  (`recordings_made`, `store/library.rs`: lengths in characters, what's
+  written or else the source; a recording made as one file is all made, its
+  chapters as long as they play); past `BAR_MOST` chapters, neighbours share
+  a fragment (`barParts` in `audioModel.ts`).
 - On Android the player is native (AUD-10): `src-tauri/plugins/audio-player`,
   ported from learn-polish's song player. Media3 ExoPlayer in a
   `MediaSessionService` (foreground, plays with the screen off and keeps

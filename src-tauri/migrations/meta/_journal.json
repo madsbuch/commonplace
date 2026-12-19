@@ -134,6 +134,13 @@
       "when": 1797592833043,
       "tag": "0018_library_epubs",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1797678516472,
+      "tag": "0019_library_teasers",
+      "breakpoints": true
     }
   ]
 }

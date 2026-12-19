@@ -148,8 +148,48 @@ async fn the_library_people_recordings_and_threads() {
     assert_eq!(ask(c, json!({ "op": "pieces", "id": "rec_1" })).0, json!([]));
     ask(c, json!({ "op": "save_listening", "id": "rec_1", "position": 1.5, "piece": null, "at": at }));
     assert_eq!(ask(c, json!({ "op": "listening", "id": "rec_1" })).0, json!({ "position": 1.5, "piece": null }));
+    // Spec: AUD-22
+    // Each chapter as long as its text, made as far as its passages are; a chunk not written counts by its source.
+    let script = json!({ "chapters": [
+        { "title": "One", "chunks": [{ "passages": ["abcd", "efgh"] }] },
+        { "title": "Two", "chunks": [{ "passages": ["ab"] }, { "source": "abcdef", "passages": null }] },
+        { "title": "Three", "paragraphs": ["xyz"] },
+    ] });
+    ask(c, json!({ "op": "set_script", "id": "rec_1", "script": script.to_string(), "at": at }));
+    {
+        use crate::schema::recording_pieces;
+        use diesel::prelude::*;
+        for (id, chapter, chunk, passage) in [("rec_1.0.0.0", 0, 0, 0), ("rec_1.0.0.1", 0, 0, 1), ("rec_1.1.0.0", 1, 0, 0), ("rec_1.-1.0.0", -1, 0, 0)] {
+            diesel::insert_into(recording_pieces::table)
+                .values((
+                    recording_pieces::id.eq(id),
+                    recording_pieces::recording_id.eq("rec_1"),
+                    recording_pieces::chapter.eq(chapter),
+                    recording_pieces::chunk.eq(chunk),
+                    recording_pieces::passage.eq(passage),
+                    recording_pieces::seconds.eq(1.0),
+                    recording_pieces::data.eq(b"x".to_vec()),
+                    recording_pieces::created_at.eq(at),
+                ))
+                .execute(c)
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        ask(c, json!({ "op": "recordings_made" })).0,
+        json!([{ "recording_id": "rec_1", "chapters": [
+            { "title": "One", "length": 8.0, "made": 1.0 },
+            { "title": "Two", "length": 8.0, "made": 0.25 },
+            { "title": "Three", "length": 3.0, "made": 0.0 },
+        ] }])
+    );
     ask(c, json!({ "op": "remove_recording", "id": "rec_1" }));
     assert_eq!(ask(c, json!({ "op": "listening", "id": "rec_1" })).0, Value::Null);
+    // Spec: LIB-41
+    assert_eq!(ask(c, json!({ "op": "item", "id": "lib_2" })).0["teaser"], Value::Null, "not taken yet");
+    let (_, changed) = ask(c, json!({ "op": "set_teaser", "id": "lib_2", "teaser": "We read old things." }));
+    assert!(changed.contains(&"library_items".to_string()));
+    assert_eq!(ask(c, json!({ "op": "items" })).0[0]["teaser"], "We read old things.");
 
     let thread = json!({ "itemId": "lib_1", "site": "hn", "storyId": "1", "url": null, "siteTitle": "Story", "score": 3, "commentCount": 1, "checkedAt": at });
     let comment = json!({ "id": "lib_1.2", "itemId": "lib_1", "sourceId": "2", "parentId": "lib_1.1", "rank": 0, "author": "pg",

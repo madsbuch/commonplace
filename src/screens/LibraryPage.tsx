@@ -13,6 +13,10 @@ import { nextShare, onShares } from "../lib/share";
 import { hostOf } from "../lib/webModel";
 import { messageOf } from "../lib/diagnostics";
 import { SummarizeDialog } from "../components/SummarizeDialog";
+import { MadeBar } from "../components/MadeBar";
+import { AUDIO_TABLES, readingId, recordingsMade } from "../lib/audio";
+import type { ChapterMade } from "../lib/schemas";
+import { summaryRecordingId } from "../lib/summaryHtml";
 
 type Filter = "all" | Kind;
 type Tab = "items" | "people" | "institutions";
@@ -69,7 +73,34 @@ function HitExcerpt(props: { match: LibrarySearchMatch }) {
   );
 }
 
-// Spec: LIB-1, LIB-2, LIB-36, SRCH-1, SRCH-2, SRCH-4
+// Spec: AUD-22
+/** Each item's reading (an AI Summary's own recording), as its bar shows it: item id → its chapters. */
+function useReadingsMade(items: readonly LibraryItem[] | null): ReadonlyMap<string, ChapterMade[]> {
+  const version = useTablesVersion(AUDIO_TABLES);
+  const [made, setMade] = useState<ReadonlyMap<string, ChapterMade[]>>(new Map());
+  useEffect(() => {
+    if (!items || items.length === 0) return;
+    let live = true;
+    void Promise.all([
+      recordingsMade(),
+      Promise.all(items.map(async (i): Promise<[string, string]> => [i.id, summaryRecordingId(i) ?? (await readingId(i.id))])),
+    ]).then(([byRecording, readings]) => {
+      if (!live) return;
+      const out = new Map<string, ChapterMade[]>();
+      for (const [itemId, recId] of readings) {
+        const chapters = byRecording.get(recId);
+        if (chapters && chapters.length > 0) out.set(itemId, chapters);
+      }
+      setMade(out);
+    });
+    return () => {
+      live = false;
+    };
+  }, [items, version]);
+  return made;
+}
+
+// Spec: LIB-1, LIB-2, LIB-36, LIB-41, SRCH-1, SRCH-2, SRCH-4
 /** The papers, books, posts and threads: full-text and semantic search, filter by kind, and compressed Add menu. */
 export default function LibraryPage() {
   const version = useTablesVersion([...LIBRARY_TABLES, ...SEARCH_TABLES]);
@@ -101,6 +132,7 @@ export default function LibraryPage() {
       live = false;
     };
   }, [version]);
+  const readingsMade = useReadingsMade(items);
 
   // Spec: LIB-36
   // Close the compressed Add popover on outside click or Escape.
@@ -401,10 +433,11 @@ export default function LibraryPage() {
               <li key={i.id}>
                 <Link to={match ? itemHitUrl(i.id, match.loc) : `/library/${i.id}`} className="library-row">
                   <span className="library-title">{i.title}</span>
+                  {/* Spec: LIB-41 */}
+                  {/* One line of its text (a search's excerpt says more, in its place); its authors are on its own screen. */}
+                  {!match && i.teaser ? <span className="library-teaser">{i.teaser}</span> : null}
                   <span className="library-meta muted">
                     {[
-                      i.authors || null,
-                      i.year,
                       KIND_NAMES[i.kind],
                       i.pages ? `${i.pages} pages` : null,
                       i.kind === "summary"
@@ -417,6 +450,8 @@ export default function LibraryPage() {
                       .join(" · ")}
                   </span>
                   {match ? <HitExcerpt match={match} /> : null}
+                  {/* Spec: AUD-22 */}
+                  {readingsMade.has(i.id) ? <MadeBar chapters={readingsMade.get(i.id) ?? []} /> : null}
                 </Link>
               </li>
             ))}

@@ -56,6 +56,7 @@ const ItemSchema = z
     pages: z.number().nullable(),
     toc: z.string().nullable(),
     arxiv_id: z.string().nullable(),
+    teaser: z.string().nullable(),
     added_at: z.string(),
     updated_at: z.string(),
   })
@@ -71,6 +72,9 @@ const ItemSchema = z
     /** The table of contents; null until it's been taken from the PDF, `[]` when the PDF has none. */
     toc: parseToc(r.toc),
     arxivId: r.arxiv_id,
+    // Spec: LIB-41
+    /** A line of its text for the list; null until taken, "" where its text gives none. */
+    teaser: r.teaser,
     addedAt: r.added_at,
     updatedAt: r.updated_at,
   }));

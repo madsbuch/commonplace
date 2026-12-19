@@ -257,6 +257,9 @@ export const libraryItems = sqliteTable(
     // Spec: LIB-23
     /** Its arXiv identifier (`1706.03762`), when it came from arXiv. */
     arxivId: text("arxiv_id"),
+    // Spec: LIB-41
+    /** A line of its text for the list (its abstract, else its opening); null until taken, "" where it has none. */
+    teaser: text("teaser"),
     addedAt: text("added_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },

@@ -2,14 +2,15 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { AudioStudio } from "../components/AudioStudio";
 import { InfoButton } from "../components/InfoButton";
+import { MadeBar } from "../components/MadeBar";
 import { SummarizeDialog } from "../components/SummarizeDialog";
 import { useQueryParam } from "../lib/address";
-import { AUDIO_TABLES, listRecordings, useStudio } from "../lib/audio";
+import { AUDIO_TABLES, listRecordings, recordingsMade, useStudio } from "../lib/audio";
 import { clock } from "../lib/audioModel";
 import { LIBRARY_TABLES } from "../lib/library";
 import { useTablesVersion } from "../lib/live";
 import { usePlayer } from "../lib/player";
-import type { Recording } from "../lib/schemas";
+import type { ChapterMade, Recording } from "../lib/schemas";
 import { lastListenedLabel } from "../lib/summaryHtml";
 
 /** "Made as you listen, 40% made" and the like: how a recording stands. */
@@ -38,10 +39,15 @@ export default function AudioPage() {
   const activeStudioCount = (studio?.jobs ?? []).filter((j) => j.state === "running" || j.state === "queued").length;
   const studioRunning = !(studio?.paused ?? false) && (studio?.jobs ?? []).some((j) => j.state === "running");
 
+  // Spec: AUD-22
+  const [made, setMade] = useState<ReadonlyMap<string, ChapterMade[]>>(new Map());
+
   useEffect(() => {
     let live = true;
-    void listRecordings().then((r) => {
-      if (live) setRecordings(r);
+    void Promise.all([listRecordings(), recordingsMade()]).then(([r, m]) => {
+      if (!live) return;
+      setRecordings(r);
+      setMade(m);
     });
     return () => {
       live = false;
@@ -115,6 +121,8 @@ export default function AudioPage() {
                     <span className="library-meta muted">
                       {[kindLabel, heardLabel, recordingState(r)].filter(Boolean).join(" · ")}
                     </span>
+                    {/* Spec: AUD-22 */}
+                    <MadeBar chapters={made.get(r.id) ?? []} />
                   </Link>
                 </li>
               );

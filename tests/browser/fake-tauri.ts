@@ -220,6 +220,7 @@ const ARXIV_HTML = `<!DOCTYPE html><html><head><title>Attention Is All You Need<
 <div class="ltx_para">1]<span class="ltx_ERROR undefined">\\affillogo</span><object type="image/svg+xml" data="1706.03762v7/brain.svg">Google Brain</object> 2]<span class="ltx_ERROR undefined">\\affillogo</span></div>
 <h1 class="ltx_title ltx_title_document">Attention Is All You Need</h1>
 <div class="ltx_authors">Ashish Vaswani<span class="ltx_author_notes">Affiliation: [</span>, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones</div>
+<div class="ltx_abstract"><h6 class="ltx_title ltx_title_abstract">Abstract</h6><p class="ltx_p">The dominant sequence transduction models are based on complex recurrent or convolutional neural networks that include an encoder and a decoder.</p></div>
 <section id="S1" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag">1 </span>Introduction</h2>
 <p class="ltx_p">Recurrent models compute <math alttext="h_{t}" display="inline"><semantics><msub><mi>h</mi><mi>t</mi></msub><annotation encoding="application/x-tex">h_{t}</annotation></semantics></math> step by step.</p>
 ${filler("Introduction")}
