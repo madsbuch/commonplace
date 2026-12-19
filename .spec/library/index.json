@@ -480,6 +480,15 @@
         "#LIB-42",
         "#LIB-19"
       ]
+    },
+    {
+      "id": "LIB-44",
+      "text": "In the e-ink theme, on a phone, turning a PDF forward puts everything around it aside, so the PDF has the whole screen; turning back leaves it aside, and a tap in the middle third of the page brings it back. As what's around comes and goes, the page turned to stays whole at the top of the screen.",
+      "related": [
+        "#LIB-19",
+        "#LIB-42",
+        "#LIB-43"
+      ]
     }
   ],
   "values": [

@@ -295,7 +295,22 @@ export async function pieceStart(id: string, pieceSuffix: string): Promise<numbe
  * Ensures an AI Summary recording has its companion `summary` Library item and
  * clean HTML document in `library_html` (idempotent via deterministic TypeID).
  */
-export async function ensureSummaryLibraryItem(rec: Recording): Promise<string | null> {
+export function ensureSummaryLibraryItem(rec: Recording): Promise<string | null> {
+  // One at a time per recording: it's asked for at start, when a summary is
+  // written and when its screen opens, and two at once would both find no
+  // item and both add it.
+  const before = publishing.get(rec.id) ?? Promise.resolve(null);
+  const next = before.catch(() => null).then(() => publishSummary(rec));
+  publishing.set(rec.id, next);
+  void next.finally(() => {
+    if (publishing.get(rec.id) === next) publishing.delete(rec.id);
+  }).catch(() => undefined);
+  return next;
+}
+
+const publishing = new Map<string, Promise<string | null>>();
+
+async function publishSummary(rec: Recording): Promise<string | null> {
   if (rec.kind !== "summary" || !rec.script) return null;
   const itemId = await summaryItemId(rec.id);
   const { script, changed } = withSummaryChapterKeys(rec.script);

@@ -26,6 +26,7 @@ import {
   pendingLibraryImportExtension,
   updatePendingLibraryImport,
 } from "../blocks/inline/pendingLibraryImport";
+import { mobileEnterExtension } from "../blocks/mobileEnter";
 import { buildSlashMenuItems } from "../blocks/slashMenu";
 import { applySave, linksToLibrary, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
 import { linkingPages, planSave, type DocBlock, type Snapshot } from "../lib/bookModel";
@@ -127,7 +128,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   const editor = useCreateBlockNote(
     {
       schema,
-      extensions: [syntaxHighlighter, pendingLibraryImportExtension()],
+      extensions: [syntaxHighlighter, pendingLibraryImportExtension(), mobileEnterExtension()],
       ...(props.loaded.blocks.length > 0 ? { initialContent: toEditorBlocks(props.loaded.blocks) } : {}),
     },
     [pageId],

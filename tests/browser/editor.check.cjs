@@ -1865,6 +1865,37 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
       (await page.locator(".history-page .checklist-box:disabled").count()) === 3,
     );
 
+    // Spec: CHK-2
+    // Android's keyboards send no Enter key press: the web view splits the
+    // line itself (ProseMirror leaves a Chrome-on-Android Enter keydown be).
+    {
+      const android = await browser.newContext({
+        viewport: { width: 400, height: 800 },
+        userAgent: "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+      });
+      const phone = await android.newPage();
+      await phone.addInitScript({ path: join(__dirname, "fake-tauri-init.js") });
+      await phone.goto(quotePageUrl);
+      const last = phone.locator(".checklist-block .checklist-body").last();
+      await last.waitFor();
+      await last.click();
+      await phone.waitForTimeout(200);
+      await phone.keyboard.press("End");
+      await phone.keyboard.press("Enter");
+      await phone.keyboard.type("Typed on a phone");
+      await phone.waitForTimeout(1200);
+      const rows = await q("SELECT props, content FROM blocks WHERE deleted_at IS NULL AND type = 'checklist' ORDER BY position");
+      check(
+        "Enter from a phone's keyboard in a checklist item starts another unchecked item",
+        rows.length === 4 &&
+          JSON.parse(rows[3].props).checked === false &&
+          JSON.parse(rows[3].content)[0]?.text === "Typed on a phone" &&
+          JSON.parse(rows[2].content)[0]?.text === "Already done",
+        JSON.stringify(rows),
+      );
+      await android.close();
+    }
+
     // Spec: HOME-1, HOME-2, HOME-3, HOME-4, HOME-5, HOME-6, HOME-7, HOME-8
     await page.setViewportSize({ width: 1200, height: 900 });
     await page.goto(quotePageUrl);
@@ -1980,6 +2011,58 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await tapAt(pdfBox, 0.1);
     check("a tap on the left third turns back", (await pdfAt()).top === 0);
     if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "eink-pdf.png") });
+
+    // Spec: LIB-44
+    // An Onyx Boox Palma: an e-ink phone, tapped with a finger.
+    {
+      const palma = await browser.newContext({ viewport: { width: 412, height: 824 }, hasTouch: true });
+      const boox = await palma.newPage();
+      await boox.addInitScript({ path: join(__dirname, "fake-tauri-init.js") });
+      await boox.goto(`${APP}/library/${turing?.id}?view=pdf`);
+      await boox.waitForTimeout(2500);
+      const box = await boox.locator(".pdf-pages").boundingBox();
+      const tap = async (fx) => {
+        if (!box) return;
+        await boox.touchscreen.tap(box.x + box.width * fx, box.y + box.height / 2);
+        await boox.waitForTimeout(700);
+      };
+      /** Whether what's around is aside, and where the page in view starts, from the top of the view. */
+      const state = () =>
+        boox.locator(".pdf-pages").evaluate((s) => {
+          const r = s.getBoundingClientRect();
+          const pages = [...s.querySelectorAll(".pdf-page")];
+          const inView = pages.find((p) => p.getBoundingClientRect().bottom > r.top + 1);
+          return {
+            aside: document.documentElement.classList.contains("pdf-reading"),
+            page: Number(inView?.getAttribute("data-page")),
+            offset: Math.round((inView?.getBoundingClientRect().top ?? 0) - r.top),
+            nextTop: Math.round((pages[pages.indexOf(inView) + 1]?.getBoundingClientRect().top ?? 0) - r.top),
+            view: Math.round(r.height),
+            fits: !!inView && inView.getBoundingClientRect().left >= r.left && inView.getBoundingClientRect().right <= r.right,
+          };
+        });
+      const start = await state();
+      await tap(0.9);
+      const turned = await state();
+      check(
+        "on an e-ink phone, turning forward gives the PDF the whole screen, the page whole at its top",
+        !start.aside && turned.aside && turned.page === 2 && turned.offset === 12 && turned.fits && turned.view > start.view && turned.nextTop >= turned.view,
+        JSON.stringify({ start, turned }),
+      );
+      await tap(0.1);
+      const back = await state();
+      check("turning back leaves the screen to the PDF", back.aside && back.page === 1 && back.offset === 12, JSON.stringify(back));
+      await tap(0.9);
+      await tap(0.5);
+      const shown = await state();
+      check(
+        "a tap in the middle brings what's around back, the page still whole at the top",
+        !shown.aside && shown.page === 2 && shown.offset === 12 && shown.fits && shown.nextTop >= shown.view,
+        JSON.stringify(shown),
+      );
+      if (process.env.CHECK_SHOTS) await boox.screenshot({ path: join(process.env.CHECK_SHOTS, "eink-pdf-phone.png") });
+      await palma.close();
+    }
 
     await page.goto(`${APP}/library/${arx?.id}?view=text`);
     await page.waitForTimeout(2000);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { linesHeight, pdfTurn, tapTurn, textTurn } from "../src/lib/pagingModel";
+import { linesHeight, pageAt, pdfTurn, tapTurn, textTurn } from "../src/lib/pagingModel";
 
 describe("paging in the e-ink theme", () => {
   // Spec: LIB-43
@@ -39,6 +39,16 @@ describe("paging in the e-ink theme", () => {
     expect(pdfTurn({ ...at, top: 1600 }, tops, "forward")).toBe(2000);
     expect(pdfTurn({ ...at, top: 2900 }, tops, "back")).toBe(2100);
     expect(pdfTurn({ ...at, top: 2400 }, tops, "back")).toBe(2000);
+  });
+
+  // Spec: LIB-44
+  test("the page a turn put at the top is the one kept there as the view changes size", () => {
+    const tops = [0, 812, 1624, 2436];
+    expect(pageAt(tops, 0)).toBe(0);
+    expect(pageAt(tops, 1624)).toBe(2);
+    expect(pageAt(tops, 1623)).toBe(2);
+    expect(pageAt(tops, 2000)).toBe(2);
+    expect(pageAt(tops, 9999)).toBe(3);
   });
 
   test("lines are measured from the text's own line height", () => {
