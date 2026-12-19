@@ -28,6 +28,7 @@ import {
 } from "../lib/sync";
 import type { CheckReport, SyncDevice, SyncStatus } from "../lib/sync";
 import { useNotedProblem } from "../lib/diagnostics";
+import { einkShown } from "../lib/theme";
 
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -194,7 +195,8 @@ export default function SyncPage() {
   const checkRef = useRef<HTMLDivElement>(null);
   const runCheck = useCallback(() => {
     setChecking(true);
-    checkRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    // Spec: APP-17
+    checkRef.current?.scrollIntoView({ block: "nearest", behavior: einkShown() ? "auto" : "smooth" });
     void checkConnection()
       .then(setCheck)
       .catch((e: unknown) => setCheck({ verdict: `The check couldn't run: ${errMsg(e)}`, fix: null, lines: [] }))

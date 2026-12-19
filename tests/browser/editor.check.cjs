@@ -1921,6 +1921,99 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.waitForTimeout(400);
     check("unpinning takes the pin away", (await q("SELECT count(*) AS n FROM pins"))[0].n === 1);
 
+    // Spec: APP-19
+    // An Onyx Boox Max Lumi 2, upright: e-ink when following the system.
+    await page.setViewportSize({ width: 825, height: 1100 });
+    await fetch(`${FAKE}/fake-eink`, { method: "POST", body: JSON.stringify({ eink: true }) });
+    await page.goto(APP + "/library");
+    await page.waitForTimeout(1500);
+    check("on an e-ink device, following the system means the e-ink theme", (await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) === "eink");
+    check(
+      "and the choice is kept, so the next start paints it first",
+      (await page.evaluate(() => localStorage.getItem("commonplace.eink-device"))) === "1",
+    );
+    // Spec: APP-17
+    const einkLook = await page.evaluate(() => {
+      const probe = document.createElement("span");
+      probe.className = "spinner";
+      document.body.appendChild(probe);
+      const spin = getComputedStyle(probe).animationName;
+      probe.remove();
+      return { bg: getComputedStyle(document.body).backgroundColor, fg: getComputedStyle(document.body).color, spin };
+    });
+    check("it's black on white, and nothing in it moves", einkLook.bg === "rgb(255, 255, 255)" && einkLook.fg === "rgb(0, 0, 0)" && einkLook.spin === "none", JSON.stringify(einkLook));
+    // Spec: APP-18
+    const einkBar = page.locator(".library-row", { hasText: "Attention Is All You Need" }).first().locator(".made-bar-part").first();
+    check("what's not yet recorded is outlined", (await einkBar.evaluate((e) => getComputedStyle(e).boxShadow).catch(() => "")).includes("inset"));
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "eink-library.png") });
+
+    // Spec: LIB-42, LIB-43
+    const turing = (await q("SELECT i.id FROM library_items i JOIN library_files f ON f.item_id = i.id WHERE i.title LIKE 'On Computable Numbers, with an Application%'"))[0];
+    await page.goto(`${APP}/library/${turing?.id}?view=pdf`);
+    await page.waitForTimeout(2500);
+    const pdfAt = () =>
+      page.locator(".pdf-pages").evaluate((s) => {
+        const first = s.querySelector(".pdf-page");
+        return { top: s.scrollTop, view: s.clientHeight, page: first ? first.getBoundingClientRect().height : 0, overflow: getComputedStyle(s).overflowY, hash: location.hash };
+      });
+    const pdfStart = await pdfAt();
+    const nextShows = await page.locator(".pdf-pages").evaluate((s) => {
+      const second = s.querySelectorAll(".pdf-page")[1];
+      return second ? second.getBoundingClientRect().top < s.getBoundingClientRect().bottom : false;
+    });
+    check(
+      "a PDF fits its whole page to the view, a page to a screen, and doesn't scroll by itself",
+      pdfStart.overflow === "hidden" && pdfStart.page > 300 && pdfStart.page <= pdfStart.view && !nextShows,
+      JSON.stringify({ pdfStart, nextShows }),
+    );
+    const pdfBox = await page.locator(".pdf-pages").boundingBox();
+    const tapAt = async (box, fx) => {
+      if (!box) return;
+      await page.mouse.click(box.x + box.width * fx, box.y + box.height / 2);
+      await page.waitForTimeout(700);
+    };
+    await tapAt(pdfBox, 0.9);
+    const pdfNext = await pdfAt();
+    check("a tap on the right third turns to the next page", pdfNext.top > pdfStart.view - 40 && pdfNext.top < pdfStart.view + 40 && pdfNext.hash === "#page=2", JSON.stringify(pdfNext));
+    await tapAt(pdfBox, 0.5);
+    check("a tap in the middle doesn't turn", (await pdfAt()).top === pdfNext.top);
+    await tapAt(pdfBox, 0.1);
+    check("a tap on the left third turns back", (await pdfAt()).top === 0);
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "eink-pdf.png") });
+
+    await page.goto(`${APP}/library/${arx?.id}?view=text`);
+    await page.waitForTimeout(2000);
+    const textAt = () => page.locator(".html-pages").evaluate((s) => ({ top: s.scrollTop, view: s.clientHeight, overflow: getComputedStyle(s).overflowY }));
+    const textStart = await textAt();
+    const textBox = await page.locator(".html-pages").boundingBox();
+    await tapAt(textBox ? { ...textBox, x: textBox.x, width: textBox.width } : null, 0.995);
+    const textNext = await textAt();
+    check(
+      "a text turns a screenful, keeping two lines of the one before",
+      textStart.overflow === "hidden" && textStart.top === 0 && textNext.top > textStart.view - 80 && textNext.top < textStart.view - 30,
+      JSON.stringify({ textStart, textNext }),
+    );
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "eink-text.png") });
+    await tapAt(textBox, 0.005);
+    check("and back", (await textAt()).top === 0);
+
+    // Spec: APP-4, APP-19
+    await page.goto(APP + "/settings");
+    await page.waitForTimeout(800);
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "eink-settings.png") });
+    await page.locator(".settings-row").getByRole("radio", { name: "Light" }).click();
+    await page.waitForTimeout(400);
+    check("on an e-ink device the author can still pick light", (await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) === "light");
+    await fetch(`${FAKE}/fake-eink`, { method: "POST", body: JSON.stringify({ eink: false }) });
+    await page.locator(".settings-row").getByRole("radio", { name: "E-ink" }).click();
+    await page.waitForTimeout(400);
+    check("and any device can pick e-ink", (await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) === "eink");
+    await page.locator(".settings-row").getByRole("radio", { name: "Follow the system" }).click();
+    await page.reload();
+    await page.waitForTimeout(1500);
+    check("a device that isn't e-ink follows the system's light or dark", (await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) === "light");
+    await page.setViewportSize({ width: 1200, height: 800 });
+
     check("no errors in the console", errors.length === 0, errors.slice(0, 3).join(" | "));
   } finally {
     await browser.close();

@@ -9,7 +9,7 @@ import "@fontsource-variable/literata";
 import "@fontsource-variable/literata/wght-italic.css";
 import "@fontsource-variable/inter";
 import { router } from "./router";
-import { installTheme, useColorScheme } from "./lib/theme";
+import { installTheme, useColorScheme, useEink } from "./lib/theme";
 import { installDiagnostics, noteScreen } from "./lib/diagnostics";
 import "./lib/syncBoot";
 import "./App.css";
@@ -26,8 +26,11 @@ installTheme();
 /** Mantine (and BlockNote's menus with it) in the app's theme, not its own guess. */
 function Themed(props: { children: ReactNode }) {
   const scheme = useColorScheme();
+  // Spec: APP-17
+  // On e-ink, Mantine's buttons and switches are black, not orange turned grey.
+  const primaryColor = useEink() ? "dark" : "orange";
   return (
-    <MantineProvider forceColorScheme={scheme} theme={{ fontFamily: "var(--font-ui)", primaryColor: "orange" }}>
+    <MantineProvider forceColorScheme={scheme} theme={{ fontFamily: "var(--font-ui)", primaryColor }}>
       {props.children}
     </MantineProvider>
   );

@@ -707,6 +707,27 @@ the transcript (none until it's transcribed). The settings route is
   View Transitions (a circle from the button pressed) or a colour
   cross-fade where they're missing, and respects reduced motion. Mantine and
   BlockNote take the theme from `useColorScheme()`, never from the system.
+- The e-ink theme (APP-17 to APP-19, LIB-42, LIB-43) is a third
+  `data-theme`, `eink` (`src/lib/themeModel.ts` decides, pure; `theme.ts`
+  applies): black on white (`eink.*`), no tints, shadows or translucency,
+  and nothing moves (every animation and transition off in CSS; the two
+  smooth scrolls are instant). Mantine and BlockNote draw it as light, with
+  Mantine's primary colour `dark`. Where colour carried meaning, line and
+  shape do (`:root[data-theme="eink"]` rules in `App.css`): links
+  underlined, standout tones by border, Lean verdicts by symbol, the made
+  bar outlined and filled. It's picked in the theme switch, or by itself
+  when following the system on an Onyx Boox: Rust reads the maker
+  (`device_eink`, `src-tauri/src/device.rs`, `getprop` on Android), and the
+  answer is kept in localStorage (`commonplace.eink-device`) so the next
+  start paints e-ink first. In it, a library item's PDF and text are read a
+  screenful at a time (`src/lib/paging.ts`, `pagingModel.ts`): the reader's
+  scroller has `.paged` (no scrolling of its own), a tap on its left or
+  right third turns (`onClickCapture`, so links, controls and a selection
+  are left be, and the PDF's touch handling skips a side tap so it's never
+  half a double tap), as do the page and arrow keys and the wheel. A PDF
+  fits its whole page (zoom 1) and turns page to page (`pdfTurn`); a text
+  keeps `eink.page-overlap` lines (`textTurn`). The fake Tauri layer
+  answers `device_eink` as the checks set it (`/fake-eink`).
 - Fonts are bundled (`@fontsource-variable/literata` for the book,
   `@fontsource-variable/inter` for the interface), imported in `main.tsx`.
 - `Ctrl+K` / `⌘K` opens the page search (`src/components/QuickOpen.tsx`).

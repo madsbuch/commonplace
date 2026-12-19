@@ -2,6 +2,7 @@ use tauri::Manager;
 
 mod audio;
 mod db;
+mod device;
 mod diagnostics;
 // Spec: APP-13
 #[cfg(desktop)]
@@ -785,6 +786,13 @@ async fn sync_remove_device(svc: SyncState<'_>, id: String) -> Result<(), String
 // ---------------------------------------------------------------------------
 
 // Spec: APP-14
+// Spec: APP-19
+/// Whether this device has an e-ink screen (an Onyx Boox).
+#[tauri::command]
+fn device_eink() -> bool {
+    device::eink()
+}
+
 #[tauri::command]
 fn app_update_info() -> updater::UpdateInfo {
     updater::info()
@@ -957,6 +965,7 @@ pub fn run() {
             app_update_info,
             app_update_check,
             app_update_install,
+            device_eink,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -201,6 +201,9 @@ let offerShown = false;
 const voiceRecording = new Map<string, { rate: number; samples: number; pushes: number }>();
 const voiceLog: { blockId: string; rate: number; samples: number; pushes: number }[] = [];
 let voiceModelHere = false;
+// Spec: APP-19
+/** Whether this "device" has an e-ink screen, as the checks set it (`/fake-eink`). */
+let einkDevice = false;
 const VOICE_MODEL_BYTES = 574_041_195;
 /** What the stand-in speech model "hears" in every recording. */
 const VOICE_HEARD = "Det her er en tanke, sagt højt.\n\nAnd then a second one, in English.";
@@ -458,6 +461,11 @@ if (import.meta.main) {
       if (url.pathname === "/fake-work") return Response.json({ log: workLog, running }, { headers: cors });
       if (url.pathname === "/fake-lan") return Response.json(lanStarts, { headers: cors });
       if (url.pathname === "/fake-voice") return Response.json(voiceLog, { headers: cors });
+      if (url.pathname === "/fake-eink") {
+        const body: unknown = await req.json();
+        einkDevice = typeof body === "object" && body !== null && "eink" in body && body.eink === true;
+        return Response.json({ ok: true }, { headers: cors });
+      }
       if (url.pathname === "/fake-share") {
         sharesWaiting.push(await req.json());
         return Response.json({ ok: true }, { headers: cors });
@@ -846,6 +854,8 @@ if (import.meta.main) {
           voiceModelHere = cmd === "voice_model_download";
           return Response.json({ ok: null }, { headers: cors });
         }
+        // Spec: APP-19
+        if (cmd === "device_eink") return Response.json({ ok: einkDevice }, { headers: cors });
         // Spec: APP-14, APP-15, APP-16
         if (cmd === "app_update_info") {
           return Response.json(

@@ -130,6 +130,13 @@ export const AutoIcon = () => (
     <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none" />
   </Icon>
 );
+/** An e-reader: a tablet with lines of text on it. */
+export const EinkIcon = () => (
+  <Icon size={16}>
+    <rect x="5" y="2.5" width="14" height="19" rx="2" />
+    <path d="M8.5 7h7M8.5 10.5h7M8.5 14h4.5" />
+  </Icon>
+);
 export const SearchIcon = () => (
   <Icon size={16}>
     <circle cx="11" cy="11" r="7" />

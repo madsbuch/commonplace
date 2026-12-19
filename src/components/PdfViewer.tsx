@@ -4,6 +4,9 @@ import { replaceFragment } from "../lib/address";
 import { setPdfInView } from "../lib/currentView";
 import { useNotedProblem } from "../lib/diagnostics";
 import { isCompactViewport } from "../lib/layout";
+import { usePaging } from "../lib/paging";
+import { pdfTurn, tapTurn } from "../lib/pagingModel";
+import { useEink } from "../lib/theme";
 
 /** How far outside the view a page starts rendering, so scrolling finds it drawn. */
 const RENDER_MARGIN = "1200px 0px";
@@ -15,6 +18,8 @@ export const DOUBLE_TAP_ZOOM = 2;
 /** The most pixels one page's canvas gets: zoomed far in, it draws at a lower density instead of running a phone out of memory. */
 const MAX_CANVAS_PIXELS = 12_000_000;
 const DOUBLE_TAP_MS = 300;
+/** The room above a page turned to on e-ink: the gap between pages (`.pdf-stack`), so a page fitted to the view fills it. */
+const PAGE_GAP = 12;
 
 interface PageSize {
   width: number;
@@ -112,13 +117,14 @@ interface Anchor {
   k: number;
 }
 
-// Spec: LIB-6, LIB-17, LIB-18, LIB-19, LIB-20, LIB-21
+// Spec: LIB-6, LIB-17, LIB-18, LIB-19, LIB-20, LIB-21, LIB-42, LIB-43
 /**
  * A PDF, page under page, drawn with pdf.js as pages come near the view.
  * Zoom is relative to the width of the view (1 fits a page to it): pinch,
  * double-tap, Ctrl/⌘ + wheel, or the buttons. On a phone, scrolling down
  * hides the controls around it (`pdf-reading` on <html>), and scrolling up or
- * a tap brings them back.
+ * a tap brings them back. In the e-ink theme, 1 fits a whole page to the
+ * view, and it's read a page at a time, turned by tapping the sides.
  */
 export function PdfViewer(props: {
   load: () => Promise<Uint8Array>;
@@ -140,6 +146,10 @@ export function PdfViewer(props: {
   const [error, setError] = useNotedProblem("library", "error");
   const [zoom, setZoom] = useState(1);
   const [width, setWidth] = useState(0);
+  const [height, setHeight] = useState(0);
+  const eink = useEink();
+  const einkRef = useRef(eink);
+  einkRef.current = eink;
   const [current, setCurrent] = useState(1);
   const [reading, setReading] = useState(false);
   const [goTo, setGoTo] = useState<string | null>(null);
@@ -208,16 +218,44 @@ export function PdfViewer(props: {
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    const measure = () => {
+      setWidth(el.clientWidth);
+      setHeight(el.clientHeight);
+    };
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setWidth(el.clientWidth);
+    measure();
     return () => ro.disconnect();
   }, [pdf]);
 
-  const scrollToPage = useCallback((n: number) => {
-    const el = scroller.current?.querySelector(`[data-page="${n}"]`);
-    if (el instanceof HTMLElement) el.scrollIntoView({ block: "start" });
+  /** Each page's top as a scroll position, with the gap above it (the first page's is the top). */
+  const pageTops = useCallback((): number[] => {
+    const s = scroller.current;
+    if (!s) return [];
+    const top = s.getBoundingClientRect().top - s.scrollTop;
+    return Array.from(s.querySelectorAll(".pdf-page"), (p, i) => (i === 0 ? 0 : p.getBoundingClientRect().top - top - PAGE_GAP));
   }, []);
+
+  const scrollToPage = useCallback(
+    (n: number) => {
+      const s = scroller.current;
+      const el = s?.querySelector(`[data-page="${n}"]`);
+      if (!(el instanceof HTMLElement) || !s) return;
+      // Spec: LIB-42
+      // On e-ink, where a turn would put it, so the next turn goes a whole page on.
+      const at = eink ? pageTops()[n - 1] : undefined;
+      if (at !== undefined) s.scrollTop = at;
+      else el.scrollIntoView({ block: "start" });
+    },
+    [eink, pageTops],
+  );
+
+  // Spec: LIB-42, LIB-43
+  const onTap = usePaging(scroller, eink, (turn) => {
+    const s = scroller.current;
+    if (!s) return;
+    s.scrollTop = pdfTurn({ top: s.scrollTop, view: s.clientHeight, max: s.scrollHeight - s.clientHeight }, pageTops(), turn);
+  });
 
   // Spec: LIB-20
   // Back to the page last read, once the pages are laid out.
@@ -390,6 +428,12 @@ export function PdfViewer(props: {
       tap.current = null;
       // A scroll the browser took over ends in touchcancel: not a tap.
       if (!t || t.moved || e.type === "touchcancel" || e.touches.length > 0 || Date.now() - t.at > 400) return;
+      // Spec: LIB-43
+      // On e-ink a tap on a side turns the page (its click does): never half of a double tap.
+      if (einkRef.current && tapTurn(local(t.x, t.y).x, s.clientWidth) !== null) {
+        lastTap.current = null;
+        return;
+      }
       const prev = lastTap.current;
       const now = Date.now();
       if (prev && now - prev.at < DOUBLE_TAP_MS && Math.hypot(prev.x - t.x, prev.y - t.y) < 40) {
@@ -422,8 +466,15 @@ export function PdfViewer(props: {
   if (error) return <p className="pdf-error">This PDF couldn't be opened: {error}</p>;
 
   const widest = sizes.reduce((m, s) => Math.max(m, s.width), 0) || 612;
-  const fit = width > 0 ? Math.max((width - (isPhone() ? 16 : 32)) / widest, 0.1) : 1;
+  const tallest = sizes.reduce((m, s) => Math.max(m, s.height), 0) || 792;
+  const fitWidth = width > 0 ? Math.max((width - (isPhone() ? 16 : 32)) / widest, 0.1) : 1;
+  // Spec: LIB-42
+  // On e-ink a whole page fits, so a screenful is a page.
+  const fit = eink && height > 0 ? Math.max(Math.min(fitWidth, (height - 2 * PAGE_GAP) / tallest), 0.1) : fitWidth;
   const scale = fit * zoom;
+  // Spec: LIB-42
+  // On e-ink, a page to a screen: the room a fitted page leaves goes between it and the next.
+  const pageAtATime = eink && height > 0 ? { padding: `${PAGE_GAP}px 16px`, gap: Math.max(PAGE_GAP, height - tallest * scale) } : undefined;
   const step = (f: number) => zoomTo(Math.round(zoom * f * 100) / 100);
   const total = pdf?.doc.numPages ?? 0;
 
@@ -461,7 +512,7 @@ export function PdfViewer(props: {
           <button type="button" className="pdf-zoom-step" aria-label="Zoom out" onClick={() => step(1 / 1.2)}>
             −
           </button>
-          <button type="button" className={zoom === 1 ? "pdf-zoom-fit at-fit" : "pdf-zoom-fit"} title="Fit the width" onClick={() => zoomTo(1)}>
+          <button type="button" className={zoom === 1 ? "pdf-zoom-fit at-fit" : "pdf-zoom-fit"} title={eink ? "Fit the page" : "Fit the width"} onClick={() => zoomTo(1)}>
             {zoom === 1 ? "100%" : `${Math.round(zoom * 100)}% · Fit`}
           </button>
           <button type="button" className="pdf-zoom-step" aria-label="Zoom in" onClick={() => step(1.2)}>
@@ -469,12 +520,8 @@ export function PdfViewer(props: {
           </button>
         </div>
       </div>
-      <div
-        className="pdf-pages"
-        ref={scroller}
-        onScroll={onScroll}
-      >
-        <div className="pdf-stack" ref={stack}>
+      <div className={eink ? "pdf-pages paged" : "pdf-pages"} ref={scroller} onScroll={onScroll} onClickCapture={onTap}>
+        <div className="pdf-stack" ref={stack} style={pageAtATime}>
           {pdf ? sizes.map((size, i) => <PdfPage key={i} doc={pdf.doc} number={i + 1} scale={scale} size={size} onSize={onSize} />) : null}
         </div>
       </div>

@@ -4,7 +4,8 @@
 // at the top of the view kept in the address (LIB-26) and told to the
 // assistant (ATL-10). Links within the paper move within it; links out open
 // in the system browser. On a phone, reading down puts what's around it away
-// (LIB-19), as the PDF viewer does.
+// (LIB-19), as the PDF viewer does. In the e-ink theme it's read a screenful
+// at a time (LIB-42, LIB-43).
 // ---------------------------------------------------------------------------
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -12,8 +13,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "rea
 import { replaceFragment } from "../lib/address";
 import { setHtmlInView } from "../lib/currentView";
 import { isCompactViewport } from "../lib/layout";
+import { EINK_PAGE_OVERLAP, usePaging } from "../lib/paging";
+import { linesHeight, textTurn } from "../lib/pagingModel";
 import { readablePaper, sectionsOf } from "../lib/paperHtml";
 import type { TocEntry } from "../lib/schemas";
+import { useEink } from "../lib/theme";
 
 const isPhone = () => isCompactViewport();
 
@@ -25,7 +29,7 @@ function anchors(toc: readonly TocEntry[], out: string[] = []): string[] {
   return out;
 }
 
-// Spec: LIB-19, LIB-25, LIB-26, ATL-10, AUD-4
+// Spec: LIB-19, LIB-25, LIB-26, LIB-42, LIB-43, ATL-10, AUD-4
 export function HtmlReader(props: {
   itemId: string;
   html: string;
@@ -50,6 +54,17 @@ export function HtmlReader(props: {
   const content = useRef<HTMLElement>(null);
   const order = useRef<string[]>([]);
   const current = useRef<string | null>(null);
+  const eink = useEink();
+
+  // Spec: LIB-42, LIB-43
+  // On e-ink: a screenful at a time, keeping the last lines of the one before.
+  const onTap = usePaging(scroller, eink, (turn) => {
+    const s = scroller.current;
+    const text = content.current;
+    if (!s || !text) return;
+    const overlap = linesHeight(EINK_PAGE_OVERLAP, getComputedStyle(text));
+    s.scrollTop = textTurn({ top: s.scrollTop, view: s.clientHeight, max: s.scrollHeight - s.clientHeight }, overlap, turn);
+  });
 
   const find = (anchor: string): Element | null => content.current?.querySelector(`[id="${CSS.escape(anchor)}"]`) ?? null;
   // An empty anchor is the beginning.
@@ -85,10 +100,11 @@ export function HtmlReader(props: {
     if (el instanceof HTMLElement) {
       el.classList.add("piece-active");
       if (followPiece) {
-        el.scrollIntoView({ block: "center", behavior: "smooth" });
+        // Spec: APP-17
+        el.scrollIntoView({ block: "center", behavior: eink ? "auto" : "smooth" });
       }
     }
-  }, [activePiece, followPiece, safe]);
+  }, [activePiece, followPiece, safe, eink]);
 
   useEffect(() => () => setHtmlInView(null), []);
 
@@ -140,7 +156,7 @@ export function HtmlReader(props: {
   useEffect(() => setHtmlInView({ itemId, anchor: current.current }), [itemId]);
 
   return (
-    <div className="html-pages" ref={scroller} onScroll={onScroll}>
+    <div className={eink ? "html-pages paged" : "html-pages"} ref={scroller} onScroll={onScroll} onClickCapture={onTap}>
       {beforeArticle ? <div className="html-reader-head">{beforeArticle}</div> : null}
       <article
         className={onPickPiece ? "html-reader html-reader-interactive" : "html-reader"}

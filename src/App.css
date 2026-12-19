@@ -62,6 +62,124 @@
   color-scheme: dark;
 }
 
+/* Spec: APP-17 — the e-ink theme: black on white, the spec's `eink.*` values,
+   with no tints, shadows or translucency. */
+:root[data-theme="eink"] {
+  --bg: #ffffff; /* eink.paper */
+  --fg: #000000; /* eink.ink */
+  --muted: #404040; /* eink.muted */
+  --line: #808080; /* eink.line */
+  --sidebar: #ffffff; /* eink.paper */
+  --hover: #e0e0e0; /* eink.hover */
+  --accent: #000000; /* eink.ink */
+  --accent-soft: var(--hover);
+  --shadow: none;
+  --lean-ok: #000000;
+  --lean-sorry: #000000;
+  --lean-error: #000000;
+  --standout-note: #000000;
+  --standout-question: #000000;
+  --standout-tint: 0%;
+  --mantine-shadow-xs: none;
+  --mantine-shadow-sm: none;
+  --mantine-shadow-md: none;
+  --mantine-shadow-lg: none;
+  --mantine-shadow-xl: none;
+  color-scheme: light;
+}
+/* Spec: APP-17 — nothing moves: no animation, transition, fade, pulse or
+   smooth scrolling. A spinner stands still, a ring with a gap. */
+:root[data-theme="eink"] *,
+:root[data-theme="eink"] *::before,
+:root[data-theme="eink"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+/* What floats over the screen stands apart by a border, not a shadow; what's
+   behind a dialog isn't dimmed. */
+:root[data-theme="eink"] :is(
+    .dialog,
+    .name-picker-list,
+    .quote-link-menu,
+    .latex-ac,
+    .image-block-actions,
+    .mantine-Popover-dropdown,
+    .mantine-Menu-dropdown,
+    .mantine-Combobox-dropdown,
+    .mantine-HoverCard-dropdown,
+    .mantine-Modal-content,
+    .mantine-Drawer-content,
+    .mantine-Notification-root
+  ) {
+  box-shadow: none !important;
+  border: 1px solid var(--fg);
+}
+:root[data-theme="eink"] :is(.button-primary, .image-lightbox-img, .home-pin.dragging .home-tile, .layout[data-sidebar="drawer"] .sidebar) {
+  box-shadow: none !important;
+}
+:root[data-theme="eink"] .pdf-page {
+  box-shadow: none;
+  outline: 1px solid var(--line);
+}
+:root[data-theme="eink"] .mantine-Overlay-root {
+  background: transparent !important;
+  backdrop-filter: none !important;
+}
+/* Spec: APP-18 — what colour says elsewhere, weight, line and shape say here.
+   Links are underlined. */
+:root[data-theme="eink"] :is(.html-reader a[href], .assistant-turn.reply a, .bn-inline-content a) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+:root[data-theme="eink"] .page-link {
+  border-bottom: 1px solid currentColor;
+}
+:root[data-theme="eink"] .page-link.missing {
+  border-bottom-style: dotted;
+}
+/* A standout's tone is in its border as well as its icon. */
+:root[data-theme="eink"] .standout-block {
+  background: var(--bg);
+  border: 1px solid var(--fg);
+}
+:root[data-theme="eink"] .standout-block.standout-insight {
+  border-width: 3px;
+}
+:root[data-theme="eink"] .standout-block.standout-question {
+  border-style: dashed;
+  border-width: 2px;
+}
+:root[data-theme="eink"] .standout-block.standout-warning {
+  border-style: double;
+  border-width: 5px;
+}
+/* A Lean verdict is in its symbol: ✓ verified (its own), ◐ with sorry, ✗ errors. */
+:root[data-theme="eink"] .lean-status.sorry::before {
+  content: "◐ ";
+}
+:root[data-theme="eink"] :is(.lean-status.errors, .lean-status.problem)::before {
+  content: "✗ ";
+}
+:root[data-theme="eink"] .lean-mark.warning {
+  text-decoration-style: dotted;
+}
+:root[data-theme="eink"] .info-btn.warning {
+  color: var(--fg);
+  box-shadow: inset 0 0 0 2px var(--fg);
+}
+/* What's recorded is filled in black, the rest outlined. */
+:root[data-theme="eink"] .made-bar-part {
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--fg);
+}
+:root[data-theme="eink"] :is(.made-bar-part.made, .made-bar-fill) {
+  background: var(--fg);
+}
+:root[data-theme="eink"] .made-bar {
+  height: 7px;
+}
+
 /* Spec: APP-5 — switching themes. With View Transitions: the new theme grows
    out of the button pressed (lib/theme.ts animates the circle), or fades in
    when the system switched. Without: every colour eases into the new one. */
@@ -997,6 +1115,14 @@ button.danger {
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.18);
   flex: none;
 }
+/* Spec: LIB-42 — on e-ink a reader turns a screenful at a time (lib/paging.ts), never scrolls by itself. */
+.pdf-pages.paged,
+.html-pages.paged {
+  overflow-y: hidden;
+}
+.pdf-pages.paged {
+  touch-action: pan-x;
+}
 .pdf-error {
   padding: 24px 16px;
   color: #b42318;
@@ -1791,7 +1917,7 @@ a.settings-row:hover {
 }
 .settings-row .theme-switch {
   margin: 0;
-  width: 132px;
+  width: 172px;
 }
 
 /* Spec: APP-9 — info buttons and the sheet behind them */

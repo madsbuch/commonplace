@@ -133,7 +133,7 @@ export function SettingsRows() {
       <div className="settings-row static">
         <span className="settings-row-main">
           <span className="settings-row-title">Appearance</span>
-          <span className="settings-row-line">Light, dark, or as the system is, on this device</span>
+          <span className="settings-row-line">Light, dark, e-ink or the system's, per device</span>
         </span>
         <ThemeSwitch />
       </div>
