@@ -456,7 +456,9 @@ async fn apply_platform(app: &AppHandle, kind: InstallKind, file: &Path) -> Resu
             let exe = std::env::current_exe().map_err(|e| format!("couldn't locate the running binary: {e}"))?;
             let mut cmd = tokio::process::Command::new("pkexec");
             if kind == InstallKind::Rpm {
-                cmd.args(["rpm", "-U", "--replacepkgs"]).arg(file);
+                // CI RPMs aren't GPG-signed (already SHA-256 verified against the manifest);
+                // RPM 6+ enforces `%_pkgverify_level all` by default and rejects them without `--nosignature`.
+                cmd.args(["rpm", "-U", "--replacepkgs", "--nosignature"]).arg(file);
             } else {
                 cmd.args(["dpkg", "-i"]).arg(file);
             }

@@ -729,7 +729,7 @@ the transcript (none until it's transcribed). The settings route is
   compare their baked-in `VITE_BUILD_COMMIT` quietly on startup and show a
   subtle link in the sidebar footer when a newer build is ready. Installing
   verifies the download's SHA-256 against the manifest before applying: Linux
-  swaps the running AppImage or upgrades the RPM (`pkexec rpm -U --replacepkgs`)
+  swaps the running AppImage or upgrades the RPM (`pkexec rpm -U --replacepkgs --nosignature`)
   or DEB (`pkexec dpkg -i`) and relaunches; macOS extracts
   `Commonplace-macos-universal.app.tar.gz`, swaps the `.app` bundle, and
   relaunches; Android hands the verified APK to the system installer via
