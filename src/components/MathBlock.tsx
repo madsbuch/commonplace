@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { renderDisplayMath } from "../lib/mathModel";
+import { LatexAutocompleteMenu, useLatexAutocomplete } from "./LatexAutocomplete";
 
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const DONE_HINT = MAC ? "⌘↵" : "Ctrl+Enter";
@@ -72,6 +73,12 @@ export function MathBlock(props: {
     props.onChange(next);
   };
 
+  const ac = useLatexAutocomplete({
+    text,
+    inputRef: areaRef,
+    onApply: (nextText) => updateText(nextText),
+  });
+
   if (editing && props.editable) {
     return (
       <div
@@ -109,8 +116,15 @@ export function MathBlock(props: {
             autoComplete="off"
             aria-label="LaTeX equation"
             placeholder="\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}"
-            onChange={(e) => updateText(e.currentTarget.value)}
+            onChange={(e) => {
+              updateText(e.currentTarget.value);
+              ac.syncCaret(e.currentTarget.selectionStart);
+            }}
+            onClick={() => ac.syncCaret()}
+            onSelect={() => ac.syncCaret()}
+            onKeyUp={() => ac.syncCaret()}
             onKeyDown={(e) => {
+              if (ac.handleKeyDown(e)) return;
               if ((e.key === "Enter" && (e.metaKey || e.ctrlKey)) || e.key === "Escape") {
                 e.preventDefault();
                 commitAndClose(true);
@@ -123,10 +137,19 @@ export function MathBlock(props: {
                   el.setRangeText("  ", el.selectionStart, el.selectionEnd, "end");
                 }
                 updateText(el.value);
+                ac.syncCaret(el.selectionStart);
               }
             }}
           />
         </div>
+        <LatexAutocompleteMenu
+          open={ac.open}
+          anchorRef={areaRef}
+          matches={ac.matches}
+          activeIndex={ac.activeIndex}
+          onHover={ac.setActiveIndex}
+          onSelect={ac.selectItem}
+        />
         <div className="math-block-bar">
           <span>LaTeX</span>
           <button
