@@ -854,7 +854,10 @@ pub fn run() {
         .manage(std::sync::Arc::new(audio::local_tts::LocalTtsService::default()))
         .manage(std::sync::Arc::new(voice::service::VoiceService::default()));
 
-    // Scanning the pairing QR code.
+    // Its manifest gives the app Android's camera permission, which the web
+    // view asks for to scan pairing codes (getUserMedia) and an image block's
+    // capture input uses; its own scanner isn't called (it failed inside its
+    // own code on a phone).
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     // Spec: LEAN-7

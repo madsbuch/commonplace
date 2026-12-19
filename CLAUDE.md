@@ -220,11 +220,14 @@ The book syncs peer to peer over the local network, as Tally does
 - `cargo test` (in `src-tauri`) runs the sync tests: random histories that
   must converge, pairing over real sockets, restored copies.
 - Pairing (`src/screens/SyncPage.tsx`): either device shows the code (an SVG
-  QR, black on white with the standard quiet zone). A phone scans it with the
-  barcode plugin in windowed mode, the camera behind the app, under our own
-  frame and Cancel (`phone-scanning` on `<html>`; the plugin's full-screen
-  view has no way back); a computer scans with its webcam (jsQR); either can
-  paste. A device that holds data asks after it has the code, then joins with
+  QR, black on white with the standard quiet zone). Either scans it with its
+  camera in the web view (`getUserMedia`, the back camera on a phone, read
+  with jsQR: `WebcamScanner`); Android's web view asks for the camera as it
+  does for voice notes' microphone. Either can paste. The barcode plugin is
+  still registered on phones only for its manifest's camera permission: its
+  scanner failed inside its own code ("getClass() on a null object
+  reference") and isn't called. A plugin's rejection is `{ message }`, not an
+  Error: `messageOf` reads it. A device that holds data asks after it has the code, then joins with
   `replace` (a backup first). `src-tauri/Info.plist` gives macOS the local
   network and camera descriptions; without the first, macOS blocks sync
   silently.

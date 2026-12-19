@@ -2,7 +2,6 @@ import { BackToSettings } from "../components/SettingsRows";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import jsQR from "jsqr";
-import { createPortal } from "react-dom";
 import { InfoButton } from "../components/InfoButton";
 import { MoreMenu } from "../components/MoreMenu";
 import { Alert, Button, Group, Loader, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
@@ -21,7 +20,6 @@ import {
   createPairingCode,
   describeHeld,
   getSyncStatus,
-  isAndroid,
   joinBook,
   letIn,
   onSyncStatus,
@@ -36,69 +34,22 @@ import { einkShown } from "../lib/theme";
 /** What went wrong, in words: an Android plugin rejects with `{ message }`, not an Error. */
 const errMsg = messageOf;
 
-// Spec: tandem.SYN-9
-/**
- * Scans a QR code with the phone's camera, through the barcode plugin. The
- * camera shows behind the app (`windowed`), which steps aside for it
- * (`phone-scanning` on <html>) and draws a frame and a Cancel button over it:
- * the plugin's own full-screen view has no way back. Cancelled: null.
- */
-async function scanWithPhone(): Promise<string | null> {
-  try {
-    const { scan, Format, checkPermissions, requestPermissions } = await import("@tauri-apps/plugin-barcode-scanner");
-    let perm = await checkPermissions();
-    if (perm !== "granted") perm = await requestPermissions();
-    if (perm !== "granted") throw new Error(CAMERA_REFUSED);
-    document.documentElement.classList.add("phone-scanning");
-    try {
-      const r = await scan({ formats: [Format.QRCode], windowed: true });
-      return r.content || null;
-    } finally {
-      document.documentElement.classList.remove("phone-scanning");
-    }
-  } catch (e) {
-    const said = errMsg(e);
-    if (said.includes("cancelled")) return null;
-    // Spec: DIAG-1
-    note("warning", "sync", `Scanning with the camera failed: ${said}`, detailsOf(e));
-    throw new Error(said.includes("No permission to use camera") ? CAMERA_REFUSED : `The camera couldn't scan: ${said}`);
-  }
-}
-
-/** What the page says when Android doesn't let the app use the camera; it offers the app's settings. */
-const CAMERA_REFUSED = "Commonplace isn't allowed to use the camera. Allow it in the app's settings, then scan again.";
+/** What the page says when the camera can't be used (and so no connection check helps). */
+const CAMERA_PROBLEM = "The camera";
 
 /** Whether the page's problem is the camera's, which no connection check helps with. */
 function cameraProblem(error: string): boolean {
-  return error === CAMERA_REFUSED || error.startsWith("The camera");
-}
-
-async function openCameraSettings(): Promise<void> {
-  const { openAppSettings } = await import("@tauri-apps/plugin-barcode-scanner");
-  await openAppSettings();
-}
-
-async function cancelPhoneScan(): Promise<void> {
-  const { cancel } = await import("@tauri-apps/plugin-barcode-scanner");
-  await cancel().catch(() => undefined);
-}
-
-/** Over the phone's camera while it scans: where to aim, and a way out. */
-function PhoneScanOverlay() {
-  return createPortal(
-    <div className="phone-scan-overlay">
-      <div className="phone-scan-frame" />
-      <p>Point the camera at the code on the other device.</p>
-      <button type="button" onClick={() => void cancelPhoneScan()}>
-        Cancel
-      </button>
-    </div>,
-    document.body,
-  );
+  return error.startsWith(CAMERA_PROBLEM);
 }
 
 // Spec: tandem.SYN-21, SYN-27
-/** The computer's webcam, read frame by frame until a code starting with `prefix` shows up (as in Tally). */
+/**
+ * The device's camera (a phone's back camera, a computer's webcam), read
+ * frame by frame until a code starting with `prefix` shows up (as in Tally).
+ * In the web view on phones too: Android's barcode plugin failed inside its
+ * own code ("getClass() on a null object reference"), while the web view
+ * asks for the camera as it does for voice notes' microphone.
+ */
 function WebcamScanner({ prefix, onCode, onError }: { prefix: string; onCode: (c: string) => void; onError: (e: string) => void }) {
   const video = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
@@ -125,7 +76,7 @@ function WebcamScanner({ prefix, onCode, onError }: { prefix: string; onCode: (c
       frame = requestAnimationFrame(tick);
     };
     if (!navigator.mediaDevices) {
-      onError("There's no camera here. Paste the code instead.");
+      onError("The camera isn't available here.");
     } else {
       navigator.mediaDevices
         .getUserMedia({ video: { facingMode: "environment" } })
@@ -141,7 +92,15 @@ function WebcamScanner({ prefix, onCode, onError }: { prefix: string; onCode: (c
           }
           frame = requestAnimationFrame(tick);
         })
-        .catch((e: unknown) => onError(`The camera isn't available (${errMsg(e)}). Paste the code instead.`));
+        .catch((e: unknown) => {
+          // Spec: DIAG-1
+          note("warning", "sync", `The camera couldn't be opened to scan: ${errMsg(e)}`, detailsOf(e));
+          onError(
+            e instanceof DOMException && e.name === "NotAllowedError"
+              ? "The camera isn't allowed: allow Commonplace to use it (on a phone, in the app's settings), then scan again."
+              : `The camera isn't available (${errMsg(e)}).`,
+          );
+        });
     }
     return () => {
       done = true;
@@ -239,7 +198,6 @@ export default function SyncPage() {
   /** Scanning the code a new device shows, to let it in. */
   const [letting, setLetting] = useState<"idle" | "scanning" | "working">("idle");
   const [letInDone, setLetInDone] = useState<string | null>(null);
-  const android = isAndroid();
 
   const refresh = useCallback(async () => {
     try {
@@ -376,19 +334,10 @@ export default function SyncPage() {
     [setError],
   );
 
-  async function scanAsk() {
+  function scanAsk() {
     setError(null);
     setLetInDone(null);
     setLetting("scanning");
-    if (!android) return;
-    try {
-      const c = await scanWithPhone();
-      if (c) takeAsk(c);
-      else setLetting("idle");
-    } catch (e) {
-      setLetting("idle");
-      setError(errMsg(e));
-    }
   }
 
   const join = useCallback(
@@ -436,28 +385,10 @@ export default function SyncPage() {
     setError(e);
   }, [setError]);
 
-  async function scan() {
+  function scan() {
     setError(null);
-    if (!android) {
-      setJoining("scanning");
-      return;
-    }
     setJoining("scanning");
-    try {
-      const c = await scanWithPhone();
-      if (c) takeCode(c);
-      else setJoining("idle");
-    } catch (e) {
-      setJoining("idle");
-      setError(errMsg(e));
-    }
   }
-
-  // Leaving the page while the camera is up puts it away.
-  useEffect(() => {
-    if (!android || (joining !== "scanning" && letting !== "scanning")) return;
-    return () => void cancelPhoneScan();
-  }, [android, joining, letting]);
 
   async function saveName() {
     const n = name.trim();
@@ -505,11 +436,6 @@ export default function SyncPage() {
           {error}
           {/* Spec: tandem.SYN-23, tandem.SYN-24 */}
           <Group gap="xs" mt="sm">
-            {error === CAMERA_REFUSED ? (
-              <Button size="xs" onClick={() => void openCameraSettings().catch((e: unknown) => setError(errMsg(e)))}>
-                Open app settings
-              </Button>
-            ) : null}
             {blockedByLocalNetwork(error) ? (
               <Button size="xs" onClick={openLocalNetwork}>
                 Open Local Network settings
@@ -623,8 +549,7 @@ export default function SyncPage() {
                     {letInDone}
                   </Text>
                 )}
-                {letting === "scanning" && android && <PhoneScanOverlay />}
-                {letting === "scanning" && !android && (
+                {letting === "scanning" && (
                   <div className="pairing-camera-wrap">
                     <WebcamScanner prefix={ASK_PREFIX} onCode={takeAsk} onError={letScanFailed} />
                   </div>
@@ -634,12 +559,12 @@ export default function SyncPage() {
                     Show pairing code
                   </Button>
                   {/* Spec: SYN-27 */}
-                  {letting === "scanning" && !android ? (
+                  {letting === "scanning" ? (
                     <Button size="xs" variant="default" onClick={() => setLetting("idle")}>
                       Stop scanning
                     </Button>
                   ) : (
-                    <Button size="xs" variant="default" onClick={() => void scanAsk()}>
+                    <Button size="xs" variant="default" onClick={scanAsk}>
                       Scan the new device's code
                     </Button>
                   )}
@@ -701,19 +626,18 @@ export default function SyncPage() {
               </Group>
             ) : (
               <>
-                {joining === "scanning" && android && <PhoneScanOverlay />}
-                {joining === "scanning" && !android && (
+                {joining === "scanning" && (
                   <div className="pairing-camera-wrap">
                     <WebcamScanner prefix={PAIRING_PREFIX} onCode={takeCode} onError={scanFailed} />
                   </div>
                 )}
                 <Group gap="xs" mb="sm">
-                  {joining === "scanning" && !android ? (
+                  {joining === "scanning" ? (
                     <Button size="xs" variant="default" onClick={() => setJoining("idle")}>
                       Stop scanning
                     </Button>
                   ) : (
-                    <Button size="xs" onClick={() => void scan()}>
+                    <Button size="xs" onClick={scan}>
                       Scan code
                     </Button>
                   )}

@@ -518,8 +518,8 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("and stops announcing it once the code is put away", (await (await fetch(`${FAKE}/fake-lan`)).json()).slice(-1)[0]?.pair === "");
     await page.getByRole("button", { name: "Scan code" }).click();
     await page.waitForTimeout(800);
-    const camera = (await page.locator(".pairing-camera").isVisible()) || (await page.locator(".mantine-Alert-root", { hasText: "Paste the code instead" }).isVisible());
-    check("a computer scans with its webcam, or says to paste", camera);
+    const camera = (await page.locator(".pairing-camera").isVisible()) || (await page.locator(".mantine-Alert-root", { hasText: "The camera" }).isVisible());
+    check("a device scans with its camera, or says why it can't", camera);
     if (await page.getByRole("button", { name: "Stop scanning" }).isVisible()) await page.getByRole("button", { name: "Stop scanning" }).click();
     await page.getByLabel("Pairing code").fill(decoded ?? "");
     await page.getByRole("button", { name: "Join", exact: true }).click();
