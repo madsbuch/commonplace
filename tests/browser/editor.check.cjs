@@ -1130,9 +1130,20 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...xy(to), ...pen, buttons: 0, clickCount: 1 });
         return area;
       };
+      // Spec: DRAW-12
+      // Typing in the page's last line, the keyboard is up: Boox's writes by hand and would take the pen's line for text.
+      await boox.evaluate(() => document.querySelector(".bn-editor")?.focus());
+      const typing = await boox.evaluate(() => document.activeElement?.closest(".bn-editor") !== null);
+      const typingWhere = await boox.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.className}`);
+      const awayBefore = (await asked()).filter((a) => a.cmd === "keyboard_away").length;
       await tailPen([0.4, 0.5], [0.4, 0.5]);
       await boox.waitForTimeout(500);
       check("a pen's tap there makes nothing", (await drawingsNow()) === drawingsBefore);
+      check(
+        "touching the space below the page's end takes the focus from the text and puts Boox's keyboard away",
+        typing && (await boox.evaluate(() => document.activeElement?.closest(".bn-editor") === null || document.activeElement === null)) && (await waitAsked("keyboard_away", awayBefore + 1)),
+        JSON.stringify({ typing, typingWhere, after: await boox.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.className}`), asked: (await asked()).map((a) => a.cmd) }),
+      );
       const rowsBeforeTail = await rowsNow();
       const tailArea = await tailPen([0.2, 0.5], [0.8, 0.6]);
       await boox.locator(".drawing-page").nth(drawingsBefore).waitFor({ timeout: 5000 }).catch(() => undefined);

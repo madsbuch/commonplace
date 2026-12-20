@@ -1,13 +1,14 @@
 "$schema" = "schemas/schema.json"
 
 [default]
-description = "Drawing through a Boox's own pen layer: whether it's there, starting, moving, refreshing and ending it, and its strokes."
+description = "Drawing through a Boox's own pen layer: whether it's there, starting, moving, refreshing and ending it, and its strokes; putting the keyboard away."
 permissions = [
   "allow-available",
   "allow-begin",
   "allow-update",
   "allow-refresh",
   "allow-end",
+  "allow-keyboard-away",
   "allow-register-listener",
   "allow-remove-listener",
 ]

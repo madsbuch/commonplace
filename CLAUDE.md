@@ -496,7 +496,7 @@ the transcript (none until it's transcribed). The settings route is
 ## Drawing blocks
 
 A drawing (`src/blocks/drawing.tsx`, `src/components/DrawingSheet.tsx`;
-DRAW-1 to DRAW-11) is an upright sheet (`drawing.sheet-ratio`, A4) drawn on
+DRAW-1 to DRAW-12) is an upright sheet (`drawing.sheet-ratio`, A4) drawn on
 with a pen. The block holds nothing: its strokes are rows of
 `drawing_strokes` (synced, migration 0020), each keyed by the block's id,
 so strokes drawn on two devices at once are all kept.
@@ -567,9 +567,16 @@ so strokes drawn on two devices at once are all kept.
   an empty last paragraph, holding the line where it lay in the tail
   (`lineOnSheet`: the tail is as wide as the text, as the sheet is; handed
   over with `handOverLine`, taken by the sheet when it mounts), and its
-  Drawing button adds an empty one. Nothing there takes text, so the
-  keyboard stays down; it takes every touch and a finger scrolls in code
-  (`src/lib/fingerScroll.ts`, shared with the sheet).
+  Drawing button adds an empty one. Nothing there takes text; it takes
+  every touch and a finger scrolls in code (`src/lib/fingerScroll.ts`,
+  shared with the sheet).
+- A Boox's keyboard writes by hand: while the page's text has the focus it
+  takes the pen anywhere on the screen for text, so no drawing gets the
+  line (DRAW-12). A drawing (touched, or a pen hovering over it), the space
+  below the page's end, its button and the full screen call
+  `putKeyboardAway` (`src/lib/keyboard.ts`): the text loses the focus, and
+  on a Boox the onyx-pen plugin's `keyboard_away` hides the keyboard
+  (`InputMethodManager`), which a blur alone may leave up.
 
 ## The library
 

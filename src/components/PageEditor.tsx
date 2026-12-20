@@ -57,6 +57,7 @@ import { useColorScheme, useEink } from "../lib/theme";
 import { handOverLine } from "../lib/drawing";
 import type { Point } from "../lib/drawingModel";
 import { useStylusSeen } from "../lib/stylus";
+import { putKeyboardAway } from "../lib/keyboard";
 import { PageTail } from "./PageTail";
 import { AddToLibraryDialog } from "./AddToLibraryDialog";
 import { LibraryIcon, ParagraphIcon, SubpageIcon } from "./Icons";
@@ -718,6 +719,8 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       const id = crypto.randomUUID();
       if (line) handOverLine(dbId(id), line);
       editor.insertBlocks([{ id, type: "drawing", props: {} }], last, blank ? "before" : "after");
+      // Spec: DRAW-12
+      putKeyboardAway();
     },
     [editor],
   );

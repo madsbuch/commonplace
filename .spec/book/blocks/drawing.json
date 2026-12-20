@@ -92,6 +92,14 @@
       "related": [
         "#APP-17"
       ]
+    },
+    {
+      "id": "DRAW-12",
+      "text": "Putting the pen or a finger to a drawing, to the space below a page's last block or its button, or opening a drawing full screen, puts the keyboard away, so a keyboard that writes by hand never takes the pen's line for text.",
+      "related": [
+        "#DRAW-10",
+        "#DRAW-11"
+      ]
     }
   ],
   "values": [

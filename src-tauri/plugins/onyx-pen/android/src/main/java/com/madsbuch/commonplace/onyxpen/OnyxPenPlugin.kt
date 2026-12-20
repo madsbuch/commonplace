@@ -1,11 +1,13 @@
 package com.madsbuch.commonplace.onyxpen
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -190,6 +192,25 @@ class OnyxPenPlugin(private val activity: Activity) : Plugin(activity) {
                 // Closing what failed to open.
             }
             invoke.resolve()
+        }
+    }
+
+    /**
+     * Puts the keyboard away (DRAW-12): Boox's keyboard writes by hand, and
+     * while it's up it takes the pen anywhere on the screen for text, so a
+     * drawing never gets the line. The web view's blur alone may leave it up.
+     */
+    @Command
+    fun keyboardAway(invoke: Invoke) {
+        main.post {
+            try {
+                val view = webView
+                val keyboard = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                if (view != null && keyboard != null) keyboard.hideSoftInputFromWindow(view.windowToken, 0)
+                invoke.resolve()
+            } catch (error: Throwable) {
+                invoke.reject("The keyboard stayed: ${error.javaClass.simpleName}: ${error.message}")
+            }
         }
     }
 

@@ -37,6 +37,7 @@ import {
   type Point,
   type Stroke,
 } from "../lib/drawingModel";
+import { putKeyboardAway } from "../lib/keyboard";
 import { useTablesVersion } from "../lib/live";
 import { beginPenLayer, penLayerAvailable, type PenLayer, type PenLayerSetup } from "../lib/onyxPen";
 import { EraserIcon, RedoIcon, UndoIcon } from "./Icons";
@@ -90,7 +91,7 @@ type Active =
     }
   | ({ kind: "scroll" } & FingerScroll);
 
-// Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6, DRAW-9, DRAW-10
+// Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6, DRAW-9, DRAW-10, DRAW-12
 export function DrawingSheet(props: {
   /** The block's row id (`blk_…`). */
   blockId: string;
@@ -561,8 +562,14 @@ export function DrawingSheet(props: {
     }
   };
 
+  // Spec: DRAW-12
+  // Touched, or a pen hovering over it, the drawing takes the focus from text: a keyboard that writes by hand would take the pen's line.
+  const keyboardAway = (e: React.PointerEvent) => {
+    if (editable && (e.type === "pointerdown" || e.pointerType === "pen")) putKeyboardAway();
+  };
+
   return (
-    <div className={`drawing drawing-${where}`}>
+    <div className={`drawing drawing-${where}`} onPointerDownCapture={keyboardAway} onPointerEnter={keyboardAway}>
       {editable ? (
         <div className="drawing-tools" role="toolbar" aria-label="Drawing tools">
           {PENS.map((w) => (

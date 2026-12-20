@@ -2,21 +2,22 @@
 // The space below a page's last block, on a device a stylus has been used on
 // and in the e-ink theme (DRAW-10, DRAW-11): a line drawn there with the pen
 // becomes a drawing block at the page's end, holding it, and a button adds
-// an empty one. Nothing there takes text, so the keyboard stays down. A
-// finger scrolls the page (in code: the space takes every touch, so a pen is
-// never taken for a scroll), and a mouse does nothing.
+// an empty one. Nothing there takes text, and touching it puts the keyboard
+// away (DRAW-12). A finger scrolls the page (in code: the space takes every
+// touch, so a pen is never taken for a scroll), and a mouse does nothing.
 // ---------------------------------------------------------------------------
 
 import { useRef } from "react";
 import { note } from "../lib/diagnostics";
 import { breadthAt, lineLength, lineOnSheet, PEN_WIDTHS, pressureOf, SHEET_WIDTH, TAP_MOST, type Point } from "../lib/drawingModel";
 import { glide, scrollMove, startScroll, type FingerScroll } from "../lib/fingerScroll";
+import { putKeyboardAway } from "../lib/keyboard";
 import { savedPen } from "./DrawingSheet";
 import { DrawIcon } from "./Icons";
 
 type Active = { kind: "pen"; pointer: number; points: { x: number; y: number; p: number }[] } | ({ kind: "scroll" } & FingerScroll);
 
-// Spec: DRAW-10, DRAW-11
+// Spec: DRAW-10, DRAW-11, DRAW-12
 export function PageTail(props: {
   /** A drawing at the page's end: with the line drawn here (in the sheet's units), or empty. */
   onDrawing: (line: Point[] | null) => void;
@@ -70,6 +71,8 @@ export function PageTail(props: {
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Spec: DRAW-12
+    putKeyboardAway();
     if (active.current || (e.target instanceof Element && e.target.closest("button"))) return;
     if (e.pointerType === "touch") {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -118,9 +121,19 @@ export function PageTail(props: {
   };
 
   return (
-    <div className="page-tail" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+    <div
+      className="page-tail"
+      // Spec: DRAW-12
+      // A pen hovering here puts the keyboard away before it touches: a keyboard that writes by hand would take its line.
+      onPointerEnter={(e) => {
+        if (e.pointerType === "pen") putKeyboardAway();
+      }}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
       <div ref={area} className="page-tail-area">
-        <button type="button" className="page-tail-add" onClick={() => props.onDrawing(null)}>
+        <button type="button" className="page-tail-add" onClick={() => {
+            putKeyboardAway();
+            props.onDrawing(null);
+          }}>
           <DrawIcon />
           Drawing
         </button>

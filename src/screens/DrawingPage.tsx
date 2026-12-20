@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router-dom";
 import { DrawingSheet } from "../components/DrawingSheet";
 import { pageOfBlock } from "../lib/book";
+import { putKeyboardAway } from "../lib/keyboard";
 import { pagePath } from "../lib/navigation";
 
 /** Whether the router has an entry of this app's before the current one (react-router keeps its index in history's state). */
@@ -21,6 +22,10 @@ export default function DrawingPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const [pageId, setPageId] = useState<string | null>(null);
+
+  // Spec: DRAW-12
+  // The page's text may still have the focus underneath: its keyboard would take the pen.
+  useEffect(() => putKeyboardAway(), []);
 
   useEffect(() => {
     let live = true;
