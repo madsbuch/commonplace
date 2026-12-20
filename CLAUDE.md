@@ -19,7 +19,7 @@ before editing the spec).
   idea; don't bring one back without asking.
 - What isn't decided stays out of the spec. Ask instead of guessing.
 - Requirement id prefixes: `BOOK-` (book), `PAGE-` (pages), `BLK-` (blocks),
-  `PAR-`/`HEAD-`/`LIST-`/`CHK-`/`CODE-`/`QUOTE-`/`STAND-`/`MATH-`/`LEAN-`/`VOICE-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
+  `PAR-`/`HEAD-`/`LIST-`/`CHK-`/`CODE-`/`QUOTE-`/`STAND-`/`MATH-`/`LEAN-`/`VOICE-`/`DRAW-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
   (assistant), `CHAT-` (chats), `ATL-` (assistant tools), `MEM-` (memory), `AI-` (models and costs), `APP-` (app), `STO-` (storage),
   `SYN-` (what syncing a book adds), `ENG-` (engineering), `DEV-` (development builds), `ID-` (row ids), `DIAG-` (diagnostics), `WORK-` (work in
   the background), `HOME-` (the start page). Stories use `US-`. Requirements keep their
@@ -492,6 +492,30 @@ the transcript (none until it's transcribed). The settings route is
   keeps `speech.webm` as every recording, has no model until the checks
   "download" it, and hears the same two paragraphs in everything; the
   browser checks record from Chromium's stand-in microphone.
+
+## Drawing blocks
+
+A drawing (`src/blocks/drawing.tsx`, `src/components/DrawingSheet.tsx`;
+DRAW-1 to DRAW-8) is an upright sheet (`drawing.sheet-ratio`, A4) drawn on
+with a pen. The block holds nothing: its strokes are rows of
+`drawing_strokes` (synced, migration 0020), each keyed by the block's id,
+so strokes drawn on two devices at once are all kept.
+
+- A stroke's `points` are a flat JSON list `[x, y, pressure, …]` in
+  thousandths of the sheet's width (`flatPoints`/`pointsOf`), its `width`
+  one of the pens (`drawing.width-*`). It's drawn with perfect-freehand,
+  broader where pressed harder, in the text's colour (`currentColor`).
+- Erasing sets `erased_at` (the eraser takes a stroke whole; a stylus's
+  eraser end erases whatever tool is picked); undo and redo since the
+  drawing was opened erase and bring back the same rows. The store's
+  requests are `strokes`, `add_stroke`, `erase_strokes`, `unerase_strokes`
+  (`src-tauri/src/store/drawing.rs`). `drawingModel.ts` is the pure part.
+- In a page a pen or mouse draws and a finger scrolls (`touch-action: pan-x
+  pan-y`; a stylus's touches are cancelled in code, Chrome's `touchType`);
+  full screen (`/drawing/<block id>`, `DrawingPage.tsx`, over everything) a
+  finger draws too until a stylus has. Points come from the SVG's
+  `getScreenCTM`, so the sheet may sit letterboxed full screen.
+- The assistant sees "(A drawing)" in a page's Markdown (DRAW-8).
 
 ## The library
 

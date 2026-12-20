@@ -1,0 +1,100 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madsbuch/better-github/main/schema/spec.schema.json",
+  "title": "Drawing",
+  "summary": "A sheet in a page the author draws on with a pen.",
+  "order": 14,
+  "description": "Some thoughts are a sketch, a diagram or a few lines of handwriting before they are words. A drawing block is a sheet of paper in the page: drawn on with a stylus where the device has one (an e-ink tablet's pen), kept as the strokes the pen made, so it stays sharp at any size and syncs like the rest of the book. It opens full screen, to draw on at the size of the screen.",
+  "stories": [
+    {
+      "id": "US-46",
+      "as": "an author with a stylus in hand",
+      "want": "to draw and write by hand on a sheet inside a page, and open it full screen",
+      "soThat": "sketches and handwritten notes live in the book beside what I type",
+      "requirements": [
+        "#DRAW-1",
+        "#DRAW-2",
+        "#DRAW-3",
+        "#DRAW-4",
+        "#DRAW-5",
+        "#DRAW-6",
+        "#DRAW-7",
+        "#DRAW-8"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "DRAW-1",
+      "text": "A drawing block is a sheet in a page, upright, `drawing.sheet-ratio` times as tall as it is wide, shown at the width of the page's text. What's drawn keeps its place on the sheet at any size the sheet is shown.",
+      "related": [
+        "#BLK-2"
+      ]
+    },
+    {
+      "id": "DRAW-2",
+      "text": "What's drawn is kept as strokes, each the path the pen took and how hard it pressed along it, and syncs: every device of the book shows the drawing, sharp at any size. Strokes drawn on two devices at once are all kept.",
+      "related": [
+        "#tandem.SYN-10"
+      ]
+    },
+    {
+      "id": "DRAW-3",
+      "text": "The pen draws a line that's broader where it's pressed harder, fine, medium or broad (`drawing.width-fine`, `drawing.width-medium`, `drawing.width-broad`), in the colour of the text.",
+      "related": [
+        "#APP-17"
+      ]
+    },
+    {
+      "id": "DRAW-4",
+      "text": "The eraser takes away each stroke it touches, whole. A stylus's eraser end erases whichever tool is picked."
+    },
+    {
+      "id": "DRAW-5",
+      "text": "Undo takes back what was last drawn or erased since the drawing was opened, one step at a time, and redo does it again."
+    },
+    {
+      "id": "DRAW-6",
+      "text": "In a page, a stylus or a mouse draws, and a finger scrolls past the sheet. In full screen, a finger draws too, until a stylus draws there: from then on only the stylus does, so a hand resting on the screen leaves no marks."
+    },
+    {
+      "id": "DRAW-7",
+      "text": "A drawing opens full screen, the sheet as large as the screen allows, with the same tools. Full screen is a screen of its own, with an address; leaving it goes back to the page.",
+      "related": [
+        "#APP-10"
+      ]
+    },
+    {
+      "id": "DRAW-8",
+      "text": "The assistant reads a drawing block as a drawing: it knows one is there, not what it shows.",
+      "related": [
+        "#BLK-2"
+      ]
+    }
+  ],
+  "values": [
+    {
+      "id": "drawing.sheet-ratio",
+      "type": "number",
+      "value": 1.4142,
+      "description": "A drawing's sheet's height over its width: an A4 sheet, upright (1 : √2), like a notepad beside what's read."
+    },
+    {
+      "id": "drawing.width-fine",
+      "type": "number",
+      "value": 3,
+      "description": "The pen's fine line, in thousandths of the sheet's width at an even press."
+    },
+    {
+      "id": "drawing.width-medium",
+      "type": "number",
+      "value": 6,
+      "description": "The pen's medium line, in thousandths of the sheet's width at an even press."
+    },
+    {
+      "id": "drawing.width-broad",
+      "type": "number",
+      "value": 12,
+      "description": "The pen's broad line, in thousandths of the sheet's width at an even press."
+    }
+  ]
+}

@@ -20,3 +20,9 @@ export function go(to: string): void {
 export function pagePath(pageId: string, blockId?: string | null): string {
   return blockId ? `/page/${pageId}#${blockId}` : `/page/${pageId}`;
 }
+
+// Spec: DRAW-7
+/** The address of a drawing block full screen. */
+export function drawingPath(blockId: string): string {
+  return `/drawing/${blockId}`;
+}

@@ -10,6 +10,7 @@
 // Spec: keel.ENG-1
 
 mod book;
+pub(crate) mod drawing;
 pub(crate) mod home;
 pub(crate) mod library;
 pub(crate) mod misc;
@@ -157,6 +158,11 @@ pub enum Request {
     MovePin { id: String, position: String },
     PagesChanged { page_ids: Vec<String> },
     Contributions,
+    // Drawings
+    Strokes { block_id: String },
+    AddStroke { stroke: models::NewStroke },
+    EraseStrokes { ids: Vec<String>, at: String },
+    UneraseStrokes { ids: Vec<String> },
 }
 
 fn json<T: Serialize>(v: T) -> QueryResult<Value> {
@@ -174,6 +180,10 @@ pub fn handle(c: &mut Conn, r: Request) -> QueryResult<Value> {
         R::MovePin { id, position } => json(home::move_pin(c, &id, &position)?),
         R::PagesChanged { page_ids } => json(home::pages_changed(c, &page_ids)?),
         R::Contributions => json(home::contributions(c)?),
+        R::Strokes { block_id } => json(drawing::strokes(c, &block_id)?),
+        R::AddStroke { stroke } => json(drawing::add_stroke(c, &stroke)?),
+        R::EraseStrokes { ids, at } => json(drawing::erase_strokes(c, &ids, &at)?),
+        R::UneraseStrokes { ids } => json(drawing::unerase_strokes(c, &ids)?),
         R::SetSetting { key, value, device } => json(misc::set_setting(c, &key, &value, device)?),
         R::DeleteSetting { key, device } => json(misc::delete_setting(c, &key, device)?),
         R::AddUsage { usage } => json(misc::add_usage(c, &usage)?),
@@ -357,6 +367,7 @@ impl Request {
             | R::Texts { .. }
             | R::FindThread { .. }
             | R::Pins
+            | R::Strokes { .. }
             | R::PagesChanged { .. }
             | R::Contributions => false,
 
@@ -414,7 +425,10 @@ impl Request {
             | R::PutThread { .. }
             | R::Pin { .. }
             | R::Unpin { .. }
-            | R::MovePin { .. } => true,
+            | R::MovePin { .. }
+            | R::AddStroke { .. }
+            | R::EraseStrokes { .. }
+            | R::UneraseStrokes { .. } => true,
         }
     }
 }

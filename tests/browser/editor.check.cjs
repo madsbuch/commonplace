@@ -852,6 +852,86 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.waitForTimeout(900);
     check("both voice notes are blocks of their own, each with its recording", (await q("SELECT b.id FROM blocks b JOIN voice_audio a ON a.block_id = b.id WHERE b.type = 'voice' AND b.deleted_at IS NULL")).length === 2);
 
+    // Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6, DRAW-7
+    await page.goto(APP);
+    await page.getByRole("button", { name: "New page" }).first().click();
+    await page.waitForURL(/\/page\//);
+    const drawingUrl = page.url();
+    await page.locator(".page-title").fill("Sketches");
+    await page.waitForTimeout(600);
+    await page.locator(".bn-editor").click();
+    await page.keyboard.type("/drawing");
+    await page.waitForTimeout(500);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    const sheetBox = await page.locator(".drawing-page .drawing-sheet").boundingBox();
+    check(
+      "/drawing makes a drawing: an upright sheet the width of the text",
+      (await page.locator(".drawing-page").count()) === 1 && sheetBox !== null && Math.abs(sheetBox.height / sheetBox.width - 1.4142) < 0.02,
+      JSON.stringify(sheetBox),
+    );
+    /** Draws a line across the sheet of `scope`, from and to fractions of its size. */
+    const drawLine = async (scope, from, to) => {
+      const box = await page.locator(`${scope} .drawing-sheet`).boundingBox();
+      if (!box) return;
+      await page.mouse.move(box.x + box.width * from[0], box.y + box.height * from[1]);
+      await page.mouse.down();
+      for (let i = 1; i <= 8; i++) {
+        const t = i / 8;
+        await page.mouse.move(box.x + box.width * (from[0] + (to[0] - from[0]) * t), box.y + box.height * (from[1] + (to[1] - from[1]) * t));
+      }
+      await page.mouse.up();
+    };
+    const strokesIn = (scope) => page.locator(`${scope} .drawing-sheet path[data-stroke]`).count();
+    const strokeRows = async () => q("SELECT s.id, s.block_id, s.points, s.width, s.erased_at, b.type FROM drawing_strokes s LEFT JOIN blocks b ON b.id = s.block_id ORDER BY s.created_at, s.id");
+    await drawLine(".drawing-page", [0.2, 0.1], [0.8, 0.1]);
+    await drawLine(".drawing-page", [0.2, 0.3], [0.8, 0.3]);
+    await page.waitForTimeout(900);
+    let sr = await strokeRows();
+    check(
+      "a mouse draws on it, and each stroke is a row of its own under the block",
+      (await strokesIn(".drawing-page")) === 2 && sr.length === 2 && sr.every((r) => r.type === "drawing" && r.erased_at === null && r.width === 6 && JSON.parse(r.points).length >= 9),
+      JSON.stringify(sr.map((r) => [r.type, r.width, r.erased_at])),
+    );
+    const expandBox = await page.getByRole("button", { name: "Full screen" }).boundingBox();
+    check("its tools run the sheet's width", expandBox !== null && sheetBox !== null && Math.abs(expandBox.x + expandBox.width - (sheetBox.x + sheetBox.width)) < 2, JSON.stringify([expandBox, sheetBox]));
+    check("drawing selects no text and moves no block", (await page.evaluate(() => String(window.getSelection() ?? "").length)) === 0 && (await page.locator(".drawing-page").count()) === 1);
+    await page.getByRole("button", { name: "Undo" }).click();
+    await page.waitForTimeout(400);
+    sr = await strokeRows();
+    check("undo takes the last stroke away", (await strokesIn(".drawing-page")) === 1 && sr[1]?.erased_at !== null && sr[0]?.erased_at === null);
+    await page.getByRole("button", { name: "Redo" }).click();
+    await page.waitForTimeout(400);
+    sr = await strokeRows();
+    check("redo brings it back", (await strokesIn(".drawing-page")) === 2 && sr.every((r) => r.erased_at === null));
+    await page.getByRole("button", { name: "Eraser" }).click();
+    await drawLine(".drawing-page", [0.5, 0.02], [0.5, 0.18]);
+    await page.waitForTimeout(400);
+    sr = await strokeRows();
+    check("the eraser takes away the stroke it crosses, whole", (await strokesIn(".drawing-page")) === 1 && sr[0]?.erased_at !== null && sr[1]?.erased_at === null);
+    await page.getByRole("button", { name: "Pen, broad" }).click();
+    await page.getByRole("button", { name: "Full screen" }).click();
+    await page.waitForURL(/\/drawing\/blk_/);
+    await page.locator(".drawing-screen .drawing-sheet path[data-stroke]").first().waitFor({ timeout: 5000 });
+    const fullBox = await page.locator(".drawing-screen .drawing-sheet").boundingBox();
+    const viewport = page.viewportSize();
+    check(
+      "full screen is a screen of its own, filling the window, with the strokes",
+      (await strokesIn(".drawing-screen")) === 1 && fullBox !== null && viewport !== null && fullBox.height > viewport.height * 0.8,
+      JSON.stringify(fullBox),
+    );
+    await drawLine(".drawing-screen", [0.2, 0.6], [0.8, 0.7]);
+    await page.waitForTimeout(700);
+    sr = await strokeRows();
+    check("what's drawn there is the same drawing's, in the pen picked", (await strokesIn(".drawing-screen")) === 2 && sr.length === 3 && sr[2]?.width === 12 && sr[2]?.block_id === sr[0]?.block_id);
+    await page.getByRole("button", { name: "Done" }).click();
+    await page.waitForURL((u) => u.href.startsWith(drawingUrl));
+    await page.locator(".drawing-page .drawing-sheet path[data-stroke]").nth(1).waitFor({ timeout: 5000 }).catch(() => undefined);
+    check("Done goes back to the page, which shows it as drawn", page.url().startsWith(drawingUrl) && (await strokesIn(".drawing-page")) === 2, page.url());
+    await page.reload();
+    await page.locator(".drawing-page .drawing-sheet path[data-stroke]").nth(1).waitFor({ timeout: 5000 }).catch(() => undefined);
+    check("and it's kept", (await strokesIn(".drawing-page")) === 2);
+
     // Spec: LIB-23, LIB-24, LIB-27
     await page.setViewportSize({ width: 1200, height: 800 });
     await fetch(`${FAKE}/fake-model`, {

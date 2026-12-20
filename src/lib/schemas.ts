@@ -946,3 +946,18 @@ export const PageChangedRowsSchema = z.array(z.object({ page_id: z.string(), cha
 
 /** Contributions per local day. */
 export const ContributionRowsSchema = z.array(z.object({ day: z.string(), count: z.number() }));
+
+// Spec: DRAW-2
+/** A drawing's strokes (`drawing_strokes`), not erased, in the order drawn. */
+export const StrokeRowsSchema = z.array(z.object({ id: z.string(), block_id: z.string(), points: z.string(), width: z.number() }));
+
+// Spec: DRAW-2
+/** A stroke's points as kept: a flat list of numbers (x, y, pressure, …); a list that isn't one reads as no points. */
+export function parseStrokePoints(text: string): number[] {
+  try {
+    const parsed = z.array(z.number()).safeParse(parseJson(text));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}

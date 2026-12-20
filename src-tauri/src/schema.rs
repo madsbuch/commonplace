@@ -115,6 +115,17 @@ diesel::table! {
 }
 
 diesel::table! {
+    drawing_strokes (id) {
+        id -> Text,
+        block_id -> Text,
+        points -> Text,
+        width -> Double,
+        created_at -> Text,
+        erased_at -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
     institutions (id) {
         id -> Text,
         name -> Text,
@@ -428,6 +439,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     chats,
     device_settings,
     diagnostics,
+    drawing_strokes,
     institutions,
     lean_checks,
     library_embeddings,

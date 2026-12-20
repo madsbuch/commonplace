@@ -1,0 +1,149 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import {
+  did,
+  erasedAlong,
+  flatPoints,
+  isEraserEnd,
+  mayDraw,
+  NO_HISTORY,
+  PEN_WIDTHS,
+  pointsOf,
+  pressureOf,
+  redo,
+  SHEET_RATIO,
+  strokePath,
+  touches,
+  undo,
+  type Stroke,
+} from "../src/lib/drawingModel";
+import { parseJson, parseStrokePoints } from "../src/lib/schemas";
+
+const spec = z
+  .object({ values: z.array(z.object({ id: z.string(), value: z.unknown() })) })
+  .parse(parseJson(readFileSync(join(import.meta.dir, "../.spec/book/blocks/drawing.json"), "utf8")));
+const value = (id: string) => spec.values.find((v) => v.id === id)?.value;
+
+// Spec: DRAW-1, DRAW-3
+describe("a drawing's named values", () => {
+  test("the sheet and the pens follow the spec", () => {
+    expect(SHEET_RATIO).toBe(Number(value("drawing.sheet-ratio")));
+    expect(PEN_WIDTHS.fine).toBe(Number(value("drawing.width-fine")));
+    expect(PEN_WIDTHS.medium).toBe(Number(value("drawing.width-medium")));
+    expect(PEN_WIDTHS.broad).toBe(Number(value("drawing.width-broad")));
+  });
+});
+
+// Spec: DRAW-2
+describe("a stroke as kept", () => {
+  test("points round-trip through the flat list, rounded", () => {
+    const flat = flatPoints([
+      { x: 10.04, y: 20.06, p: 0.5049 },
+      { x: 11, y: 22, p: 1 },
+    ]);
+    expect(flat).toEqual([10, 20.1, 0.5, 11, 22, 1]);
+    expect(pointsOf(flat)).toEqual([
+      { x: 10, y: 20.1, p: 0.5 },
+      { x: 11, y: 22, p: 1 },
+    ]);
+  });
+  test("a trailing part that isn't a whole point is left out", () => {
+    expect(pointsOf([1, 2, 0.5, 3, 4])).toEqual([{ x: 1, y: 2, p: 0.5 }]);
+  });
+  test("points that don't parse are none", () => {
+    expect(parseStrokePoints("[1,2,0.5]")).toEqual([1, 2, 0.5]);
+    expect(parseStrokePoints("not json")).toEqual([]);
+    expect(parseStrokePoints('["a"]')).toEqual([]);
+  });
+});
+
+// Spec: DRAW-3
+describe("drawing a stroke", () => {
+  test("only a pen's pressure counts", () => {
+    expect(pressureOf("mouse", 0.5)).toBe(0.5);
+    expect(pressureOf("touch", 1)).toBe(0.5);
+    expect(pressureOf("pen", 0)).toBe(0.5);
+    expect(pressureOf("pen", 0.9)).toBe(0.9);
+    expect(pressureOf("pen", 0.01)).toBe(0.05);
+  });
+  test("a stroke is a closed path; harder is broader", () => {
+    const line = (p: number) => [0, 1, 2, 3, 4, 5].map((i) => ({ x: 100 + i * 20, y: 100, p }));
+    const soft = strokePath(line(0.2), 6);
+    const hard = strokePath(line(1), 6);
+    expect(soft.startsWith("M")).toBe(true);
+    expect(soft.endsWith("Z")).toBe(true);
+    const spread = (d: string) => {
+      const ys = [...d.matchAll(/-?\d+(?:\.\d+)?/g)].map((m) => Number(m[0])).filter((_, i) => i % 2 === 1);
+      return Math.max(...ys) - Math.min(...ys);
+    };
+    expect(spread(hard)).toBeGreaterThan(spread(soft));
+    expect(strokePath([], 6)).toBe("");
+  });
+});
+
+// Spec: DRAW-4
+describe("the eraser", () => {
+  const s = (id: string, pts: [number, number][]): Stroke => ({ id, width: 6, points: pts.map(([x, y]) => ({ x, y, p: 0.5 })) });
+  const a = s("a", [
+    [0, 0],
+    [100, 0],
+  ]);
+  const b = s("b", [
+    [0, 200],
+    [100, 200],
+  ]);
+  test("touches a stroke near its line, its breadth included", () => {
+    expect(touches(a, { x: 50, y: 15 })).toBe(true);
+    expect(touches(a, { x: 50, y: 30 })).toBe(false);
+    expect(touches(s("dot", [[10, 10]]), { x: 20, y: 10 })).toBe(true);
+  });
+  test("a quick move takes every stroke it crossed", () => {
+    expect(erasedAlong([a, b], { x: 50, y: -100 }, { x: 50, y: 300 })).toEqual(["a", "b"]);
+    expect(erasedAlong([a, b], { x: 200, y: -100 }, { x: 200, y: 300 })).toEqual([]);
+  });
+  test("a stylus's eraser end erases", () => {
+    expect(isEraserEnd("pen", 5, 32)).toBe(true);
+    expect(isEraserEnd("pen", -1, 32)).toBe(true);
+    expect(isEraserEnd("pen", 0, 1)).toBe(false);
+    expect(isEraserEnd("mouse", 5, 32)).toBe(false);
+  });
+});
+
+// Spec: DRAW-5
+describe("undo and redo", () => {
+  test("undoing a stroke erases it, redoing brings it back", () => {
+    const h = did(NO_HISTORY, { kind: "drew", id: "s1" });
+    const u = undo(h);
+    expect(u?.effect).toEqual({ erase: ["s1"], restore: [] });
+    const r = u ? redo(u.history) : null;
+    expect(r?.effect).toEqual({ erase: [], restore: ["s1"] });
+    expect(r?.history.done).toHaveLength(1);
+  });
+  test("undoing an erasing brings the strokes back", () => {
+    const h = did(NO_HISTORY, { kind: "erased", ids: ["a", "b"] });
+    expect(undo(h)?.effect).toEqual({ erase: [], restore: ["a", "b"] });
+  });
+  test("a new step drops what was undone", () => {
+    const u = undo(did(NO_HISTORY, { kind: "drew", id: "s1" }));
+    const h = u ? did(u.history, { kind: "drew", id: "s2" }) : NO_HISTORY;
+    expect(h.undone).toEqual([]);
+    expect(redo(h)).toBeNull();
+    expect(undo(NO_HISTORY)).toBeNull();
+  });
+});
+
+// Spec: DRAW-6
+describe("who draws", () => {
+  test("in a page a stylus or mouse draws, a finger scrolls", () => {
+    expect(mayDraw("pen", "page", false)).toBe(true);
+    expect(mayDraw("mouse", "page", false)).toBe(true);
+    expect(mayDraw("touch", "page", false)).toBe(false);
+  });
+  test("full screen a finger draws until a stylus has", () => {
+    expect(mayDraw("touch", "full", false)).toBe(true);
+    expect(mayDraw("touch", "full", true)).toBe(false);
+    expect(mayDraw("pen", "full", true)).toBe(true);
+  });
+});

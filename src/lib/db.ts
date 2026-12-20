@@ -195,6 +195,11 @@ export type StoreRequest =
   | { op: "move_pin"; id: string; position: string }
   | { op: "pages_changed"; pageIds: string[] }
   | { op: "contributions" }
+  // Drawings
+  | { op: "strokes"; blockId: string }
+  | { op: "add_stroke"; stroke: { id: string; blockId: string; points: string; width: number; createdAt: string } }
+  | { op: "erase_strokes"; ids: string[]; at: string }
+  | { op: "unerase_strokes"; ids: string[] }
   // Library search and indexing
   | { op: "save_library_text"; itemId: string; pages: string; at: string }
   | { op: "library_text"; itemId: string }
