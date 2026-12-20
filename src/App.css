@@ -5670,3 +5670,45 @@ a.settings-row:hover {
 :root[data-theme="eink"] .drawing-paper {
   stroke: var(--fg);
 }
+/* Spec: DRAW-6 — tapped with a pen or a finger, the tools are a fingertip
+   wide, as is everything on an e-ink tablet. */
+@media (pointer: coarse) {
+  .drawing-tools {
+    gap: 6px;
+  }
+  .drawing-tool {
+    width: 48px;
+    height: 48px;
+    border-radius: 10px;
+  }
+  .drawing-tool svg {
+    width: 26px;
+    height: 26px;
+  }
+  .drawing-pen-dot {
+    transform: scale(1.5);
+  }
+  .drawing-done {
+    padding: 12px 22px;
+    font-size: 17px;
+  }
+}
+:root[data-theme="eink"] .drawing-tools {
+  gap: 6px;
+}
+:root[data-theme="eink"] .drawing-tool {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+}
+:root[data-theme="eink"] .drawing-tool svg {
+  width: 26px;
+  height: 26px;
+}
+:root[data-theme="eink"] .drawing-pen-dot {
+  transform: scale(1.5);
+}
+:root[data-theme="eink"] .drawing-done {
+  padding: 12px 22px;
+  font-size: 17px;
+}
