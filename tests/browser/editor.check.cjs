@@ -596,6 +596,30 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("checking the connection says what's in the way, and why", checked.includes("macOS is keeping Commonplace off the local network") && checked.includes("No route to host"), checked.slice(0, 300));
     check("and leads to the setting that allows it", await page.locator(".sync-check").getByRole("button", { name: "Open Local Network settings" }).isVisible());
 
+    // Spec: SYN-29
+    // A sync moving rows shows beside the device it syncs with, and in the sidebar.
+    const moving = {
+      peerId: "dev_phone",
+      peerName: "Pocket phone",
+      direction: "receiving",
+      received: { rows: 120, bytes: 14_890_000 },
+      sent: { rows: 0, bytes: 0 },
+      rowsLeft: 300,
+      message: { done: 12 * 1024 * 1024, total: 48 * 1024 * 1024 },
+    };
+    await fetch(`${FAKE}/fake-transfer`, { method: "POST", body: JSON.stringify({ transfer: moving }) });
+    await page.goto(APP + "/settings/sync");
+    const transferShown = await page.locator(".sync-transfer").waitFor({ timeout: 5000 }).then(() => true, () => false);
+    const transferText = transferShown ? await page.locator(".sync-transfer").innerText() : "";
+    check(
+      "a sync moving rows says which way, how much, and how far along a large file is",
+      transferText.includes("Receiving · 120 changes, 14 MB · about 300 left") && transferText.includes("Large file: 12 MB of 48 MB"),
+      transferText,
+    );
+    const sidebarSync = await page.locator(".sidebar-sync").innerText();
+    check("and the sidebar says so while it lasts", sidebarSync.includes("Receiving from Pocket phone · 14 MB"), sidebarSync);
+    await fetch(`${FAKE}/fake-transfer`, { method: "POST", body: JSON.stringify({ transfer: null }) });
+
     // Spec: APP-10, APP-11, LIB-22
     await page.goto(`${APP}/library/${tocItem.id}#page=3`);
     await page.waitForTimeout(2500);

@@ -81,7 +81,7 @@ async fn sync_pair(a: &Device, b: &Device) -> (ApplyStats, ApplyStats) {
 async fn pull_some(into: &Device, from: &Device, batches: usize, rows: i64) {
     for _ in 0..batches {
         let since = engine::pulled_from(&into.pool, &from.id).await.unwrap();
-        let batch = engine::export(&from.pool, since, &into.id, rows, 1024).await.unwrap();
+        let batch = engine::export(&from.pool, since, &into.id, rows, 1024, false).await.unwrap();
         engine::apply(&into.pool, &from.id, &batch).await.unwrap();
         if batch.done {
             break;
@@ -604,7 +604,7 @@ async fn an_interrupted_pull_resumes_where_it_stopped() {
 async fn applying_the_same_batch_twice_changes_nothing() {
     let (a, b) = (device().await, device().await);
     exec(&a.pool, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m', 'paragraph', 'a0', 'Draft', 'now', 'now')").await;
-    let batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20).await.unwrap();
+    let batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20, false).await.unwrap();
     engine::apply(&b.pool, &a.id, &batch).await.unwrap();
     let before = dump(&b.pool).await;
     let again = engine::apply(&b.pool, &a.id, &batch).await.unwrap();
@@ -617,7 +617,7 @@ async fn applying_the_same_batch_twice_changes_nothing() {
 async fn a_bad_batch_changes_nothing_at_all() {
     let (a, b) = (device().await, device().await);
     exec(&a.pool, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m', 'paragraph', 'a0', 'Draft', 'now', 'now')").await;
-    let mut batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20).await.unwrap();
+    let mut batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20, false).await.unwrap();
     let before = dump(&b.pool).await;
     // A change for a table that isn't synced, at the end of an otherwise good batch.
     let mut evil = batch.changes[0].clone();
@@ -634,7 +634,7 @@ async fn a_bad_batch_changes_nothing_at_all() {
 async fn a_change_with_unknown_columns_is_refused() {
     let (a, b) = (device().await, device().await);
     exec(&a.pool, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m', 'paragraph', 'a0', 'Draft', 'now', 'now')").await;
-    let mut batch: Batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20).await.unwrap();
+    let mut batch: Batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20, false).await.unwrap();
     let c = batch.changes.iter_mut().find(|c| c.tbl == "blocks").unwrap();
     c.data.as_mut().unwrap().push(("evil".into(), engine::Value::Text("x".into())));
     assert!(engine::apply(&b.pool, &a.id, &batch).await.is_err());
@@ -708,7 +708,7 @@ async fn the_digest_notices_any_difference() {
 async fn a_peer_with_a_clock_years_ahead_cannot_drag_ours_along() {
     let (a, b) = (device().await, device().await);
     exec(&a.pool, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m', 'paragraph', 'a0', 'Draft', 'now', 'now')").await;
-    let mut batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20).await.unwrap();
+    let mut batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20, false).await.unwrap();
     for c in &mut batch.changes {
         c.hlc = "9999999999999.000000".into();
     }
@@ -733,7 +733,7 @@ async fn malformed_clock_values_are_refused() {
     let (a, b) = (device().await, device().await);
     exec(&a.pool, "INSERT INTO blocks (id, type, position, content, created_at, updated_at) VALUES ('m', 'paragraph', 'a0', 'Draft', 'now', 'now')").await;
     for bad in ["1.2", "99999999999999.000000", "0000000000001.0000001", "000000000000a.000000"] {
-        let mut batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20).await.unwrap();
+        let mut batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20, false).await.unwrap();
         batch.changes[0].hlc = bad.into();
         assert!(engine::apply(&b.pool, &a.id, &batch).await.is_err(), "{bad} accepted");
     }
@@ -758,7 +758,7 @@ async fn a_revocation_cannot_be_deleted_by_a_peer() {
     exec(&a.pool, "INSERT INTO book_revocations (public_key, device_id, revoked_at) VALUES ('cc', 'lost', 'now')").await;
     sync_pair(&a, &b).await;
     // A modified client claims a newer deletion of it.
-    let mut batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20).await.unwrap();
+    let mut batch = engine::export(&a.pool, 0, &b.id, 100, 1 << 20, false).await.unwrap();
     let c = batch.changes.iter_mut().find(|c| c.tbl == "book_revocations").unwrap();
     c.deleted = true;
     c.data = None;
@@ -769,4 +769,58 @@ async fn a_revocation_cannot_be_deleted_by_a_peer() {
     engine::apply(&b.pool, &a.id, &batch).await.unwrap();
     let n: i64 = b.pool.scalar("SELECT count(*) FROM book_revocations", &[]).unwrap();
     assert_eq!(n, 1);
+}
+
+// Spec: SYN-28
+#[tokio::test]
+async fn a_large_row_is_sent_only_to_a_device_that_lacks_it() {
+    let (a, b, c) = (device().await, device().await, device().await);
+    let large = "x".repeat(engine::LARGE_ROW + 10);
+    exec(&a.pool, &insert_block("big", None, &large)).await;
+    exec(&a.pool, &insert_block("small", None, "Tea")).await;
+    // B and C both take everything from A.
+    engine::pull_all(&b.pool, &a.pool, 100, 1 << 20).await.unwrap();
+    engine::pull_all(&c.pool, &a.pool, 100, 1 << 20).await.unwrap();
+
+    // B passes A's rows on to C: the large one as its version alone, which C holds.
+    let batch = engine::export(&b.pool, 0, &c.id, 100, 1 << 20, true).await.unwrap();
+    let big = batch.changes.iter().find(|ch| ch.pk == "big").unwrap();
+    assert_eq!((big.data.is_none(), big.deleted), (true, false));
+    assert!(big.held_back.unwrap() as usize >= engine::LARGE_ROW);
+    let small = batch.changes.iter().find(|ch| ch.pk == "small").unwrap();
+    assert!(small.data.is_some() && small.held_back.is_none());
+    let held: Vec<_> = batch.changes.iter().filter(|ch| ch.held_back.is_some()).cloned().collect();
+    assert!(engine::lacking(&c.pool, &held).await.unwrap().is_empty());
+    // Without asking for it, a held-back row can't be applied.
+    assert!(engine::apply(&c.pool, &b.id, &batch).await.is_err());
+
+    // A changes it: B has the new version, C doesn't, so C asks for it.
+    exec(&a.pool, &format!("UPDATE blocks SET content = '{large}y' WHERE id = 'big'")).await;
+    engine::pull_all(&b.pool, &a.pool, 100, 1 << 20).await.unwrap();
+    let since = engine::pulled_from(&c.pool, &b.id).await.unwrap();
+    let batch = engine::export(&b.pool, since, &c.id, 100, 1 << 20, true).await.unwrap();
+    let held: Vec<_> = batch.changes.iter().filter(|ch| ch.held_back.is_some()).cloned().collect();
+    let wanted = engine::lacking(&c.pool, &held).await.unwrap();
+    assert_eq!(wanted, vec![("blocks".to_string(), "big".to_string())]);
+    let (rows, answered) = engine::current(&b.pool, wanted, 1 << 20).await.unwrap();
+    assert_eq!((rows.len(), answered), (1, 1));
+    engine::apply(&c.pool, &b.id, &Batch { changes: rows, upto: 0, done: false, left: None }).await.unwrap();
+    assert_eq!(dump(&b.pool).await.get("blocks"), dump(&c.pool).await.get("blocks"));
+
+    // A row the far side no longer has is answered by leaving it out; and
+    // an answer stops once it holds enough.
+    let keys = vec![("blocks".into(), "gone".into()), ("blocks".into(), "small".into()), ("blocks".into(), "big".into())];
+    let (rows, answered) = engine::current(&b.pool, keys, 1).await.unwrap();
+    assert_eq!((rows.len(), answered), (1, 2));
+    assert_eq!(rows[0].pk, "small");
+}
+
+#[tokio::test]
+async fn a_batch_says_about_how_much_is_left() {
+    let (a, b) = (device().await, device().await);
+    for i in 0..10 {
+        exec(&a.pool, &insert_block(&format!("b{i}"), None, "Tea")).await;
+    }
+    let batch = engine::export(&a.pool, 0, &b.id, 4, 1 << 20, true).await.unwrap();
+    assert_eq!(batch.left, Some(6));
 }

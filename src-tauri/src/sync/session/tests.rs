@@ -486,7 +486,8 @@ async fn an_idle_sync_skips_the_full_comparison_only_when_it_is_safe() {
 
 #[test]
 fn a_hello_from_an_older_version_never_skips() {
-    // An older app's hello has no skips_idle_digest: it reads as false.
+    // An older app's hello has no skips_idle_digest (nor asks for large
+    // rows): they read as false.
     let old = Hello {
         protocol: PROTOCOL,
         device_id: "d".into(),
@@ -497,6 +498,7 @@ fn a_hello_from_an_older_version_never_skips() {
         epoch: "e".into(),
         build: String::new(),
         skips_idle_digest: false,
+        asks_for_large_rows: false,
     };
     #[derive(serde::Serialize)]
     struct OldHello<'a> {
@@ -674,4 +676,46 @@ async fn a_device_asking_to_join_keeps_its_data_unless_the_author_agreed_to_repl
     assert_same(&book.pool, &asker.device.pool).await;
     let copy = crate::db::Db::open_as_is(std::path::Path::new(&backup.expect("a copy"))).unwrap();
     assert_eq!(count(&copy, "SELECT count(*) FROM blocks WHERE id = 'mine'").await, 1);
+}
+
+/// The most bytes each device received in one sync, as the progress meter told it.
+static RECEIVED: Mutex<std::collections::BTreeMap<String, u64>> = Mutex::new(std::collections::BTreeMap::new());
+
+// Spec: SYN-28, SYN-29
+#[tokio::test]
+async fn a_large_row_passed_on_by_another_device_is_not_sent_again() {
+    crate::sync::progress::listen(|device, t| {
+        if let Some(t) = t {
+            let mut r = RECEIVED.lock().unwrap();
+            let e = r.entry(device.to_string()).or_insert(0);
+            *e = (*e).max(t.received.bytes);
+        }
+    });
+    let a = host().await;
+    with_some_data(&a.device.pool).await;
+    let b = host().await;
+    join(&b.device.pool, &offer_from(&a).await, &[], false).await.unwrap();
+    let c = device().await;
+    let joined = join(&c.pool, &offer_from(&a).await, &[], false).await.unwrap();
+    assert!(joined.complete);
+    // C took the 5 MB block from A, whole.
+    let c_id = identity(&c.pool).await.unwrap().device_id;
+    assert!(RECEIVED.lock().unwrap().get(&c_id).copied().unwrap_or(0) > 5_000_000);
+    RECEIVED.lock().unwrap().remove(&c_id);
+
+    // B learns of C from A; then it offers C everything it took from A: the
+    // large block as its version alone.
+    sync_now(&b.device.pool, a.addr).await.unwrap();
+    let o = sync_now(&c.pool, b.addr).await.unwrap();
+    assert!(o.complete, "{:?}", o.differences);
+    let again = RECEIVED.lock().unwrap().get(&c_id).copied().unwrap_or(0);
+    assert!(again > 0 && again < 1_000_000, "received {again} bytes");
+    assert_same(&b.device.pool, &c.pool).await;
+
+    // A new version of it reaches C through B, whole.
+    exec(&a.device.pool, &format!("UPDATE blocks SET content = '{}' WHERE id = 'long'", "y".repeat(2_000_000))).await;
+    sync_now(&b.device.pool, a.addr).await.unwrap();
+    let o = sync_now(&c.pool, b.addr).await.unwrap();
+    assert!(o.complete, "{:?}", o.differences);
+    assert_same(&a.device.pool, &c.pool).await;
 }

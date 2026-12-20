@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
-import { getSyncStatus, lastSyncLine, onSyncStatus, type SyncStatus } from "../lib/sync";
+import { getSyncStatus, lastSyncLine, onSyncStatus, transferSidebarLine, type SyncStatus } from "../lib/sync";
 import { SyncIcon } from "./Icons";
+import { useTransfer } from "./SyncTransfer";
 
-// Spec: SYN-26
-/** The sidebar's line on when this device last synced; opens Settings → Sync. */
+// Spec: SYN-26, SYN-29
+/**
+ * The sidebar's line on when this device last synced, or, while a sync moves
+ * rows, which way and how much; opens Settings → Sync.
+ */
 export function LastSync() {
   const [status, setStatus] = useState<SyncStatus | null>(null);
+  const transfer = useTransfer();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     let live = true;
@@ -32,7 +37,7 @@ export function LastSync() {
   return (
     <NavLink to="/settings/sync" end className="sidebar-sync">
       <SyncIcon />
-      {lastSyncLine(status, now)}
+      {transfer ? transferSidebarLine(transfer) : lastSyncLine(status, now)}
     </NavLink>
   );
 }

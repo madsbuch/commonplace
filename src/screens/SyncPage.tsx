@@ -27,7 +27,8 @@ import {
   setDeviceName,
   syncNow,
 } from "../lib/sync";
-import type { CheckReport, SyncDevice, SyncStatus } from "../lib/sync";
+import type { CheckReport, SyncDevice, SyncStatus, Transfer } from "../lib/sync";
+import { TransferProgress, useTransfer } from "../components/SyncTransfer";
 import { detailsOf, messageOf, note, useNotedProblem } from "../lib/diagnostics";
 import { einkShown } from "../lib/theme";
 
@@ -117,10 +118,10 @@ async function qrImage(code: string): Promise<string> {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-function DeviceRow({ d, onRemove }: { d: SyncDevice; onRemove: (d: SyncDevice) => void }) {
+function DeviceRow({ d, transfer, onRemove }: { d: SyncDevice; transfer: Transfer | null; onRemove: (d: SyncDevice) => void }) {
   return (
     <Group justify="space-between" wrap="nowrap">
-      <div>
+      <div className="sync-device">
         <Text fw={500}>
           {d.name}{" "}
           <Text span c="dimmed" size="sm">
@@ -132,6 +133,8 @@ function DeviceRow({ d, onRemove }: { d: SyncDevice; onRemove: (d: SyncDevice) =
             ? `Synced ${ago(d.lastSyncAt)}${d.complete ? " · identical" : " · not identical yet"}`
             : "Not synced yet"}
         </Text>
+        {/* Spec: SYN-29 */}
+        {transfer?.peerId === d.id && <TransferProgress transfer={transfer} />}
       </div>
       {/* Spec: APP-12 */}
       <MoreMenu label={`More for ${d.name}`} actions={[{ label: "Remove from the book", danger: true, onClick: () => onRemove(d) }]} />
@@ -166,6 +169,8 @@ function Confirm(props: { text: string; confirmLabel: string; onConfirm: () => v
  */
 export default function SyncPage() {
   const [status, setStatus] = useState<SyncStatus | null>(null);
+  // Spec: SYN-29
+  const transfer = useTransfer();
   // Spec: DIAG-1
   const [error, setError] = useNotedProblem("sync");
   // Spec: tandem.SYN-23
@@ -496,8 +501,15 @@ export default function SyncPage() {
                       onCancel={() => setRemoving(null)}
                     />
                   ) : (
-                    <DeviceRow key={d.id} d={d} onRemove={setRemoving} />
+                    <DeviceRow key={d.id} d={d} transfer={transfer} onRemove={setRemoving} />
                   ),
+                )}
+                {/* A device not listed yet: one joining now. */}
+                {transfer && !others.some((d) => d.id === transfer.peerId) && (
+                  <div>
+                    <Text fw={500}>{transfer.peerName}</Text>
+                    <TransferProgress transfer={transfer} />
+                  </div>
                 )}
               </Stack>
             </Paper>

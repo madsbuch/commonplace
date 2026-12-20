@@ -1,8 +1,9 @@
 //! Sync as the app runs it: listening for the book's other devices,
 //! answering discovery, syncing soon after every change (and every minute
 //! regardless), the computer's daily snapshots, and the commands the Sync
-//! page calls. Events tell the frontend when data arrived (`sync-changed`)
-//! and when the status moved (`sync-status`).
+//! page calls. Events tell the frontend when data arrived (`sync-changed`),
+//! when the status moved (`sync-status`) and how a sync moving rows gets on
+//! (`sync-progress`).
 
 use crate::diagnostics::{self, Level};
 use super::discovery;
@@ -142,6 +143,13 @@ impl SyncService {
         }
         let _ = self.pool.set(pool.clone());
         session::identity(&pool).await?;
+
+        // Spec: SYN-29
+        // How a sync moving rows gets on, as it goes; `None` once it ended.
+        let app_for_progress = app.clone();
+        super::progress::listen(move |_, transfer| {
+            let _ = app_for_progress.emit("sync-progress", transfer);
+        });
 
         // Incoming connections.
         let (svc, app2) = (self.clone(), app.clone());
@@ -668,6 +676,8 @@ pub struct Status {
     pub asking: bool,
     /// How the join it asked for went, once it has ended.
     pub asked: Option<Asked>,
+    /// The sync under way, while it moves rows (SYN-29).
+    pub transfer: Option<super::progress::Transfer>,
     #[serde(flatten)]
     pub activity: Activity,
 }
@@ -731,6 +741,7 @@ pub async fn status(pool: &Db, svc: &SyncService) -> Result<Status, String> {
             complete: complete == Some(1),
         })
         .collect();
+    let transfer = super::progress::current(&me.device_id);
     Ok(Status {
         device_id: me.device_id,
         name: me.name,
@@ -745,6 +756,7 @@ pub async fn status(pool: &Db, svc: &SyncService) -> Result<Status, String> {
             Ok((outcome, backup)) => Asked { joined: Some(JoinResult { outcome, backup }), error: None },
             Err(e) => Asked { joined: None, error: Some(e) },
         }),
+        transfer,
         activity: svc.activity(),
     })
 }

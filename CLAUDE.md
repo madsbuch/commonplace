@@ -214,6 +214,26 @@ The book syncs peer to peer over the local network, as Tally does
   other (`LastSync`, `lastSyncLine` in `src/lib/sync.ts`; SYN-26), and opens
   Settings → Sync. Not "syncing now": a round runs every minute whether or
   not a device answers.
+- Every device syncs with every other (a full mesh: each round tries each
+  of the book's devices, one sync at a time), and passes on what it took in
+  from others. So a large row isn't sent whole to a device that has it
+  already (SYN-28): to a peer whose `Hello` says `asks_for_large_rows`, a
+  row of `engine::LARGE_ROW` (`sync.large-row`, 64 KB) or more goes in its
+  batch as its version alone (`Change::held_back`, its size); the puller
+  asks for those it lacks (`engine::lacking`: neither that version nor a
+  later one) with `Want`, gets them in `Rows` (`engine::current`, a batch's
+  worth at a time) and applies them without moving its cursor, then the
+  batch. Older versions get every row whole.
+- A sync that moves rows shows how it gets on (SYN-29;
+  `src-tauri/src/sync/progress.rs`): the channel tells its `Meter` of every
+  chunk (a message's total is in its first), the session of each batch's
+  rows and `Batch::left`; the service emits `sync-progress` (at most every
+  250 ms, `null` when it ends) and puts it in the status (`transfer`). The
+  Sync page shows it under the device (`TransferProgress`,
+  `src/components/SyncTransfer.tsx`; a bar for a large file), the sidebar
+  line says "Receiving from …" meanwhile. Idle syncs never show. The fake
+  Tauri layer takes one from `/fake-transfer` (it has no events: the screens
+  read it from the status).
 - `src/lib/syncBoot.ts` (imported by `main.tsx`) checks the database's
   instance before anything writes, starts sync, and refreshes the screens
   when another device's data arrives.

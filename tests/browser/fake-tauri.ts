@@ -202,6 +202,11 @@ let offerShown = false;
 let askShown: { replace: boolean } | null = null;
 let asked: { joined: unknown; error: string | null } | null = null;
 const letIns: string[] = [];
+// Spec: SYN-29
+// A sync moving rows, as the checks set it (`/fake-transfer`), with the
+// device it syncs with listed beside this one meanwhile.
+let transfer: unknown = null;
+const TransferPeer = z.object({ peerId: z.string(), peerName: z.string() });
 // Spec: VOICE-1, VOICE-4
 // Voice notes as Rust keeps them: what each recording under way has been
 // handed, and whether the speech model is "here" (the checks download it).
@@ -422,12 +427,18 @@ if (import.meta.main) {
     name: "This computer",
     platform: "linux",
     inBook: true,
-    devices: [{ id: "dev_this", name: "This computer", platform: "linux", isSelf: true, lastSyncAt: null, lastCompleteAt: null, complete: false }],
+    devices: [
+      { id: "dev_this", name: "This computer", platform: "linux", isSelf: true, lastSyncAt: null, lastCompleteAt: null, complete: false },
+      ...[TransferPeer.safeParse(transfer)].flatMap((t) =>
+        t.success ? [{ id: t.data.peerId, name: t.data.peerName, platform: "android", isSelf: false, lastSyncAt: null, lastCompleteAt: null, complete: false }] : [],
+      ),
+    ],
     canJoin: blocks === 0,
     held: blocks === 0 ? [] : [{ table: "blocks", rows: blocks }],
     offerActive: offerShown,
     asking: askShown !== null,
     asked,
+    transfer,
     syncing: false,
     lastError: null,
     lastRoundAt: null,
@@ -483,6 +494,10 @@ if (import.meta.main) {
       if (url.pathname === "/fake-eink") {
         const body: unknown = await req.json();
         einkDevice = typeof body === "object" && body !== null && "eink" in body && body.eink === true;
+        return Response.json({ ok: true }, { headers: cors });
+      }
+      if (url.pathname === "/fake-transfer") {
+        transfer = z.object({ transfer: z.unknown() }).parse(await req.json()).transfer ?? null;
         return Response.json({ ok: true }, { headers: cors });
       }
       if (url.pathname === "/fake-share") {

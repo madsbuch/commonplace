@@ -5511,3 +5511,20 @@ a.settings-row:hover {
   text-overflow: ellipsis;
   min-width: 0;
 }
+
+/* Spec: SYN-29 */
+/* A sync moving rows, under the device it syncs with. */
+.sync-transfer {
+  margin-top: 4px;
+}
+.sync-transfer .progress-bar {
+  margin: 4px 0 2px;
+  max-width: 280px;
+}
+:root[data-theme="eink"] .sync-transfer .progress-bar {
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--fg);
+}
+:root[data-theme="eink"] .sync-transfer .progress-bar > div {
+  background: var(--fg);
+}

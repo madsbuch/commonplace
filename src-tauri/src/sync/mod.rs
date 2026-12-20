@@ -2,6 +2,7 @@
 //!
 //! - `engine`: what changed, and how a device takes in a peer's changes.
 //! - `wire`: the encrypted channel between two devices (Noise over TCP).
+//! - `progress`: how far the sync under way has got, for the Sync page.
 //! - `session`: one sync between two devices, pairing included.
 //! - `discovery`: finding the book's other devices on the local network.
 //! - `service`: the app's side — Tauri commands, the background loop.
@@ -13,6 +14,7 @@ pub mod background;
 pub mod check;
 pub mod discovery;
 pub mod engine;
+pub mod progress;
 pub mod instance;
 pub mod service;
 pub mod session;

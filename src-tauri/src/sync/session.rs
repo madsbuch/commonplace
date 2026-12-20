@@ -8,6 +8,8 @@
 //!          ◀─────────────────────────── Hello  schema, a key the book knows
 //!   Pull{since} ──────────────────────▶
 //!          ◀─────────────────────────── Batch  …until the batch says done
+//!   Want{rows} ───────────────────────▶        large rows it lacks (SYN-28)
+//!          ◀─────────────────────────── Rows   …until it has them all
 //!   YourTurn ─────────────────────────▶
 //!          ◀─────────────────────────── Pull{since}
 //!   Batch ────────────────────────────▶        …until done
@@ -31,7 +33,8 @@
 //! it, and the sync brings everything over, on the connection the book's
 //! device opened.
 
-use super::engine::{self, ApplyStats, Batch, Digest};
+use super::engine::{self, ApplyStats, Batch, Digest, RowKey};
+use super::progress::{Direction, Meter};
 use super::wire::{self, Channel, PURPOSE_INVITE, PURPOSE_PAIR, PURPOSE_SYNC};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -85,6 +88,10 @@ pub struct Hello {
     /// then always get the full comparison).
     #[serde(default)]
     pub skips_idle_digest: bool,
+    /// Takes large rows held back and asks for those it lacks (SYN-28;
+    /// absent from older versions, which are sent every row whole).
+    #[serde(default)]
+    pub asks_for_large_rows: bool,
 }
 
 /// What kind of build this is, for [`Hello::build`].
@@ -118,6 +125,11 @@ pub enum Msg {
     Seen { pulled_from_you: i64, last_epoch: Option<String> },
     Pull { since: i64 },
     Batch(Batch),
+    /// The large rows of a batch that this device lacks (SYN-28).
+    Want { rows: Vec<RowKey> },
+    /// Their current versions, as many as fit a batch: `answered` of the rows
+    /// wanted, from the first (one it no longer has is left out).
+    Rows { changes: Vec<engine::Change>, answered: usize },
     YourTurn,
     Finished,
     Digest(Digest),
@@ -180,6 +192,7 @@ async fn hello(pool: &Db, me: &Identity) -> Result<Hello> {
         epoch: current_epoch(pool).await?,
         build: build_kind().into(),
         skips_idle_digest: true,
+        asks_for_large_rows: true,
     })
 }
 
@@ -373,19 +386,39 @@ async fn expect(ch: &mut Channel) -> Result<Msg> {
 
 /// Pulls from the far side until it says it's done.
 async fn pull(ch: &mut Channel, pool: &Db, peer: &str) -> Result<Received> {
+    if let Some(m) = &ch.meter {
+        m.phase(Direction::Receiving);
+    }
     let mut got = Received::default();
     loop {
         let since = engine::pulled_from(pool, peer).await?;
         ch.send(&Msg::Pull { since }).await?;
-        let Msg::Batch(batch) = expect(ch).await? else {
+        let Msg::Batch(mut batch) = expect(ch).await? else {
             return Err("expected a batch".into());
         };
-        match engine::apply(pool, peer, &batch).await {
-            Ok(s) => got.add(s),
-            Err(e) => {
-                let _ = ch.send(&Msg::Refused { reason: format!("couldn't apply: {e}") }).await;
-                return Err(e);
+        let moved = batch.changes.len() as u64;
+        // Spec: SYN-28
+        // Large rows come as their versions alone: those this device lacks
+        // are asked for, and taken in first, without moving the cursor, so a
+        // sync cut short meanwhile asks again next time.
+        let (offered, whole): (Vec<_>, Vec<_>) = batch.changes.drain(..).partition(|c| c.held_back.is_some());
+        batch.changes = whole;
+        let mut wanted = engine::lacking(pool, &offered).await?;
+        while !wanted.is_empty() {
+            ch.send(&Msg::Want { rows: wanted.clone() }).await?;
+            let Msg::Rows { changes, answered } = expect(ch).await? else {
+                return Err("expected the rows asked for".into());
+            };
+            if answered == 0 || answered > wanted.len() || changes.iter().any(|c| c.held_back.is_some()) {
+                return Err("the rows asked for came back wrong".into());
             }
+            wanted.drain(..answered);
+            let fetched = Batch { changes, upto: since, done: false, left: None };
+            got.add(applied(ch, engine::apply(pool, peer, &fetched).await).await?);
+        }
+        got.add(applied(ch, engine::apply(pool, peer, &batch).await).await?);
+        if let Some(m) = &ch.meter {
+            m.rows(Direction::Receiving, moved, batch.left.map(|l| l.max(0) as u64));
         }
         if batch.done {
             return Ok(got);
@@ -393,20 +426,60 @@ async fn pull(ch: &mut Channel, pool: &Db, peer: &str) -> Result<Received> {
     }
 }
 
+/// What applying took in; when it failed, the far side is told why first.
+async fn applied(ch: &mut Channel, r: Result<ApplyStats>) -> Result<ApplyStats> {
+    if let Err(e) = &r {
+        let _ = ch.send(&Msg::Refused { reason: format!("couldn't apply: {e}") }).await;
+    }
+    r
+}
+
 /// Answers the far side's pulls until it hands the turn back with `end`.
-/// Returns how many changes it sent.
-async fn serve_pulls(ch: &mut Channel, pool: &Db, peer: &str, end: &Msg) -> Result<usize> {
+/// Returns how many changes it sent. Large rows are held back for a peer
+/// that asks for the ones it lacks (SYN-28).
+async fn serve_pulls(ch: &mut Channel, pool: &Db, peer: &str, end: &Msg, hold_back: bool) -> Result<usize> {
+    if let Some(m) = &ch.meter {
+        m.phase(Direction::Sending);
+    }
     let mut sent = 0;
     loop {
         match expect(ch).await? {
             Msg::Pull { since } => {
-                let batch = engine::export(pool, since, peer, BATCH_ROWS, BATCH_BYTES).await?;
-                sent += batch.changes.len();
+                let batch = engine::export(pool, since, peer, BATCH_ROWS, BATCH_BYTES, hold_back).await?;
+                let (n, left) = (batch.changes.len(), batch.left);
+                sent += n;
                 ch.send(&Msg::Batch(batch)).await?;
+                if let Some(m) = &ch.meter {
+                    m.rows(Direction::Sending, n as u64, left.map(|l| l.max(0) as u64));
+                }
+            }
+            // Spec: SYN-28
+            Msg::Want { rows } if hold_back && !rows.is_empty() => {
+                let (changes, answered) = engine::current(pool, rows, BATCH_BYTES).await?;
+                ch.send(&Msg::Rows { changes, answered }).await?;
             }
             m if &m == end => return Ok(sent),
-            other => return Err(format!("unexpected message: {other:?}")),
+            other => return Err(format!("unexpected message: {}", kind(&other))),
         }
+    }
+}
+
+/// A message's kind, for an error (never its rows).
+fn kind(m: &Msg) -> &'static str {
+    match m {
+        Msg::Hello(_) => "Hello",
+        Msg::Join { .. } => "Join",
+        Msg::Welcome { .. } => "Welcome",
+        Msg::Seen { .. } => "Seen",
+        Msg::Pull { .. } => "Pull",
+        Msg::Batch(_) => "Batch",
+        Msg::Want { .. } => "Want",
+        Msg::Rows { .. } => "Rows",
+        Msg::YourTurn => "YourTurn",
+        Msg::Finished => "Finished",
+        Msg::Digest(_) => "Digest",
+        Msg::SkipDigest => "SkipDigest",
+        Msg::Refused { .. } => "Refused",
     }
 }
 
@@ -431,6 +504,8 @@ async fn client_session(
         return Err("expected a hello".into());
     };
     check_peer(pool, me, &theirs, &ch.remote_key, vouched).await?;
+    // Spec: SYN-29
+    ch.meter = Some(Meter::new(&me.device_id, &theirs.device_id, &theirs.name));
     ch.send(&Msg::Seen {
         pulled_from_you: engine::pulled_from(pool, &theirs.device_id).await?,
         last_epoch: last_epoch_of(pool, &theirs.device_id).await?,
@@ -442,7 +517,7 @@ async fn client_session(
     check_not_stale(pool, pulled_from_you, last_epoch).await?;
     let received = pull(ch, pool, &theirs.device_id).await?;
     ch.send(&Msg::YourTurn).await?;
-    let sent = serve_pulls(ch, pool, &theirs.device_id, &Msg::Finished).await?;
+    let sent = serve_pulls(ch, pool, &theirs.device_id, &Msg::Finished, theirs.asks_for_large_rows).await?;
     // A sync that moved nothing, after one that ended identical: still
     // identical. Skipping the comparison makes the frequent idle syncs cheap.
     let idle = !received.changed_anything()
@@ -484,6 +559,8 @@ async fn server_session(ch: &mut Channel, pool: &Db, me: &Hello, theirs: Hello) 
         return Err(reason);
     }
     ch.send(&Msg::Hello(me.clone())).await?;
+    // Spec: SYN-29
+    ch.meter = Some(Meter::new(&me.device_id, &theirs.device_id, &theirs.name));
     let Msg::Seen { pulled_from_you, last_epoch } = expect(ch).await? else {
         return Err("expected how far it has pulled".into());
     };
@@ -493,7 +570,7 @@ async fn server_session(ch: &mut Channel, pool: &Db, me: &Hello, theirs: Hello) 
     })
     .await?;
     check_not_stale(pool, pulled_from_you, last_epoch).await?;
-    serve_pulls(ch, pool, &theirs.device_id, &Msg::YourTurn).await?;
+    serve_pulls(ch, pool, &theirs.device_id, &Msg::YourTurn, theirs.asks_for_large_rows).await?;
     let received = pull(ch, pool, &theirs.device_id).await?;
     ch.send(&Msg::Finished).await?;
     let their_digest = match expect(ch).await? {

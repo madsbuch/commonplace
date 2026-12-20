@@ -41,6 +41,23 @@ const JoinResultSchema = z.object({
 });
 export type JoinResult = z.infer<typeof JoinResultSchema>;
 
+const FlowSchema = z.object({ rows: z.number(), bytes: z.number() });
+
+// Spec: SYN-29
+/** The sync under way, while it moves rows (`progress.rs`). */
+const TransferSchema = z.object({
+  peerId: z.string(),
+  peerName: z.string(),
+  direction: z.enum(["receiving", "sending"]),
+  received: FlowSchema,
+  sent: FlowSchema,
+  /** About how many rows are still to come the way they're moving. */
+  rowsLeft: z.number().nullable(),
+  /** A large message on its way. */
+  message: z.object({ done: z.number(), total: z.number() }).nullable(),
+});
+export type Transfer = z.infer<typeof TransferSchema>;
+
 const SyncStatusSchema = z.object({
   deviceId: z.string(),
   name: z.string(),
@@ -55,6 +72,8 @@ const SyncStatusSchema = z.object({
   asking: z.boolean(),
   /** How the join it asked for went, once it has ended. */
   asked: z.object({ joined: JoinResultSchema.nullable(), error: z.string().nullable() }).nullable(),
+  /** The sync under way, while it moves rows (SYN-29). */
+  transfer: TransferSchema.nullable(),
   syncing: z.boolean(),
   lastError: z.string().nullable(),
   lastRoundAt: z.string().nullable(),
@@ -186,6 +205,64 @@ export function onSyncChanged(fn: () => void): () => void {
 /** Calls `fn` whenever sync's status moved (a round started or ended). */
 export function onSyncStatus(fn: () => void): () => void {
   return listenTo("sync-status", fn);
+}
+
+// Spec: SYN-29
+/** Calls `fn` as a sync moving rows gets on, and with null once it ended. */
+export function onSyncProgress(fn: (transfer: Transfer | null) => void): () => void {
+  let stop: (() => void) | null = null;
+  let stopped = false;
+  void listen("sync-progress", (e) => {
+    const t = TransferSchema.nullable().safeParse(e.payload);
+    if (t.success) fn(t.data);
+  }).then((u) => {
+    if (stopped) u();
+    else stop = u;
+  });
+  return () => {
+    stopped = true;
+    stop?.();
+  };
+}
+
+/** "820 B", "64 KB", "14.2 MB", "1.3 GB" (1 KB = 1,024 bytes, as `sync.large-row`). */
+export function size(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+  return `${(mb / 1024).toFixed(1)} GB`;
+}
+
+// Spec: SYN-29
+/**
+ * How a sync moving rows stands, the way they're moving now: "Receiving ·
+ * 120 changes, 14.2 MB · about 300 left" (a change is a row's new version).
+ */
+export function transferLine(t: Transfer): string {
+  const receiving = t.direction === "receiving";
+  const flow = receiving ? t.received : t.sent;
+  const parts = [receiving ? "Receiving" : "Sending"];
+  // Bytes count as they arrive; rows once each batch is in.
+  parts.push(`${flow.rows} ${flow.rows === 1 ? "change" : "changes"}, ${size(flow.bytes)}`);
+  if (t.rowsLeft) parts.push(`about ${t.rowsLeft} left`);
+  return parts.join(" · ");
+}
+
+// Spec: SYN-29
+/** A large message's progress: "12.0 of 48 MB", and how far, 0 to 1. */
+export function messageProgress(t: Transfer): { line: string; part: number } | null {
+  const m = t.message;
+  if (!m || m.total <= 0) return null;
+  return { line: `${size(m.done)} of ${size(m.total)}`, part: Math.min(1, m.done / m.total) };
+}
+
+// Spec: SYN-26, SYN-29
+/** The sidebar's line while a sync moves rows: "Receiving from Kitchen laptop · 14.2 MB". */
+export function transferSidebarLine(t: Transfer): string {
+  const receiving = t.direction === "receiving";
+  const flow = receiving ? t.received : t.sent;
+  return `${receiving ? "Receiving from" : "Sending to"} ${t.peerName} · ${size(flow.bytes)}`;
 }
 
 /** A copy on another device older than this is worth a mention. */

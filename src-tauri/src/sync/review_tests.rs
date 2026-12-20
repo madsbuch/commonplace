@@ -35,7 +35,7 @@ async fn pull_one_row(into: &Db, from: &Db) {
     let into_id = engine::local_state(into).await.unwrap().device_id;
     let from_id = engine::local_state(from).await.unwrap().device_id;
     let since = engine::pulled_from(into, &from_id).await.unwrap();
-    let batch = engine::export(from, since, &into_id, 1, 1 << 20).await.unwrap();
+    let batch = engine::export(from, since, &into_id, 1, 1 << 20, false).await.unwrap();
     engine::apply(into, &from_id, &batch).await.unwrap();
 }
 

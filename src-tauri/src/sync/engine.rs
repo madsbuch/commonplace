@@ -55,9 +55,23 @@ pub struct Change {
     pub origin: String,
     pub deleted: bool,
     pub vv: BTreeMap<String, i64>,
-    /// Column → value; `None` for a tombstone.
+    /// Column → value; `None` for a tombstone, or for a row held back.
     pub data: Option<Vec<(String, Value)>>,
+    /// The size of the row's data, when it was held back for being large
+    /// (SYN-28): the version is offered, and the row sent only when asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<u64>,
 }
+
+/// A row by table and primary key.
+pub type RowKey = (String, String);
+
+// Spec: SYN-28
+/// `sync.large-row` in the spec: from this size up a row's data is held back
+/// until the device pulling asks for it, which it does only when it lacks it.
+/// With several devices passing changes on, a large file would otherwise
+/// reach each device once from every other.
+pub const LARGE_ROW: usize = 64 * 1024;
 
 /// A slice of a device's changes, in the order it recorded them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,6 +81,9 @@ pub struct Batch {
     pub upto: i64,
     /// Nothing after `upto` yet.
     pub done: bool,
+    /// About how many changes are left after `upto` (absent from older versions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<i64>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -209,10 +226,12 @@ fn data_size(data: &Option<Vec<(String, Value)>>) -> usize {
 /// The changes recorded after `since`, for `peer`: at most `max_rows`, and
 /// stopping once about `max_bytes` of row data is in (always at least one).
 /// Versions that came from `peer` itself, unchanged since, aren't sent back.
-pub async fn export(pool: &Db, since: i64, peer: &str, max_rows: i64, max_bytes: usize) -> Result<Batch> {
+/// With `hold_back`, rows of `LARGE_ROW` or more go without their data
+/// (`held_back`), for the peer to ask for with [`current`] if it lacks them.
+pub async fn export(pool: &Db, since: i64, peer: &str, max_rows: i64, max_bytes: usize, hold_back: bool) -> Result<Batch> {
     let peer = peer.to_string();
     // One read transaction, so the rows and their versions agree.
-    pool.run(move |c| db::transaction(c, |c| export_in(c, since, &peer, max_rows, max_bytes))).await
+    pool.run(move |c| db::transaction(c, |c| export_in(c, since, &peer, max_rows, max_bytes, hold_back))).await
 }
 
 fn export_in(
@@ -221,6 +240,7 @@ fn export_in(
     peer: &str,
     max_rows: i64,
     max_bytes: usize,
+    hold_back: bool,
 ) -> Result<Batch> {
     let tables = synced_tables(conn)?;
     let rows: Vec<(String, String, String, String, i64, i64, Option<String>)> = sync_rows::table
@@ -257,11 +277,73 @@ fn export_in(
                 None => continue,
             }
         };
-        bytes += data_size(&data);
+        let size = data_size(&data);
         let vv = vv_of(conn, &tbl, &pk)?;
-        changes.push(Change { tbl, pk, hlc, origin, deleted: deleted != 0, vv, data });
+        // Spec: SYN-28
+        if hold_back && data.is_some() && size >= LARGE_ROW {
+            // Only the version goes now: small, whatever the row's size.
+            bytes += 256;
+            changes.push(Change { tbl, pk, hlc, origin, deleted: false, vv, data: None, held_back: Some(size as u64) });
+            continue;
+        }
+        bytes += size;
+        changes.push(Change { tbl, pk, hlc, origin, deleted: deleted != 0, vv, data, held_back: None });
     }
-    Ok(Batch { changes, upto, done: !more && !stopped_early })
+    let left: i64 = sync_rows::table.filter(sync_rows::seq.gt(upto)).count().get_result(conn).text()?;
+    Ok(Batch { changes, upto, done: !more && !stopped_early, left: Some(left) })
+}
+
+// Spec: SYN-28
+/// Of the rows a peer held back, those this device lacks: it holds neither
+/// the version offered nor one that has seen it.
+pub async fn lacking(pool: &Db, offered: &[Change]) -> Result<Vec<RowKey>> {
+    let offered: Vec<(RowKey, BTreeMap<String, i64>)> = offered.iter().map(|c| ((c.tbl.clone(), c.pk.clone()), c.vv.clone())).collect();
+    pool.run(move |c| {
+        let mut out = Vec::new();
+        for ((tbl, pk), vv) in offered {
+            let held = match local_version(c, &tbl, &pk)? {
+                None => false,
+                Some(local) => matches!(compare_vv(&vv, &local.vv), Order::Equal | Order::Older),
+            };
+            if !held {
+                out.push((tbl, pk));
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
+// Spec: SYN-28
+/// The current versions of `rows`, in order, stopping once about `max_bytes`
+/// is in (always at least one), with how many of `rows` that answers. A row
+/// this device doesn't have (any more) is answered by leaving it out.
+pub async fn current(pool: &Db, rows: Vec<RowKey>, max_bytes: usize) -> Result<(Vec<Change>, usize)> {
+    pool.run(move |c| {
+        db::transaction(c, |c| {
+            let tables = synced_tables(c)?;
+            let (mut out, mut bytes, mut answered) = (Vec::new(), 0usize, 0usize);
+            for (tbl, pk) in rows {
+                if bytes >= max_bytes && answered > 0 {
+                    break;
+                }
+                answered += 1;
+                let (Some(t), Some(v)) = (tables.get(&tbl), local_version(c, &tbl, &pk)?) else { continue };
+                let data = if v.deleted {
+                    None
+                } else {
+                    match read_row(c, t, &pk)? {
+                        Some(d) => Some(d),
+                        None => continue,
+                    }
+                };
+                bytes += data_size(&data);
+                out.push(Change { tbl, pk, hlc: v.hlc, origin: v.origin, deleted: v.deleted, vv: v.vv, data, held_back: None });
+            }
+            Ok((out, answered))
+        })
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -666,6 +748,9 @@ fn apply_in(conn: &mut Conn, peer: &str, batch: &Batch) -> Result<ApplyStats> {
         let tables = synced_tables(conn)?;
         let mut stats = ApplyStats::default();
         for c in &batch.changes {
+            if c.held_back.is_some() {
+                return Err(format!("{} {}: held back, not sent", c.tbl, c.pk));
+            }
             stats.add(apply_one(conn, &tables, peer, c).map_err(|e| format!("{} {}: {e}", c.tbl, c.pk))?);
         }
         // Pulled this far: never back.
@@ -703,7 +788,7 @@ pub async fn pull_all(into: &Db, from: &Db, batch_rows: i64, batch_bytes: usize)
     let mut stats = ApplyStats::default();
     loop {
         let since = pulled_from(into, &from_id).await?;
-        let batch = export(from, since, &into_id, batch_rows, batch_bytes).await?;
+        let batch = export(from, since, &into_id, batch_rows, batch_bytes, false).await?;
         stats.add(apply(into, &from_id, &batch).await?);
         if batch.done {
             return Ok(stats);

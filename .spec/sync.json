@@ -345,6 +345,22 @@
         "#tandem.SYN-22",
         "#tandem.SYN-25"
       ]
+    },
+    {
+      "id": "SYN-28",
+      "text": "A row larger than `sync.large-row` is sent to a device only when it lacks it: the device is first told which version there is, and asks for the row only when it holds neither that version nor a later one. A large file then crosses the network once to each device, not once from each of the others.",
+      "related": [
+        "#tandem.SYN-2",
+        "#tandem.SYN-12"
+      ]
+    },
+    {
+      "id": "SYN-29",
+      "text": "While a sync moves rows, Settings → Sync shows it beside the device it syncs with: whether it is receiving or sending, how many rows and bytes so far, how many rows are left, and how far along a large row is. The sidebar's sync line says it too, while it lasts.",
+      "related": [
+        "#SYN-26",
+        "#SYN-28"
+      ]
     }
   ],
   "values": [
@@ -383,6 +399,13 @@
         ],
         "date": "2026-11-23"
       }
+    },
+    {
+      "id": "sync.large-row",
+      "type": "number",
+      "value": 64,
+      "unit": "KB",
+      "description": "From this size up (1 KB = 1,024 bytes), a row's data is sent only to a device that asks for it."
     }
   ],
   "related": [

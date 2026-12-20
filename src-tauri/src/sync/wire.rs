@@ -15,6 +15,7 @@
 //!   error, never a different message.
 
 // Spec: tandem.SYN-7
+use super::progress::{Direction, Meter};
 use serde::{de::DeserializeOwned, Serialize};
 use snow::{Builder, HandshakeState, TransportState};
 use std::time::Duration;
@@ -60,6 +61,8 @@ pub struct Channel {
     noise: TransportState,
     /// The other side's static public key, as proven by the handshake.
     pub remote_key: Vec<u8>,
+    /// Told of every chunk once the sync knows who it's with (SYN-29).
+    pub meter: Option<Meter>,
 }
 
 async fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>> {
@@ -94,7 +97,7 @@ fn builder<'a>(secret: &'a [u8], psk: Option<&'a [u8; 32]>) -> Result<Builder<'a
 async fn finish(stream: TcpStream, hs: HandshakeState) -> Result<Channel> {
     let remote_key = hs.get_remote_static().ok_or("no remote key")?.to_vec();
     let noise = hs.into_transport_mode().map_err(|e| e.to_string())?;
-    Ok(Channel { stream, noise, remote_key })
+    Ok(Channel { stream, noise, remote_key, meter: None })
 }
 
 impl Channel {
@@ -155,9 +158,14 @@ impl Channel {
         let mut buf = vec![0u8; 65_535];
         let n = self.noise.write_message(&first, &mut buf).map_err(|e| e.to_string())?;
         write_frame(&mut self.stream, &buf[..n]).await?;
+        let total = plain.len() as u64;
+        let mut done = head as u64;
+        self.counted(Direction::Sending, head as u64, done, total);
         for chunk in plain[head..].chunks(CHUNK) {
             let n = self.noise.write_message(chunk, &mut buf).map_err(|e| e.to_string())?;
             write_frame(&mut self.stream, &buf[..n]).await?;
+            done += chunk.len() as u64;
+            self.counted(Direction::Sending, chunk.len() as u64, done, total);
         }
         self.stream.flush().await.map_err(|e| e.to_string())
     }
@@ -183,15 +191,24 @@ impl Channel {
         // Grown as chunks arrive, not reserved up front on the sender's word.
         let mut out = Vec::with_capacity(total.min(1 << 20));
         out.extend_from_slice(&buf[4..n]);
+        self.counted(Direction::Receiving, out.len() as u64, out.len() as u64, total as u64);
         while out.len() < total {
             let frame = read_frame(&mut self.stream).await?;
             let n = self.noise.read_message(&frame, &mut buf).map_err(|_| "message failed authentication")?;
             out.extend_from_slice(&buf[..n]);
+            self.counted(Direction::Receiving, n as u64, out.len() as u64, total as u64);
         }
         if out.len() != total {
             return Err("message longer than announced".into());
         }
         Ok(out)
+    }
+
+    // Spec: SYN-29
+    fn counted(&self, direction: Direction, n: u64, done: u64, total: u64) {
+        if let Some(m) = &self.meter {
+            m.bytes(direction, n, done, total);
+        }
     }
 
     pub async fn send<T: Serialize>(&mut self, msg: &T) -> Result<()> {

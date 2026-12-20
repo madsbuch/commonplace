@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { blockLibraryLinks, groupItemLinks, inlineMarkdown, libraryLinksIn, linkingPages } from "../src/lib/bookModel";
-import { lastSyncLine, type SyncStatus } from "../src/lib/sync";
+import { lastSyncLine, messageProgress, size, transferLine, transferSidebarLine, type SyncStatus, type Transfer } from "../src/lib/sync";
 
 const item = (id: string) => ({ type: "libraryLink", props: { itemId: id } });
 const text = (t: string) => ({ type: "text", text: t, styles: {} });
@@ -57,6 +57,7 @@ describe("the sidebar's sync line", () => {
     offerActive: false,
     asking: false,
     asked: null,
+    transfer: null,
     syncing: false,
     lastError: null,
     lastRoundAt: null,
@@ -70,5 +71,26 @@ describe("the sidebar's sync line", () => {
     expect(lastSyncLine(status([device("me", true, null), device("phone", false, null)]), now)).toBe("Not synced yet");
     expect(lastSyncLine(status([device("me", true, null)]), now)).toBe("Only on this device");
     expect(lastSyncLine(status([], false), now)).toBe("Only on this device");
+  });
+
+  // Spec: SYN-29
+  test("says how a sync moving rows gets on", () => {
+    const t: Transfer = {
+      peerId: "p",
+      peerName: "Pocket phone",
+      direction: "receiving",
+      received: { rows: 120, bytes: 14_890_000 },
+      sent: { rows: 1, bytes: 900 },
+      rowsLeft: 300,
+      message: { done: 12 * 1024 * 1024, total: 48 * 1024 * 1024 },
+    };
+    expect(transferLine(t)).toBe("Receiving · 120 changes, 14 MB · about 300 left");
+    expect(transferSidebarLine(t)).toBe("Receiving from Pocket phone · 14 MB");
+    expect(messageProgress(t)).toEqual({ line: "12 MB of 48 MB", part: 0.25 });
+    const sending: Transfer = { ...t, direction: "sending", rowsLeft: 0, message: null };
+    expect(transferLine(sending)).toBe("Sending · 1 change, 900 B");
+    expect(transferSidebarLine(sending)).toBe("Sending to Pocket phone · 900 B");
+    expect(messageProgress(sending)).toBeNull();
+    expect([size(64 * 1024), size(3 * 1024 * 1024 + 300_000), size(3 * 1024 ** 3)]).toEqual(["64 KB", "3.3 MB", "3.0 GB"]);
   });
 });
