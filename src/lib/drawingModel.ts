@@ -66,6 +66,20 @@ export function pressureOf(pointerType: string, pressure: number): number {
   return Math.min(Math.max(pressure, 0.05), 1);
 }
 
+/** A stroke's breadth at an even press, over its pen's width; and how much a light press thins it. */
+const SIZE_FACTOR = 1.6;
+const THINNING = 0.6;
+
+// Spec: DRAW-3
+/**
+ * How broad a stroke is where pressed with `pressure`, in the sheet's units:
+ * the same breadth `strokePath` gives it, so the ink drawn while the pen
+ * moves matches the stroke it becomes.
+ */
+export function breadthAt(width: number, pressure: number): number {
+  return 2 * width * SIZE_FACTOR * (0.5 - THINNING * (0.5 - pressure));
+}
+
 // Spec: DRAW-3
 /**
  * A stroke's outline as an SVG path: broader where it was pressed harder,
@@ -75,7 +89,7 @@ export function strokePath(points: readonly Point[], width: number): string {
   if (points.length === 0) return "";
   const outline = getStroke(
     points.map((pt) => [pt.x, pt.y, pt.p]),
-    { size: width * 1.6, thinning: 0.6, smoothing: 0.5, streamline: 0.4, simulatePressure: false, last: true },
+    { size: width * SIZE_FACTOR, thinning: THINNING, smoothing: 0.5, streamline: 0.4, simulatePressure: false, last: true },
   );
   if (outline.length === 0) return "";
   const [first, ...rest] = outline;
@@ -190,4 +204,30 @@ export function mayDraw(pointerType: string, where: "page" | "full", stylusSeen:
 /** Whether a pointer event comes from a stylus's eraser end (its eraser button, as Pointer Events report it). */
 export function isEraserEnd(pointerType: string, button: number, buttons: number): boolean {
   return pointerType === "pen" && (button === 5 || (buttons & 32) !== 0);
+}
+
+/** An affine map, as SVG's and DOM's matrices give it: x' = a·x + c·y + e, y' = b·x + d·y + f. */
+export interface Affine {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+/** Where `(x, y)` goes under `m`. */
+export function mapPoint(m: Affine, x: number, y: number): { x: number; y: number } {
+  return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
+}
+
+// Spec: DRAW-2
+/**
+ * What a drawing shows: its strokes as the database has them, with those
+ * drawn here whose writing hasn't landed yet (a read that started before
+ * can't take them away).
+ */
+export function withPending(stored: readonly Stroke[], pending: readonly Stroke[]): Stroke[] {
+  const have = new Set(stored.map((s) => s.id));
+  return [...stored, ...pending.filter((s) => !have.has(s.id))];
 }

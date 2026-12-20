@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router-dom";
 import { DrawingSheet } from "../components/DrawingSheet";
 import { pageOfBlock } from "../lib/book";
@@ -44,7 +45,8 @@ export default function DrawingPage() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  return (
+  // Over everything, at the document's top level: nothing around the app's screens can hold it in.
+  return createPortal(
     <div className="drawing-screen">
       <DrawingSheet
         blockId={id}
@@ -56,6 +58,7 @@ export default function DrawingPage() {
           </button>
         }
       />
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -6,11 +6,14 @@
 // ---------------------------------------------------------------------------
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { addStroke, DRAWING_TABLES, eraseStrokes, loadStrokes, newStrokeId, restoreStrokes } from "../lib/drawing";
+import { addStroke, DRAWING_TABLES, eraseStrokes, loadStrokes, newStrokeId, outlineOf, restoreStrokes } from "../lib/drawing";
+import { note } from "../lib/diagnostics";
 import {
+  breadthAt,
   did,
   erasedAlong,
   isEraserEnd,
+  mapPoint,
   mayDraw,
   NO_HISTORY,
   PEN_WIDTHS,
@@ -19,8 +22,8 @@ import {
   redo,
   SHEET_HEIGHT,
   SHEET_WIDTH,
-  strokePath,
   undo,
+  type Affine,
   type Effect,
   type History,
   type PenWidth,
@@ -43,18 +46,43 @@ function savedPen(): PenWidth {
 
 /** The strokes already drawn: drawn again only when they change, not as the pen moves. */
 const Strokes = memo(function Strokes(props: { strokes: readonly Stroke[]; hidden: ReadonlySet<string> }) {
-  const paths = useMemo(() => props.strokes.map((s) => ({ id: s.id, d: strokePath(s.points, s.width) })), [props.strokes]);
-  return (
-    <g>
-      {paths.map((p) => (props.hidden.has(p.id) ? null : <path key={p.id} d={p.d} data-stroke={p.id} />))}
-    </g>
-  );
+  const paths = useMemo(() => props.strokes.map((s) => ({ id: s.id, d: outlineOf(s) })), [props.strokes]);
+  return <g>{paths.map((p) => (props.hidden.has(p.id) ? null : <path key={p.id} d={p.d} data-stroke={p.id} />))}</g>;
 });
 
-/** Whether a touch is a stylus's (Chrome says so of each touch; elsewhere nothing is). */
-function isStylus(t: Touch): boolean {
-  return "touchType" in t && t.touchType === "stylus";
+/** What scrolls the sheet's page: the nearest ancestor that scrolls up and down, else the document. */
+function scrollerOf(el: Element): Element {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const y = getComputedStyle(p).overflowY;
+    if ((y === "auto" || y === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return document.scrollingElement ?? document.documentElement;
 }
+
+const isEink = () => document.documentElement.dataset["theme"] === "eink";
+
+/** What the pointer that's down is doing: drawing, erasing, or (a finger, in a page) scrolling. */
+type Active =
+  | {
+      kind: "pen" | "eraser";
+      pointer: number;
+      /** From the screen to the sheet's units, and back (fixed while the pointer is down: nothing scrolls then). */
+      toSheet: Affine;
+      toScreen: Affine;
+      points: Point[];
+      last: { x: number; y: number };
+      erased: string[];
+      /** The ink drawn so far on the canvas, where the last segment ended (canvas pixels). */
+      inkAt: { x: number; y: number } | null;
+    }
+  | {
+      kind: "scroll";
+      pointer: number;
+      scroller: Element;
+      y: number;
+      t: number;
+      speed: number;
+    };
 
 // Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6
 export function DrawingSheet(props: {
@@ -73,13 +101,13 @@ export function DrawingSheet(props: {
   const [history, setHistory] = useState<History>(NO_HISTORY);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
   const [pen, setPen] = useState<PenWidth>(savedPen);
-  const [live, setLive] = useState<string>("");
   const sheet = useRef<SVGSVGElement>(null);
+  const ink = useRef<HTMLCanvasElement>(null);
+  const inkContext = useRef<CanvasRenderingContext2D | null>(null);
+  const kinds = useRef(new Set<string>());
   const clip = `drawing-clip-${useId().replace(/:/g, "")}`;
   const stylusSeen = useRef(false);
-  /** What the pointer that's down is doing. */
-  const active = useRef<{ pointer: number; erasing: boolean; points: Point[]; last: { x: number; y: number }; erased: string[] } | null>(null);
-  const frame = useRef(0);
+  const active = useRef<Active | null>(null);
   const strokesRef = useRef(strokes);
   strokesRef.current = strokes;
   const hiddenRef = useRef(hidden);
@@ -100,14 +128,19 @@ export function DrawingSheet(props: {
     };
   }, [blockId, version]);
 
-  /** A point of a pointer event, in the sheet's units (wherever the sheet sits in its box). */
-  const at = useCallback((e: { clientX: number; clientY: number; pointerType: string; pressure: number }): Point => {
-    const p = pressureOf(e.pointerType, e.pressure);
-    const ctm = sheet.current?.getScreenCTM();
-    if (!ctm) return { x: e.clientX, y: e.clientY, p };
-    const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
-    return { x: pt.x, y: pt.y, p };
-  }, []);
+  /** A point of a pointer event, in the sheet's units. */
+  const at = (
+    toSheet: Affine,
+    e: {
+      clientX: number;
+      clientY: number;
+      pointerType: string;
+      pressure: number;
+    },
+  ): Point => {
+    const pt = mapPoint(toSheet, e.clientX, e.clientY);
+    return { x: pt.x, y: pt.y, p: pressureOf(e.pointerType, e.pressure) };
+  };
 
   const apply = useCallback((effect: Effect) => {
     if (effect.erase.length > 0) {
@@ -152,53 +185,136 @@ export function DrawingSheet(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, [where, editable, onUndo, onRedo]);
 
-  // Spec: DRAW-6
-  // A stylus on the sheet never scrolls the page: its touches are kept from the browser (its pointer events still come).
+  // The editor around it doesn't take a press on the sheet for a click on the block.
   useEffect(() => {
     const el = sheet.current;
     if (!el || !editable) return;
-    const keep = (e: TouchEvent) => {
-      if (Array.from(e.changedTouches).some(isStylus) && e.cancelable) e.preventDefault();
-    };
-    // Nor does the editor around it take a press on the sheet for a click on the block.
     const own = (e: MouseEvent) => e.stopPropagation();
-    el.addEventListener("touchstart", keep, { passive: false });
-    el.addEventListener("touchmove", keep, { passive: false });
     el.addEventListener("mousedown", own);
-    return () => {
-      el.removeEventListener("touchstart", keep);
-      el.removeEventListener("touchmove", keep);
-      el.removeEventListener("mousedown", own);
-    };
+    return () => el.removeEventListener("mousedown", own);
   }, [editable]);
 
-  const drawLive = () => {
-    if (frame.current) return;
-    frame.current = requestAnimationFrame(() => {
-      frame.current = 0;
-      const a = active.current;
-      setLive(a && !a.erasing ? strokePath(a.points, PEN_WIDTHS[pen]) : "");
-    });
+  // Spec: DRAW-3
+  /**
+   * The ink canvas, over the sheet, sized to it: the stroke being drawn is
+   * drawn there as the pen moves, a segment at a time, straight from the
+   * pointer's events (no rendering in between), and becomes the stroke's
+   * outline in the sheet when the pen lifts.
+   */
+  const inkReady = (): CanvasRenderingContext2D | null => {
+    const canvas = ink.current;
+    const svg = sheet.current;
+    if (!canvas || !svg) return null;
+    const box = canvas.getBoundingClientRect();
+    const ratio = window.devicePixelRatio || 1;
+    const w = Math.round(box.width * ratio);
+    const h = Math.round(box.height * ratio);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    inkContext.current ??= canvas.getContext("2d", { desynchronized: true });
+    const ctx = inkContext.current;
+    if (!ctx) return null;
+    ctx.setTransform(ratio, 0, 0, ratio, -box.left * ratio, -box.top * ratio);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = getComputedStyle(svg).color;
+    ctx.fillStyle = ctx.strokeStyle;
+    return ctx;
+  };
+
+  const clearInk = () => {
+    const canvas = ink.current;
+    const ctx = inkContext.current;
+    if (!canvas || !ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  };
+
+  /** Draws the stroke on from where its ink ends, through `client` points (screen coordinates, with their pressure). */
+  const inkOn = (a: Extract<Active, { kind: "pen" | "eraser" }>, client: { x: number; y: number; p: number }[]) => {
+    const ctx = inkContext.current;
+    if (!ctx) return;
+    // Sheet units to screen pixels.
+    const scale = Math.hypot(a.toScreen.a, a.toScreen.b);
+    const width = PEN_WIDTHS[pen];
+    for (const pt of client) {
+      const from = a.inkAt ?? pt;
+      ctx.lineWidth = Math.max(0.5, breadthAt(width, pt.p) * scale);
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(pt.x, pt.y);
+      ctx.stroke();
+      a.inkAt = { x: pt.x, y: pt.y };
+    }
   };
 
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!editable || active.current || (e.pointerType === "mouse" && e.button !== 0 && e.button !== 5)) return;
-    if (!mayDraw(e.pointerType, where, stylusSeen.current)) return;
+    const svg = e.currentTarget;
+    if (!kinds.current.has(e.pointerType)) {
+      kinds.current.add(e.pointerType);
+      note("info", "drawing", `A ${e.pointerType} on a drawing (${where === "full" ? "full screen" : "in a page"})`, `pressure ${e.pressure}, buttons ${e.buttons}`);
+    }
+    // Spec: DRAW-6
+    // In a page a finger scrolls the page past the sheet (the sheet takes every touch itself, so a pen is never taken for a scroll).
+    if (!mayDraw(e.pointerType, where, stylusSeen.current)) {
+      if (where === "page" && e.pointerType === "touch") {
+        svg.setPointerCapture(e.pointerId);
+        active.current = {
+          kind: "scroll",
+          pointer: e.pointerId,
+          scroller: scrollerOf(svg),
+          y: e.clientY,
+          t: e.timeStamp,
+          speed: 0,
+        };
+      }
+      return;
+    }
     if (e.pointerType === "pen") stylusSeen.current = true;
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const pt = at(e);
+    svg.setPointerCapture(e.pointerId);
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return;
+    const toScreen: Affine = {
+      a: ctm.a,
+      b: ctm.b,
+      c: ctm.c,
+      d: ctm.d,
+      e: ctm.e,
+      f: ctm.f,
+    };
+    const inverse = ctm.inverse();
+    const toSheet: Affine = {
+      a: inverse.a,
+      b: inverse.b,
+      c: inverse.c,
+      d: inverse.d,
+      e: inverse.e,
+      f: inverse.f,
+    };
+    const pt = at(toSheet, e);
     const erasing = tool === "eraser" || isEraserEnd(e.pointerType, e.button, e.buttons);
-    active.current = { pointer: e.pointerId, erasing, points: [pt], last: pt, erased: [] };
-    if (erasing) eraseAt(pt);
-    else drawLive();
+    const a: Active = {
+      kind: erasing ? "eraser" : "pen",
+      pointer: e.pointerId,
+      toSheet,
+      toScreen,
+      points: [pt],
+      last: pt,
+      erased: [],
+      inkAt: null,
+    };
+    active.current = a;
+    if (erasing) eraseAt(a, pt);
+    else if (inkReady()) inkOn(a, [{ x: e.clientX, y: e.clientY, p: pt.p }]);
   };
 
   /** Hides the strokes the eraser touched moving to `pt`. */
-  const eraseAt = (pt: { x: number; y: number }) => {
-    const a = active.current;
-    if (!a) return;
+  const eraseAt = (a: Extract<Active, { kind: "pen" | "eraser" }>, pt: { x: number; y: number }) => {
     const visible = strokesRef.current.filter((s) => !hiddenRef.current.has(s.id) && !a.erased.includes(s.id));
     const touched = erasedAlong(visible, a.last, pt);
     a.last = pt;
@@ -210,23 +326,60 @@ export function DrawingSheet(props: {
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const a = active.current;
     if (!a || a.pointer !== e.pointerId) return;
+    if (a.kind === "scroll") {
+      const dy = e.clientY - a.y;
+      const dt = Math.max(1, e.timeStamp - a.t);
+      a.scroller.scrollTop -= dy;
+      a.speed = 0.8 * (dy / dt) + 0.2 * a.speed;
+      a.y = e.clientY;
+      a.t = e.timeStamp;
+      return;
+    }
     e.preventDefault();
     // Every point the pointer passed since the last event, not only where it is now.
     const events = typeof e.nativeEvent.getCoalescedEvents === "function" ? e.nativeEvent.getCoalescedEvents() : [];
-    const points = (events.length > 0 ? events : [e.nativeEvent]).map((ev) => at(ev));
-    if (a.erasing) for (const pt of points) eraseAt(pt);
-    else {
-      a.points.push(...points);
-      drawLive();
+    const passed = events.length > 0 ? events : [e.nativeEvent];
+    const points = passed.map((ev) => at(a.toSheet, ev));
+    if (a.kind === "eraser") {
+      for (const pt of points) eraseAt(a, pt);
+      return;
     }
+    a.points.push(...points);
+    inkOn(
+      a,
+      passed.map((ev, i) => ({
+        x: ev.clientX,
+        y: ev.clientY,
+        p: points[i]?.p ?? 0.5,
+      })),
+    );
+  };
+
+  /** Lets a finger's scroll run on a little after it lifts (not on e-ink, where nothing moves by itself). */
+  const glide = (scroller: Element, speed: number) => {
+    if (isEink() || Math.abs(speed) < 0.2) return;
+    let v = speed;
+    let last = performance.now();
+    const step = (now: number) => {
+      const dt = now - last;
+      last = now;
+      scroller.scrollTop -= v * dt;
+      v *= Math.pow(0.995, dt);
+      if (Math.abs(v) > 0.02 && !active.current) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   };
 
   const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     const a = active.current;
     if (!a || a.pointer !== e.pointerId) return;
     active.current = null;
-    setLive("");
-    if (a.erasing) {
+    if (a.kind === "scroll") {
+      if (e.type === "pointerup") glide(a.scroller, a.speed);
+      return;
+    }
+    if (e.type === "pointercancel") note("warning", "drawing", "The system took a stroke away from the drawing as it was drawn", `${a.kind}, ${a.points.length} points`);
+    if (a.kind === "eraser") {
       // Spec: DRAW-4
       if (a.erased.length === 0) return;
       setHistory((h) => did(h, { kind: "erased", ids: a.erased }));
@@ -234,11 +387,21 @@ export function DrawingSheet(props: {
       return;
     }
     // Spec: DRAW-2, DRAW-3
-    if (e.type === "pointercancel" && a.points.length < 2) return;
-    const stroke: Stroke = { id: newStrokeId(), points: a.points, width: PEN_WIDTHS[pen] };
+    // What was drawn stays, also when the system ended the stroke early.
+    const stroke: Stroke = {
+      id: newStrokeId(),
+      points: a.points,
+      width: PEN_WIDTHS[pen],
+    };
     setStrokes((s) => [...s, stroke]);
     setHistory((h) => did(h, { kind: "drew", id: stroke.id }));
     void addStroke(blockId, stroke);
+    // The ink gives way to the stroke once the sheet has drawn it (two frames: never a moment with neither).
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (!active.current) clearInk();
+      }),
+    );
   };
 
   const pickPen = (w: PenWidth) => {
@@ -256,15 +419,14 @@ export function DrawingSheet(props: {
       {editable ? (
         <div className="drawing-tools" role="toolbar" aria-label="Drawing tools">
           {PENS.map((w) => (
-            <button
-              key={w}
-              type="button"
-              className="drawing-tool drawing-pen"
-              aria-label={`Pen, ${w}`}
-              aria-pressed={tool === "pen" && pen === w}
-              onClick={() => pickPen(w)}
-            >
-              <span className="drawing-pen-dot" style={{ width: 3 + PEN_WIDTHS[w] / 1.5, height: 3 + PEN_WIDTHS[w] / 1.5 }} />
+            <button key={w} type="button" className="drawing-tool drawing-pen" aria-label={`Pen, ${w}`} aria-pressed={tool === "pen" && pen === w} onClick={() => pickPen(w)}>
+              <span
+                className="drawing-pen-dot"
+                style={{
+                  width: 3 + PEN_WIDTHS[w] / 1.5,
+                  height: 3 + PEN_WIDTHS[w] / 1.5,
+                }}
+              />
             </button>
           ))}
           <button type="button" className="drawing-tool" aria-label="Eraser" aria-pressed={tool === "eraser"} onClick={() => setTool("eraser")}>
@@ -282,26 +444,28 @@ export function DrawingSheet(props: {
       ) : props.toolsEnd ? (
         <div className="drawing-tools">{props.toolsEnd}</div>
       ) : null}
-      <svg
-        ref={sheet}
-        className={editable ? `drawing-sheet${tool === "eraser" ? " erasing" : ""}` : "drawing-sheet"}
-        viewBox={`0 0 ${SHEET_WIDTH} ${SHEET_HEIGHT}`}
-        role="img"
-        aria-label="Drawing"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-      >
-        <clipPath id={clip}>
-          <rect width={SHEET_WIDTH} height={SHEET_HEIGHT} />
-        </clipPath>
-        <rect className="drawing-paper" width={SHEET_WIDTH} height={SHEET_HEIGHT} />
-        <g clipPath={`url(#${clip})`}>
-          <Strokes strokes={strokes} hidden={hidden} />
-          {live ? <path d={live} className="drawing-live" /> : null}
-        </g>
-      </svg>
+      <div className="drawing-surface">
+        <svg
+          ref={sheet}
+          className={editable ? `drawing-sheet${tool === "eraser" ? " erasing" : ""}` : "drawing-sheet"}
+          viewBox={`0 0 ${SHEET_WIDTH} ${SHEET_HEIGHT}`}
+          role="img"
+          aria-label="Drawing"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+        >
+          <clipPath id={clip}>
+            <rect width={SHEET_WIDTH} height={SHEET_HEIGHT} />
+          </clipPath>
+          <rect className="drawing-paper" width={SHEET_WIDTH} height={SHEET_HEIGHT} />
+          <g clipPath={`url(#${clip})`}>
+            <Strokes strokes={strokes} hidden={hidden} />
+          </g>
+        </svg>
+        <canvas ref={ink} className="drawing-ink" aria-hidden />
+      </div>
     </div>
   );
 }

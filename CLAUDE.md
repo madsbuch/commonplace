@@ -510,11 +510,24 @@ so strokes drawn on two devices at once are all kept.
   drawing was opened erase and bring back the same rows. The store's
   requests are `strokes`, `add_stroke`, `erase_strokes`, `unerase_strokes`
   (`src-tauri/src/store/drawing.rs`). `drawingModel.ts` is the pure part.
-- In a page a pen or mouse draws and a finger scrolls (`touch-action: pan-x
-  pan-y`; a stylus's touches are cancelled in code, Chrome's `touchType`);
-  full screen (`/drawing/<block id>`, `DrawingPage.tsx`, over everything) a
-  finger draws too until a stylus has. Points come from the SVG's
-  `getScreenCTM`, so the sheet may sit letterboxed full screen.
+- The sheet takes every touch (`touch-action: none`): Android's web view
+  treats a pen like a finger for scrolling and would cancel its stroke to
+  scroll, and Chrome doesn't say which touches are a pen's (`touchType` is
+  Safari's). In a page a pen or mouse draws and a finger scrolls the page in
+  code (`scrollerOf`, gliding on a little after, not on e-ink); full screen
+  (`/drawing/<block id>`, `DrawingPage.tsx`, a portal on `<body>`, over
+  everything) a finger draws too until a stylus has. Points come through the
+  SVG's `getScreenCTM`, taken once when the pointer goes down, so the sheet
+  may sit letterboxed full screen.
+- The stroke being drawn is ink on a canvas over the sheet (`desynchronized`,
+  a segment per pointer event, as broad as the stroke will be: `breadthAt`),
+  cleared two frames after the stroke is in the SVG; outlines are worked out
+  once per stroke (`outlineOf`). Writes go one after another (`inTurn` in
+  `drawing.ts`), and a stroke not written yet is shown anyway
+  (`withPending`), so a read can't take it away. Pointer kinds seen, strokes
+  the system cut short and failed writes are noted in the diagnostics
+  (`drawing`). The browser checks draw with a pen (CDP, with pressure) and a
+  finger on a touch screen.
 - The assistant sees "(A drawing)" in a page's Markdown (DRAW-8).
 
 ## The library

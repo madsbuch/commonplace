@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import {
+  breadthAt,
   did,
   erasedAlong,
   flatPoints,
   isEraserEnd,
+  mapPoint,
   mayDraw,
   NO_HISTORY,
   PEN_WIDTHS,
@@ -17,6 +19,7 @@ import {
   strokePath,
   touches,
   undo,
+  withPending,
   type Stroke,
 } from "../src/lib/drawingModel";
 import { parseJson, parseStrokePoints } from "../src/lib/schemas";
@@ -145,5 +148,31 @@ describe("who draws", () => {
     expect(mayDraw("touch", "full", false)).toBe(true);
     expect(mayDraw("touch", "full", true)).toBe(false);
     expect(mayDraw("pen", "full", true)).toBe(true);
+  });
+});
+
+// Spec: DRAW-3
+describe("the ink while the pen moves", () => {
+  test("is as broad as the stroke it becomes", () => {
+    const d = strokePath(
+      [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((i) => ({ x: 100 + i * 20, y: 100, p: 0.5 })),
+      10,
+    );
+    const ys = [...d.matchAll(/-?\d+(?:\.\d+)?/g)].map((m) => Number(m[0])).filter((_, i) => i % 2 === 1);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(breadthAt(10, 0.5), 0);
+    expect(breadthAt(10, 1)).toBeGreaterThan(breadthAt(10, 0.5));
+    expect(breadthAt(10, 0.5)).toBeGreaterThan(breadthAt(10, 0.1));
+  });
+  test("points map through a matrix", () => {
+    expect(mapPoint({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 20 }, 3, 4)).toEqual({ x: 16, y: 28 });
+  });
+});
+
+// Spec: DRAW-2
+describe("strokes not written yet", () => {
+  test("show beside the stored ones, once each", () => {
+    const s = (id: string): Stroke => ({ id, width: 6, points: [] });
+    expect(withPending([s("a")], [s("a"), s("b")]).map((x) => x.id)).toEqual(["a", "b"]);
+    expect(withPending([], []).map((x) => x.id)).toEqual([]);
   });
 });

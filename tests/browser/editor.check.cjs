@@ -932,6 +932,79 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.locator(".drawing-page .drawing-sheet path[data-stroke]").nth(1).waitFor({ timeout: 5000 }).catch(() => undefined);
     check("and it's kept", (await strokesIn(".drawing-page")) === 2);
 
+    // Spec: DRAW-3, DRAW-6, DRAW-7
+    // A tablet with a pen, as an Onyx Boox is: a pen draws with its pressure, a finger scrolls the page past the sheet.
+    {
+      const tablet = await browser.newContext({ viewport: { width: 412, height: 600 }, hasTouch: true });
+      const boox = await tablet.newPage();
+      await boox.addInitScript({ path: join(__dirname, "fake-tauri-init.js") });
+      await boox.goto(drawingUrl);
+      await boox.locator(".drawing-page .drawing-sheet path[data-stroke]").nth(1).waitFor({ timeout: 8000 }).catch(() => undefined);
+      const cdp = await tablet.newCDPSession(boox);
+      const rowsNow = async () => (await strokeRows()).length;
+      /** A pen's stroke across the sheet in `scope`, pressing with `force`. */
+      const penLine = async (scope, from, to, force) => {
+        const box = await boox.locator(`${scope} .drawing-sheet`).boundingBox();
+        if (!box) return;
+        const xy = (f) => ({ x: box.x + box.width * f[0], y: box.y + box.height * f[1] });
+        const pen = { pointerType: "pen", force, button: "left" };
+        await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...xy(from), ...pen, buttons: 1, clickCount: 1 });
+        for (let i = 1; i <= 8; i++) {
+          const t = i / 8;
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...xy([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]), ...pen, buttons: 1 });
+        }
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...xy(to), ...pen, buttons: 0, clickCount: 1 });
+      };
+      /** A finger's drag across the sheet in `scope`. */
+      const fingerLine = async (scope, from, to) => {
+        const box = await boox.locator(`${scope} .drawing-sheet`).boundingBox();
+        if (!box) return;
+        const xy = (f) => ({ x: box.x + box.width * f[0], y: box.y + box.height * f[1] });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [xy(from)] });
+        for (let i = 1; i <= 8; i++) {
+          const t = i / 8;
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [xy([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t])] });
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      const before = await rowsNow();
+      await penLine(".drawing-page", [0.2, 0.4], [0.8, 0.45], 0.9);
+      await boox.waitForTimeout(900);
+      const pressed = (await strokeRows()).at(-1);
+      const pressures = JSON.parse(pressed?.points ?? "[]").filter((_, i) => i % 3 === 2);
+      check(
+        "on a tablet a pen draws in the page, with its pressure, and the stroke stays",
+        (await rowsNow()) === before + 1 && pressures.length >= 9 && pressures.every((p) => p === 0.9) && (await boox.locator(".drawing-page .drawing-sheet path[data-stroke]").count()) === 3,
+        JSON.stringify(pressures),
+      );
+      const top = (await boox.locator(".drawing-page .drawing-sheet").boundingBox())?.y ?? 0;
+      await fingerLine(".drawing-page", [0.5, 0.6], [0.5, 0.2]);
+      await boox.waitForTimeout(600);
+      const scrolledTo = (await boox.locator(".drawing-page .drawing-sheet").boundingBox())?.y ?? 0;
+      check("a finger on the sheet scrolls the page and draws nothing", scrolledTo < top - 50 && (await rowsNow()) === before + 1, `${top} → ${scrolledTo}`);
+      await boox.getByRole("button", { name: "Full screen" }).tap();
+      await boox.waitForURL(/\/drawing\/blk_/, { timeout: 5000 }).catch(() => undefined);
+      await boox.locator(".drawing-screen .drawing-sheet path[data-stroke]").nth(2).waitFor({ timeout: 5000 }).catch(() => undefined);
+      const fullBox = await boox.locator(".drawing-screen").boundingBox();
+      check(
+        "a tap on Full screen opens it over the whole screen, with the strokes",
+        /\/drawing\/blk_/.test(boox.url()) && fullBox !== null && fullBox.x === 0 && fullBox.y === 0 && fullBox.width === 412 && fullBox.height === 600 && (await boox.locator(".drawing-screen .drawing-sheet path[data-stroke]").count()) === 3,
+        `${boox.url()} ${JSON.stringify(fullBox)}`,
+      );
+      await fingerLine(".drawing-screen", [0.3, 0.8], [0.7, 0.85]);
+      await boox.waitForTimeout(700);
+      check("full screen, a finger draws", (await rowsNow()) === before + 2);
+      await penLine(".drawing-screen", [0.3, 0.9], [0.7, 0.92], 0.4);
+      await boox.waitForTimeout(700);
+      await fingerLine(".drawing-screen", [0.3, 0.7], [0.7, 0.75]);
+      await boox.waitForTimeout(700);
+      check("once a pen has drawn there, only the pen draws", (await rowsNow()) === before + 3 && (await boox.locator(".drawing-screen .drawing-sheet path[data-stroke]").count()) === 5);
+      await boox.getByRole("button", { name: "Done" }).tap();
+      await boox.waitForURL((u) => u.href.startsWith(drawingUrl), { timeout: 5000 }).catch(() => undefined);
+      check("Done goes back to the page", boox.url().startsWith(drawingUrl) && (await boox.locator(".drawing-screen").count()) === 0, boox.url());
+      await tablet.close();
+    }
+
     // Spec: LIB-23, LIB-24, LIB-27
     await page.setViewportSize({ width: 1200, height: 800 });
     await fetch(`${FAKE}/fake-model`, {

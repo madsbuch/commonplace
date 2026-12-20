@@ -5577,13 +5577,25 @@ a.settings-row:hover {
   border-radius: 50%;
   background: currentColor;
 }
+.drawing-surface {
+  position: relative;
+}
 .drawing-sheet {
   display: block;
   width: 100%;
   aspect-ratio: 1000 / 1414.2;
-  /* A finger scrolls the page past the sheet; a pen's touches are kept from scrolling in code. */
-  touch-action: pan-x pan-y;
+  /* The sheet takes every touch: a pen on it is never taken for a scroll. In
+     a page a finger scrolls the page in code. */
+  touch-action: none;
   cursor: crosshair;
+}
+/* The stroke being drawn, over the sheet until it's drawn into it. */
+.drawing-ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 .drawing-sheet.erasing {
   cursor: cell;
@@ -5641,11 +5653,16 @@ a.settings-row:hover {
   max-width: 900px;
   margin: 0 auto;
 }
+.drawing-full .drawing-surface {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .drawing-full .drawing-sheet {
   flex: 1;
   min-height: 0;
   aspect-ratio: auto;
-  touch-action: none;
 }
 :root[data-theme="eink"] .drawing-tool[aria-pressed="true"] {
   border-color: var(--fg);
