@@ -1008,7 +1008,13 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
       await boox.waitForTimeout(600);
       const scrolledTo = (await boox.locator(".drawing-page .drawing-sheet").boundingBox())?.y ?? 0;
       check("a finger on the sheet scrolls the page and draws nothing", scrolledTo < top - 50 && (await rowsNow()) === before + 1, `${top} → ${scrolledTo}`);
-      await boox.getByRole("button", { name: "Full screen" }).tap();
+      // As a person would: the button scrolled into sight, then tapped. Tapped
+      // in the same moment Playwright scrolls it in, Chromium sends the touch
+      // to it but fires no click.
+      const fullScreen = boox.getByRole("button", { name: "Full screen" });
+      await fullScreen.scrollIntoViewIfNeeded();
+      await boox.waitForTimeout(300);
+      await fullScreen.tap();
       await boox.waitForURL(/\/drawing\/blk_/, { timeout: 5000 }).catch(() => undefined);
       await boox.locator(".drawing-screen .drawing-sheet path[data-stroke]").nth(2).waitFor({ timeout: 5000 }).catch(() => undefined);
       const fullBox = await boox.locator(".drawing-screen").boundingBox();
