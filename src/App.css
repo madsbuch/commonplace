@@ -5712,3 +5712,58 @@ a.settings-row:hover {
   padding: 12px 22px;
   font-size: 17px;
 }
+
+/* Spec: DRAW-10, DRAW-11 — below a page's last block, on a device a stylus
+   has been used on and on e-ink: the pen draws a drawing into being, and a
+   button adds one. As wide as the text, as a drawing's sheet is; it takes
+   every touch (a finger scrolls in code), so the pen is never a scroll. */
+.page-tail {
+  position: relative;
+  padding-left: 54px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.page-tail-area {
+  min-height: 40vh;
+  padding-top: 12px;
+}
+.page-tail-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  cursor: pointer;
+}
+.page-tail-add svg {
+  width: 20px;
+  height: 20px;
+}
+.page-tail-add:hover {
+  border-color: var(--fg);
+  color: var(--fg);
+}
+.page-tail-ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  color: var(--fg);
+}
+:root[data-theme="eink"] .page-tail-add {
+  border: 2px solid var(--fg);
+  color: var(--fg);
+}
+@media (max-width: 760px) {
+  .page-tail {
+    padding-left: 26px;
+  }
+}

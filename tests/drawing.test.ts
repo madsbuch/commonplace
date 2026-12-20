@@ -12,6 +12,8 @@ import {
   layerPoints,
   layerRect,
   layerWidth,
+  lineLength,
+  lineOnSheet,
   mapPoint,
   mayDraw,
   NO_HISTORY,
@@ -20,6 +22,7 @@ import {
   pressureOf,
   redo,
   SHEET_RATIO,
+  TAP_MOST,
   strokePath,
   touches,
   undo,
@@ -216,5 +219,24 @@ describe("a Boox's pen layer", () => {
     expect(argbOf("rgb(255, 255, 255)")).toBe(0xffffffff);
     expect(argbOf("rgba(16, 32, 48, 0.5)")).toBe(0x80102030);
     expect(argbOf("currentColor")).toBe(0xff000000);
+  });
+});
+
+// Spec: DRAW-10
+describe("a line below a page's end", () => {
+  test("a tap is no line", () => {
+    expect(lineLength([{ x: 10, y: 10 }])).toBe(0);
+    expect(lineLength([{ x: 10, y: 10 }, { x: 13, y: 14 }])).toBe(5);
+    expect(lineLength([{ x: 10, y: 10 }, { x: 13, y: 14 }])).toBeLessThan(TAP_MOST);
+    expect(lineLength([{ x: 0, y: 0 }, { x: 30, y: 40 }, { x: 30, y: 50 }])).toBe(60);
+  });
+
+  test("it lies on the sheet where it lay in the space it was drawn in", () => {
+    const line = lineOnSheet([{ x: 150, y: 400, p: 0.5 }, { x: 350, y: 450, p: 0.8 }], { left: 50, top: 300, width: 400 });
+    expect(line).toEqual([
+      { x: 250, y: 250, p: 0.5 },
+      { x: 750, y: 375, p: 0.8 },
+    ]);
+    expect(lineOnSheet([{ x: 1, y: 1, p: 1 }], { left: 0, top: 0, width: 0 })).toEqual([]);
   });
 });

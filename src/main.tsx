@@ -12,6 +12,7 @@ import { router } from "./router";
 import { installTheme, useColorScheme, useEink } from "./lib/theme";
 import { installDiagnostics, noteScreen } from "./lib/diagnostics";
 import "./lib/syncBoot";
+import { watchStylus } from "./lib/stylus";
 import "./App.css";
 
 // Spec: DIAG-1, DIAG-2
@@ -22,6 +23,8 @@ router.subscribe((s) => noteScreen(s.location.pathname, s.location.search));
 
 // Before the first render, so a pinned theme never flashes the other one.
 installTheme();
+// Spec: DRAW-10, DRAW-11
+watchStylus();
 
 /** Mantine (and BlockNote's menus with it) in the app's theme, not its own guess. */
 function Themed(props: { children: ReactNode }) {

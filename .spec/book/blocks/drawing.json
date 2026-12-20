@@ -78,6 +78,20 @@
         "#DRAW-6",
         "#APP-19"
       ]
+    },
+    {
+      "id": "DRAW-10",
+      "text": "On a device a stylus has been used on, a line drawn with the stylus in the space below a page's last block adds a drawing block at the page's end, holding that line where it was drawn, without the keyboard coming up. A finger scrolls there, and a tap draws nothing.",
+      "related": [
+        "#DRAW-6"
+      ]
+    },
+    {
+      "id": "DRAW-11",
+      "text": "On a device a stylus has been used on, and in the e-ink theme, a page has a button under its last block that adds a drawing block at the page's end, without the keyboard coming up. Elsewhere a page ends as before.",
+      "related": [
+        "#APP-17"
+      ]
     }
   ],
   "values": [

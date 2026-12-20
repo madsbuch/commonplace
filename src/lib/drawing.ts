@@ -9,7 +9,7 @@
 
 import { nowIso, store } from "./db";
 import { note } from "./diagnostics";
-import { flatPoints, pointsOf, strokePath, withPending, type Stroke } from "./drawingModel";
+import { flatPoints, pointsOf, strokePath, withPending, type Point, type Stroke } from "./drawingModel";
 import { newId } from "./ids";
 import { parseStrokePoints, StrokeRowsSchema } from "./schemas";
 
@@ -77,4 +77,20 @@ export function outlineOf(stroke: Stroke): string {
   if (outlines.size > 20000) outlines.clear();
   outlines.set(stroke.id, d);
   return d;
+}
+
+/** Lines drawn below a page's last block, in the sheet's units, for the drawings made of them. */
+const handedOver = new Map<string, Point[]>();
+
+// Spec: DRAW-10
+/** Hands a line drawn below a page's end to the drawing block just made for it, to keep once its sheet shows. */
+export function handOverLine(blockId: string, line: Point[]): void {
+  handedOver.set(blockId, line);
+}
+
+/** The line handed to this drawing, once. */
+export function takeHandedLine(blockId: string): Point[] | null {
+  const line = handedOver.get(blockId) ?? null;
+  handedOver.delete(blockId);
+  return line;
 }

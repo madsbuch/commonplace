@@ -895,6 +895,8 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     );
     const expandBox = await page.getByRole("button", { name: "Full screen" }).boundingBox();
     check("its tools run the sheet's width", expandBox !== null && sheetBox !== null && Math.abs(expandBox.x + expandBox.width - (sheetBox.x + sheetBox.width)) < 2, JSON.stringify([expandBox, sheetBox]));
+    // Spec: DRAW-11
+    check("on a computer no stylus has been used on, a page ends as before", (await page.locator(".page-tail").count()) === 0);
     check("drawing selects no text and moves no block", (await page.evaluate(() => String(window.getSelection() ?? "").length)) === 0 && (await page.locator(".drawing-page").count()) === 1);
     await page.getByRole("button", { name: "Undo" }).click();
     await page.waitForTimeout(400);
@@ -1107,6 +1109,66 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
       check("the eraser end on the panel erases the stroke it crosses", rows.find((r) => r.id === drawn?.id)?.erased_at !== null && rows.filter((r) => r.erased_at === null).length >= 4);
       await boox.getByRole("button", { name: "Done" }).click();
       check("leaving full screen ends the pen layer", await waitAsked("end"));
+
+      // Spec: DRAW-10, DRAW-11
+      // Back on the page, a stylus having been used here: below the last block the pen makes a drawing, and a button does.
+      await boox.locator(".page-tail").waitFor({ timeout: 8000 }).catch(() => undefined);
+      check("on a device a stylus has been used on, a page offers a drawing below its last block", (await boox.locator(".page-tail .page-tail-add").count()) === 1);
+      const drawingsNow = () => boox.locator(".drawing-page").count();
+      const drawingsBefore = await drawingsNow();
+      const tailPen = async (from, to) => {
+        await boox.locator(".page-tail").scrollIntoViewIfNeeded();
+        const area = await boox.locator(".page-tail-area").boundingBox();
+        if (!area) return null;
+        const xy = (f) => ({ x: area.x + area.width * f[0], y: area.y + area.height * f[1] });
+        const pen = { pointerType: "pen", force: 0.6, button: "left" };
+        await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...xy(from), ...pen, buttons: 1, clickCount: 1 });
+        for (let i = 1; i <= 8; i++) {
+          const t = i / 8;
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...xy([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]), ...pen, buttons: 1 });
+        }
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...xy(to), ...pen, buttons: 0, clickCount: 1 });
+        return area;
+      };
+      await tailPen([0.4, 0.5], [0.4, 0.5]);
+      await boox.waitForTimeout(500);
+      check("a pen's tap there makes nothing", (await drawingsNow()) === drawingsBefore);
+      const rowsBeforeTail = await rowsNow();
+      const tailArea = await tailPen([0.2, 0.5], [0.8, 0.6]);
+      await boox.locator(".drawing-page").nth(drawingsBefore).waitFor({ timeout: 5000 }).catch(() => undefined);
+      await boox.waitForTimeout(700);
+      const madeRow = (await strokeRows()).at(-1);
+      const madeFlat = JSON.parse(madeRow?.points ?? "[]");
+      const madeXs = madeFlat.filter((_, i) => i % 3 === 0);
+      const madeYs = madeFlat.filter((_, i) => i % 3 === 1);
+      const sheetWidth = (await boox.locator(".drawing-page .drawing-sheet").nth(drawingsBefore).boundingBox())?.width ?? 0;
+      check(
+        "a pen's line there makes a drawing at the page's end, holding the line where it was drawn",
+        (await drawingsNow()) === drawingsBefore + 1 &&
+          (await rowsNow()) === rowsBeforeTail + 1 &&
+          madeRow?.block_id !== blockId &&
+          (await boox.locator(".drawing-page").nth(drawingsBefore).locator("path[data-stroke]").count()) === 1 &&
+          Math.abs(Math.min(...madeXs) - 200) < 15 &&
+          Math.abs(Math.max(...madeXs) - 800) < 15 &&
+          Math.abs(madeYs[0] - (tailArea ? (0.5 * tailArea.height * 1000) / tailArea.width : 0)) < 15,
+        JSON.stringify({ madeXs: [Math.min(...madeXs), Math.max(...madeXs)], y0: madeYs[0], tailArea }),
+      );
+      check(
+        "it's as wide as the space it was drawn in, and nothing takes text (the keyboard stays down)",
+        tailArea !== null && Math.abs(sheetWidth - tailArea.width) <= 2 && (await boox.evaluate(() => document.activeElement?.closest(".bn-editor") === null || document.activeElement === null)),
+        `${sheetWidth} vs ${tailArea?.width}`,
+      );
+      await boox.locator(".page-tail-add").tap();
+      await boox.locator(".drawing-page").nth(drawingsBefore + 1).waitFor({ timeout: 5000 }).catch(() => undefined);
+      check(
+        "the button adds an empty drawing after it, without the keyboard",
+        (await drawingsNow()) === drawingsBefore + 2 &&
+          (await boox.locator(".drawing-page").nth(drawingsBefore + 1).locator("path[data-stroke]").count()) === 0 &&
+          (await boox.evaluate(() => document.activeElement?.closest(".bn-editor") === null || document.activeElement === null)),
+      );
+      await boox.waitForTimeout(1500);
+      const kept = await q(`SELECT count(*) AS n FROM blocks WHERE type = 'drawing' AND deleted_at IS NULL AND parent_id = (SELECT parent_id FROM blocks WHERE id = '${blockId}')`);
+      check("both are kept as blocks of the page", kept[0]?.n === drawingsBefore + 2, JSON.stringify(kept));
       await tablet.close();
       await fetch(`${FAKE}/fake-onyx`, { method: "POST", body: JSON.stringify({ device: false }) });
     }

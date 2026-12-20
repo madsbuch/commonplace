@@ -496,7 +496,7 @@ the transcript (none until it's transcribed). The settings route is
 ## Drawing blocks
 
 A drawing (`src/blocks/drawing.tsx`, `src/components/DrawingSheet.tsx`;
-DRAW-1 to DRAW-9) is an upright sheet (`drawing.sheet-ratio`, A4) drawn on
+DRAW-1 to DRAW-11) is an upright sheet (`drawing.sheet-ratio`, A4) drawn on
 with a pen. The block holds nothing: its strokes are rows of
 `drawing_strokes` (synced, migration 0020), each keyed by the block's id,
 so strokes drawn on two devices at once are all kept.
@@ -557,7 +557,19 @@ so strokes drawn on two devices at once are all kept.
   the permissions Onyx's base asks for. The fake Tauri layer is a Boox when
   the checks say (`/fake-onyx`), records what it's asked, and the checks
   hand strokes over with `__FAKE_PLUGIN_EMIT__` (`fake-tauri-init.js` keeps
-  every plugin listener).
+  every plugin listener). Release builds shrink with R8, so what Onyx's
+  libraries refer to and never ship is `-dontwarn`ed in the plugin's
+  `consumer-rules.pro` (R8 lists every missing class in one go).
+- Below a page's last block (DRAW-10, DRAW-11), on a device a stylus has
+  been used on (`src/lib/stylus.ts`, watched from `main.tsx`, kept in
+  localStorage) and in the e-ink theme, is `PageTail`: a pen's line there
+  (not a tap, `TAP_MOST`) becomes a drawing block at the page's end, before
+  an empty last paragraph, holding the line where it lay in the tail
+  (`lineOnSheet`: the tail is as wide as the text, as the sheet is; handed
+  over with `handOverLine`, taken by the sheet when it mounts), and its
+  Drawing button adds an empty one. Nothing there takes text, so the
+  keyboard stays down; it takes every touch and a finger scrolls in code
+  (`src/lib/fingerScroll.ts`, shared with the sheet).
 
 ## The library
 

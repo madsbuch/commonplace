@@ -7,8 +7,9 @@
 // ---------------------------------------------------------------------------
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { addStroke, DRAWING_TABLES, eraseStrokes, loadStrokes, newStrokeId, outlineOf, restoreStrokes } from "../lib/drawing";
+import { addStroke, DRAWING_TABLES, eraseStrokes, loadStrokes, newStrokeId, outlineOf, restoreStrokes, takeHandedLine } from "../lib/drawing";
 import { note } from "../lib/diagnostics";
+import { glide, scrollMove, startScroll, type FingerScroll } from "../lib/fingerScroll";
 import {
   argbOf,
   breadthAt,
@@ -42,7 +43,7 @@ import { EraserIcon, RedoIcon, UndoIcon } from "./Icons";
 
 const PEN_KEY = "drawing-pen";
 
-function savedPen(): PenWidth {
+export function savedPen(): PenWidth {
   try {
     const v = localStorage.getItem(PEN_KEY);
     return v === "fine" || v === "medium" || v === "broad" ? v : "medium";
@@ -57,16 +58,6 @@ const Strokes = memo(function Strokes(props: { strokes: readonly Stroke[]; hidde
   return <g>{paths.map((p) => (props.hidden.has(p.id) ? null : <path key={p.id} d={p.d} data-stroke={p.id} />))}</g>;
 });
 
-/** What scrolls the sheet's page: the nearest ancestor that scrolls up and down, else the document. */
-function scrollerOf(el: Element): Element {
-  for (let p = el.parentElement; p; p = p.parentElement) {
-    const y = getComputedStyle(p).overflowY;
-    if ((y === "auto" || y === "scroll") && p.scrollHeight > p.clientHeight) return p;
-  }
-  return document.scrollingElement ?? document.documentElement;
-}
-
-const isEink = () => document.documentElement.dataset["theme"] === "eink";
 
 /** How long after a pen stroke the page waits for the pen layer's stroke, before drawing the page's own. */
 const LAYER_WAIT_MS = 800;
@@ -97,16 +88,9 @@ type Active =
       /** While Boox's pen layer draws: how many of its strokes had come when this one began (the page's stroke stands in only if none comes). */
       shadow: number | null;
     }
-  | {
-      kind: "scroll";
-      pointer: number;
-      scroller: Element;
-      y: number;
-      t: number;
-      speed: number;
-    };
+  | ({ kind: "scroll" } & FingerScroll);
 
-// Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6, DRAW-9
+// Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6, DRAW-9, DRAW-10
 export function DrawingSheet(props: {
   /** The block's row id (`blk_…`). */
   blockId: string;
@@ -237,6 +221,13 @@ export function DrawingSheet(props: {
   };
   const commitRef = useRef(commitStroke);
   commitRef.current = commitStroke;
+
+  // Spec: DRAW-10
+  // A drawing made of a line drawn below the page's end keeps that line.
+  useEffect(() => {
+    const line = takeHandedLine(blockId);
+    if (line) commitRef.current(line, PEN_WIDTHS[penRef.current]);
+  }, [blockId]);
 
   // Spec: DRAW-9
   /** Where and how the pen layer draws, as the sheet shows now; none when the paper doesn't show. */
@@ -427,14 +418,7 @@ export function DrawingSheet(props: {
     if (!mayDraw(e.pointerType, where, stylusSeen.current)) {
       if (where === "page" && e.pointerType === "touch") {
         svg.setPointerCapture(e.pointerId);
-        active.current = {
-          kind: "scroll",
-          pointer: e.pointerId,
-          scroller: scrollerOf(svg),
-          y: e.clientY,
-          t: e.timeStamp,
-          speed: 0,
-        };
+        active.current = { kind: "scroll", ...startScroll(svg, e) };
       }
       return;
     }
@@ -496,12 +480,7 @@ export function DrawingSheet(props: {
     const a = active.current;
     if (!a || a.pointer !== e.pointerId) return;
     if (a.kind === "scroll") {
-      const dy = e.clientY - a.y;
-      const dt = Math.max(1, e.timeStamp - a.t);
-      a.scroller.scrollTop -= dy;
-      a.speed = 0.8 * (dy / dt) + 0.2 * a.speed;
-      a.y = e.clientY;
-      a.t = e.timeStamp;
+      scrollMove(a, e);
       return;
     }
     e.preventDefault();
@@ -525,27 +504,12 @@ export function DrawingSheet(props: {
     );
   };
 
-  /** Lets a finger's scroll run on a little after it lifts (not on e-ink, where nothing moves by itself). */
-  const glide = (scroller: Element, speed: number) => {
-    if (isEink() || Math.abs(speed) < 0.2) return;
-    let v = speed;
-    let last = performance.now();
-    const step = (now: number) => {
-      const dt = now - last;
-      last = now;
-      scroller.scrollTop -= v * dt;
-      v *= Math.pow(0.995, dt);
-      if (Math.abs(v) > 0.02 && !active.current) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  };
-
   const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     const a = active.current;
     if (!a || a.pointer !== e.pointerId) return;
     active.current = null;
     if (a.kind === "scroll") {
-      if (e.type === "pointerup") glide(a.scroller, a.speed);
+      if (e.type === "pointerup") glide(a, () => active.current !== null);
       return;
     }
     if (e.type === "pointercancel") note("warning", "drawing", "The system took a stroke away from the drawing as it was drawn", `${a.kind}, ${a.points.length} points`);

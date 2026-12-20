@@ -303,3 +303,30 @@ export function argbOf(css: string): number {
   const a = Math.min(255, Math.max(0, Math.round((Number.isFinite(alpha) ? alpha : 1) * 255)));
   return a * 0x1000000 + byte(m[1]) * 0x10000 + byte(m[2]) * 0x100 + byte(m[3]);
 }
+
+// Spec: DRAW-10
+/** How far a line drawn on the screen goes, along its points (CSS pixels): a tap goes nowhere. */
+export function lineLength(points: readonly { x: number; y: number }[]): number {
+  let length = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (a && b) length += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  return length;
+}
+
+/** Shorter than this (CSS pixels), a pen's touch below a page's end is a tap, not a line. */
+export const TAP_MOST = 12;
+
+// Spec: DRAW-10
+/**
+ * A line drawn below a page's end, on a sheet: where it was in the space it
+ * was drawn in (as wide as the text, as the sheet is) is where it is on the
+ * sheet, from its top left.
+ */
+export function lineOnSheet(points: readonly { x: number; y: number; p: number }[], area: { left: number; top: number; width: number }): Point[] {
+  if (area.width <= 0) return [];
+  const scale = SHEET_WIDTH / area.width;
+  return points.map((pt) => ({ x: (pt.x - area.left) * scale, y: (pt.y - area.top) * scale, p: pt.p }));
+}

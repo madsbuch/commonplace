@@ -53,7 +53,11 @@ import { installBlockTouchDrag } from "./blockTouchDrag";
 import { registerEditor, setDraggedBlock } from "../lib/editorBridge";
 import { setCursorBlock } from "../lib/currentView";
 import { useTablesVersion } from "../lib/live";
-import { useColorScheme } from "../lib/theme";
+import { useColorScheme, useEink } from "../lib/theme";
+import { handOverLine } from "../lib/drawing";
+import type { Point } from "../lib/drawingModel";
+import { useStylusSeen } from "../lib/stylus";
+import { PageTail } from "./PageTail";
 import { AddToLibraryDialog } from "./AddToLibraryDialog";
 import { LibraryIcon, ParagraphIcon, SubpageIcon } from "./Icons";
 import { PagePicker } from "./PagePicker";
@@ -699,6 +703,25 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     [editable, editor, openAddLibraryDialog, pageId, startInlineAddressImport],
   );
 
+  // Spec: DRAW-10, DRAW-11
+  // Below the last block, on a device a stylus has been used on and on e-ink: a drawing without the keyboard.
+  const stylusSeen = useStylusSeen();
+  const eink = useEink();
+  const offersDrawing = stylusSeen || eink;
+  const addDrawing = useCallback(
+    (line: Point[] | null) => {
+      const doc = editor.document;
+      const last = doc[doc.length - 1];
+      if (!last) return;
+      // An empty last line stays last, to type on after.
+      const blank = last.type === "paragraph" && last.children.length === 0 && (!Array.isArray(last.content) || last.content.length === 0);
+      const id = crypto.randomUUID();
+      if (line) handOverLine(dbId(id), line);
+      editor.insertBlocks([{ id, type: "drawing", props: {} }], last, blank ? "before" : "after");
+    },
+    [editor],
+  );
+
   const dragHandleMenu = useMemo(
     () =>
       function BookDragHandleMenu() {
@@ -772,6 +795,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
           <SuggestionMenuController triggerCharacter="@" getItems={linkItems} shouldOpen={shouldOpenAt} />
           <SideMenuController sideMenu={(p) => <SideMenu {...p} dragHandleMenu={dragHandleMenu} />} />
         </BlockNoteView>
+        {editable && offersDrawing ? <PageTail onDrawing={addDrawing} /> : null}
       </div>
       {addLibrary !== null ? (
         <AddToLibraryDialog
