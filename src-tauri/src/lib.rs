@@ -65,6 +65,7 @@ pub(crate) fn migrations() -> Vec<db::Migration> {
         db::Migration { version: 18, description: "pins", sql: include_str!("../migrations/0017_pins.sql") },
         db::Migration { version: 19, description: "library_epubs", sql: include_str!("../migrations/0018_library_epubs.sql") },
         db::Migration { version: 20, description: "library_teasers", sql: include_str!("../migrations/0019_library_teasers.sql") },
+        db::Migration { version: 21, description: "drawing_strokes", sql: include_str!("../migrations/0020_drawing_strokes.sql") },
     ]
 }
 
@@ -845,6 +846,8 @@ pub fn run() {
         .plugin(tauri_plugin_share_target::init())
         // Spec: APP-16
         .plugin(tauri_plugin_apk_installer::init())
+        // Spec: DRAW-9
+        .plugin(tauri_plugin_onyx_pen::init())
         .manage(Database::default())
         .manage(work::Work::default())
         .manage(std::sync::Arc::new(updater::UpdateService::default()))

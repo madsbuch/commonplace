@@ -403,3 +403,26 @@ pub struct RecordingMade {
     pub recording_id: String,
     pub chapters: Vec<ChapterMade>,
 }
+
+/// A stroke of a drawing block's pen (`drawing_strokes`).
+#[derive(Debug, Queryable, Selectable, Serialize)]
+#[diesel(table_name = drawing_strokes, check_for_backend(diesel::sqlite::Sqlite))]
+pub struct Stroke {
+    pub id: String,
+    pub block_id: String,
+    pub points: String,
+    pub width: f64,
+    pub created_at: String,
+}
+
+/// A stroke as the frontend adds it.
+#[derive(Debug, Insertable, Deserialize)]
+#[diesel(table_name = drawing_strokes)]
+#[serde(rename_all = "camelCase")]
+pub struct NewStroke {
+    pub id: String,
+    pub block_id: String,
+    pub points: String,
+    pub width: f64,
+    pub created_at: String,
+}

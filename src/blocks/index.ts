@@ -15,6 +15,7 @@ import { fieldsOf } from "../lib/guards";
 import { chat, chatBlockSpec } from "./chat";
 import { checklist, checklistBlockSpec } from "./checklist";
 import { code, codeBlockSpec } from "./code";
+import { drawing, drawingBlockSpec } from "./drawing";
 
 export { syntaxHighlighter } from "./code";
 import { heading, HEADING_LEVELS } from "./heading";
@@ -35,7 +36,7 @@ import { libraryLinkInlineSpec } from "./inline/libraryLink";
 import { dbId, editorId } from "./ids";
 import type { BlockType } from "./types";
 
-export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, checklist, code, quote, standout, math, lean, voice, chat, image, table, page];
+export const BLOCK_TYPES: readonly BlockType[] = [paragraph, heading, list, checklist, code, quote, standout, math, lean, voice, drawing, chat, image, table, page];
 
 export const schema = BlockNoteSchema.create({
   blockSpecs: {
@@ -51,6 +52,7 @@ export const schema = BlockNoteSchema.create({
     page: pageBlockSpec(),
     lean: leanBlockSpec(),
     voice: voiceBlockSpec(),
+    drawing: drawingBlockSpec(),
     chatBlock: chatBlockSpec(),
     imageBlock: imageBlockSpec(),
     tableBlock: tableBlockSpec(),

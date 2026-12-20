@@ -7,6 +7,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { computeLayout, getViewportWidth, LAYOUT, useViewportWidth, type LayoutState } from "./layout";
 import type { ChatRef } from "./schemas";
+import { getSidebarAway, useSidebarAway } from "./sidebar";
 
 const WIDTH_KEY = "chat-side-pane-width";
 
@@ -108,7 +109,7 @@ export function useDesiredChatPaneWidth(): number {
 
 /** Whether expanding a chat right now fits side by side with `<main>`. */
 export function canSplitChatNow(): boolean {
-  return computeLayout(getViewportWidth(), { chatPaneOpen: false }).canSplitChat;
+  return computeLayout(getViewportWidth(), { chatPaneOpen: false, sidebarAway: getSidebarAway() }).canSplitChat;
 }
 
 /** Single reactive layout state shared by `Layout`, `ChatSidePane`, `ChatBlock`, `ChatPage`, and `LibraryItemPage`. */
@@ -116,9 +117,10 @@ export function useAppLayout(suppressChatPane = false): LayoutState {
   const viewportWidth = useViewportWidth();
   const pane = useOpenChatPane();
   const preferred = useDesiredChatPaneWidth();
+  const sidebarAway = useSidebarAway();
   const chatPaneOpen = !suppressChatPane && pane !== null;
   return useMemo(
-    () => computeLayout(viewportWidth, { chatPaneOpen, desiredChatWidth: preferred }),
-    [viewportWidth, chatPaneOpen, preferred],
+    () => computeLayout(viewportWidth, { chatPaneOpen, desiredChatWidth: preferred, sidebarAway }),
+    [viewportWidth, chatPaneOpen, preferred, sidebarAway],
   );
 }

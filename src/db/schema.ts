@@ -716,3 +716,28 @@ export const pins = sqliteTable("pins", {
   position: text("position").notNull(),
   createdAt: text("created_at").notNull(),
 });
+
+// ---------------------------------------------------------------------------
+// Drawing blocks (src/blocks/drawing.tsx)
+// ---------------------------------------------------------------------------
+
+// Spec: DRAW-2, DRAW-4
+/**
+ * One stroke of a drawing block's pen, a row of its own: drawing on two
+ * devices at once keeps every stroke, and drawing never rewrites the block
+ * (or its revisions). `points` is JSON, a flat list of x, y and pressure for
+ * each point, x and y in thousandths of the sheet's width; `width` the same
+ * way. Erasing sets `erased_at` (undo clears it again); rows aren't removed.
+ */
+export const drawingStrokes = sqliteTable(
+  "drawing_strokes",
+  {
+    id: rowId("drawing_strokes"),
+    blockId: text("block_id").notNull(),
+    points: text("points").notNull(),
+    width: real("width").notNull(),
+    createdAt: text("created_at").notNull(),
+    erasedAt: text("erased_at"),
+  },
+  (t) => [index("drawing_strokes_block").on(t.blockId)],
+);

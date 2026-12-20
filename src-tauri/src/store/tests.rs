@@ -425,3 +425,33 @@ async fn the_start_page_reads_and_writes_as_the_frontend_asks() {
         "a page's own revisions and its blocks'; one never changed is left out"
     );
 }
+
+// Spec: DRAW-2, DRAW-4, DRAW-5
+#[tokio::test]
+async fn a_drawing_keeps_its_strokes_and_erasing_marks_them() {
+    let scratch = Scratch::new();
+    let db = migrated_db(&scratch).await;
+    let c = &mut *db.get().unwrap();
+    let stroke = |id: &str, block: &str, at: &str| {
+        json!({ "op": "add_stroke", "stroke": { "id": id, "blockId": block, "points": "[1,2,0.5,3,4,0.5]", "width": 6.0, "createdAt": at } })
+    };
+    let (_, changed) = ask(c, stroke("stroke_b", "blk_d", "2026-12-20T10:00:01.000Z"));
+    assert_eq!(changed, ["drawing_strokes"], "strokes sync");
+    ask(c, stroke("stroke_a", "blk_d", "2026-12-20T10:00:00.000Z"));
+    ask(c, stroke("stroke_c", "blk_other", "2026-12-20T10:00:00.000Z"));
+    ask(c, stroke("stroke_a", "blk_d", "2026-12-20T10:00:00.000Z"));
+    let ids = |c: &mut crate::db::Conn| -> Vec<String> {
+        let (rows, _) = ask(c, json!({ "op": "strokes", "blockId": "blk_d" }));
+        rows.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(ids(c), ["stroke_a", "stroke_b"], "a drawing's own strokes, in the order drawn, each once");
+    let (rows, _) = ask(c, json!({ "op": "strokes", "blockId": "blk_d" }));
+    assert_eq!(rows[0]["points"], "[1,2,0.5,3,4,0.5]");
+    assert_eq!(rows[0]["width"], 6.0);
+
+    let (_, changed) = ask(c, json!({ "op": "erase_strokes", "ids": ["stroke_a"], "at": "2026-12-20T10:01:00.000Z" }));
+    assert_eq!(changed, ["drawing_strokes"], "an erase syncs");
+    assert_eq!(ids(c), ["stroke_b"], "erased strokes aren't drawn");
+    ask(c, json!({ "op": "unerase_strokes", "ids": ["stroke_a"] }));
+    assert_eq!(ids(c), ["stroke_a", "stroke_b"], "undoing the erase brings it back");
+}

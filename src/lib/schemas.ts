@@ -946,3 +946,43 @@ export const PageChangedRowsSchema = z.array(z.object({ page_id: z.string(), cha
 
 /** Contributions per local day. */
 export const ContributionRowsSchema = z.array(z.object({ day: z.string(), count: z.number() }));
+
+// Spec: DRAW-2
+/** A drawing's strokes (`drawing_strokes`), not erased, in the order drawn. */
+export const StrokeRowsSchema = z.array(z.object({ id: z.string(), block_id: z.string(), points: z.string(), width: z.number() }));
+
+// Spec: DRAW-2
+/** A stroke's points as kept: a flat list of numbers (x, y, pressure, …); a list that isn't one reads as no points. */
+export function parseStrokePoints(text: string): number[] {
+  try {
+    const parsed = z.array(z.number()).safeParse(parseJson(text));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
+// Spec: DRAW-9
+/** Whether a Boox's pen layer is there (`plugin:onyx-pen|available`); an answer that can't be read says no. */
+export function parsePenLayerAvailable(raw: unknown): { available: boolean; reason: string } {
+  const r = z.object({ available: z.boolean(), reason: z.string().default("") }).safeParse(raw);
+  return r.success ? r.data : { available: false, reason: "an answer that couldn't be read" };
+}
+
+/** The pen layer as it started: where the web view sits on the screen, in its pixels. */
+export function parsePenLayerBegun(raw: unknown): { offsetX: number; offsetY: number; maxPressure: number } {
+  const r = z.object({ offsetX: z.number().default(0), offsetY: z.number().default(0), maxPressure: z.number().default(0) }).safeParse(raw);
+  return r.success ? r.data : { offsetX: 0, offsetY: 0, maxPressure: 0 };
+}
+
+/** A stroke or an erasing from the pen layer: its points, `[x, y, pressure, …]`; none when it can't be read. */
+export function parsePenLayerPoints(raw: unknown): number[] {
+  const r = z.object({ points: z.array(z.number()) }).safeParse(raw);
+  return r.success ? r.data.points : [];
+}
+
+/** Whether the panel is drawing the pen's line, and what failed if something did. */
+export function parsePenLayerState(raw: unknown): { on: boolean; error?: string | undefined } | null {
+  const r = z.object({ on: z.boolean(), error: z.string().optional() }).safeParse(raw);
+  return r.success ? r.data : null;
+}

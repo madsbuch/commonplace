@@ -68,6 +68,35 @@ export const MicIcon = () => (
     <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
   </Icon>
 );
+export const DrawIcon = () => (
+  <Icon>
+    <path d="M4 20c3-1 4.5-4 7-4s2.5 3 5 3 3-2 4-3" />
+    <path d="m14.5 4.5 3 3L10 15l-3.5.5.5-3.5z" />
+  </Icon>
+);
+export const EraserIcon = () => (
+  <Icon>
+    <path d="M8 20h12" />
+    <path d="M4.5 14.5 13 6a2 2 0 0 1 2.8 0l3.2 3.2a2 2 0 0 1 0 2.8L11 20H8l-3.5-3.5a1.4 1.4 0 0 1 0-2Z" />
+  </Icon>
+);
+export const UndoIcon = () => (
+  <Icon>
+    <path d="M9 14 4 9l5-5" />
+    <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+  </Icon>
+);
+export const RedoIcon = () => (
+  <Icon>
+    <path d="m15 14 5-5-5-5" />
+    <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+  </Icon>
+);
+export const FullScreenIcon = () => (
+  <Icon>
+    <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+  </Icon>
+);
 export const HomeIcon = () => (
   <Icon>
     <path d="M4 10.5 12 4l8 6.5" />

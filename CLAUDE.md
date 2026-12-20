@@ -19,7 +19,7 @@ before editing the spec).
   idea; don't bring one back without asking.
 - What isn't decided stays out of the spec. Ask instead of guessing.
 - Requirement id prefixes: `BOOK-` (book), `PAGE-` (pages), `BLK-` (blocks),
-  `PAR-`/`HEAD-`/`LIST-`/`CHK-`/`CODE-`/`QUOTE-`/`STAND-`/`MATH-`/`LEAN-`/`VOICE-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
+  `PAR-`/`HEAD-`/`LIST-`/`CHK-`/`CODE-`/`QUOTE-`/`STAND-`/`MATH-`/`LEAN-`/`VOICE-`/`DRAW-` (block types), `LNK-` (links), `LIB-` (library), `AUD-` (the audio library), `PPL-` (people and institutions), `AST-`
   (assistant), `CHAT-` (chats), `ATL-` (assistant tools), `MEM-` (memory), `AI-` (models and costs), `APP-` (app), `STO-` (storage),
   `SYN-` (what syncing a book adds), `ENG-` (engineering), `DEV-` (development builds), `ID-` (row ids), `DIAG-` (diagnostics), `WORK-` (work in
   the background), `HOME-` (the start page). Stories use `US-`. Requirements keep their
@@ -512,6 +512,91 @@ the transcript (none until it's transcribed). The settings route is
   keeps `speech.webm` as every recording, has no model until the checks
   "download" it, and hears the same two paragraphs in everything; the
   browser checks record from Chromium's stand-in microphone.
+
+## Drawing blocks
+
+A drawing (`src/blocks/drawing.tsx`, `src/components/DrawingSheet.tsx`;
+DRAW-1 to DRAW-12) is an upright sheet (`drawing.sheet-ratio`, A4) drawn on
+with a pen. The block holds nothing: its strokes are rows of
+`drawing_strokes` (synced, migration 0020), each keyed by the block's id,
+so strokes drawn on two devices at once are all kept.
+
+- A stroke's `points` are a flat JSON list `[x, y, pressure, …]` in
+  thousandths of the sheet's width (`flatPoints`/`pointsOf`), its `width`
+  one of the pens (`drawing.width-*`). It's drawn with perfect-freehand,
+  broader where pressed harder, in the text's colour (`currentColor`).
+- Erasing sets `erased_at` (the eraser takes a stroke whole; a stylus's
+  eraser end erases whatever tool is picked); undo and redo since the
+  drawing was opened erase and bring back the same rows. The store's
+  requests are `strokes`, `add_stroke`, `erase_strokes`, `unerase_strokes`
+  (`src-tauri/src/store/drawing.rs`). `drawingModel.ts` is the pure part.
+- The sheet takes every touch (`touch-action: none`): Android's web view
+  treats a pen like a finger for scrolling and would cancel its stroke to
+  scroll, and Chrome doesn't say which touches are a pen's (`touchType` is
+  Safari's). In a page a pen or mouse draws and a finger scrolls the page in
+  code (`scrollerOf`, gliding on a little after, not on e-ink); full screen
+  (`/drawing/<block id>`, `DrawingPage.tsx`, a portal on `<body>`, over
+  everything) a finger draws too until a stylus has. Points come through the
+  SVG's `getScreenCTM`, taken once when the pointer goes down, so the sheet
+  may sit letterboxed full screen.
+- The stroke being drawn is ink on a canvas over the sheet (`desynchronized`,
+  a segment per pointer event, as broad as the stroke will be: `breadthAt`),
+  cleared two frames after the stroke is in the SVG; outlines are worked out
+  once per stroke (`outlineOf`). Writes go one after another (`inTurn` in
+  `drawing.ts`), and a stroke not written yet is shown anyway
+  (`withPending`), so a read can't take it away. Pointer kinds seen, strokes
+  the system cut short and failed writes are noted in the diagnostics
+  (`drawing`). The browser checks draw with a pen (CDP, with pressure) and a
+  finger on a touch screen.
+- The assistant sees "(A drawing)" in a page's Markdown (DRAW-8).
+- Full screen on a Boox (DRAW-9) the e-ink panel draws the pen's line
+  itself, through Onyx's pen SDK: `src-tauri/plugins/onyx-pen`
+  (`OnyxPenPlugin.kt`: `TouchHelper` over the app's web view, its surface
+  flinger renderer only, so it puts no touch listener on the web view; the
+  frontend calls its commands, `src/lib/onyxPen.ts`). `begin`/`update` give
+  it the paper's rectangle in the web view's pixels (`layerRect`), the line
+  (`layerWidth`, the pen at an even press) and colour (`argbOf`), and
+  `enabled` (off with the eraser picked, so the pen reaches the page); each
+  stroke comes back as the pen lifts (`stroke`, `[x, y, pressure, …]`,
+  pressure 0 to 1; the eraser end's as `erase`) and is kept as any other
+  (`layerPoints`: points in the screen's pixels rather than the view's are
+  moved back). While it draws the screen doesn't show the page, so once the
+  sheet has the stroke it asks for `refresh`, which waits until the pen has
+  been up 600 ms, then turns the panel off for 150 ms. `state` says whether
+  the panel draws; a pen's own pointer events meanwhile only stand in, kept
+  if no stroke from the panel comes within 800 ms, and three such misses in
+  a row end the layer. Which TouchPoint space and how a refresh shows are
+  noted in the diagnostics, since only a Boox tells. Onyx publishes the SDK
+  only in its own Maven repository: `scripts/android-onyx.mjs` (CI) fetches
+  the eight artifacts it needs, checks each file against a pinned SHA-256,
+  lays them out as `gen/android/onyx-maven` (git-ignored), lets the root
+  build take `com.onyx.android.sdk` only from there (`exclusiveContent`),
+  and keeps one `libc++_shared.so` (two of Onyx's libraries bring their own;
+  each has what the others' code calls). `mmkv` and `easypermissions`, which
+  it names but only JCenter had, are excluded; the plugin's manifest drops
+  the permissions Onyx's base asks for. The fake Tauri layer is a Boox when
+  the checks say (`/fake-onyx`), records what it's asked, and the checks
+  hand strokes over with `__FAKE_PLUGIN_EMIT__` (`fake-tauri-init.js` keeps
+  every plugin listener). Release builds shrink with R8, so what Onyx's
+  libraries refer to and never ship is `-dontwarn`ed in the plugin's
+  `consumer-rules.pro` (R8 lists every missing class in one go).
+- Below a page's last block (DRAW-10, DRAW-11), on a device a stylus has
+  been used on (`src/lib/stylus.ts`, watched from `main.tsx`, kept in
+  localStorage) and in the e-ink theme, is `PageTail`: a pen's line there
+  (not a tap, `TAP_MOST`) becomes a drawing block at the page's end, before
+  an empty last paragraph, holding the line where it lay in the tail
+  (`lineOnSheet`: the tail is as wide as the text, as the sheet is; handed
+  over with `handOverLine`, taken by the sheet when it mounts), and its
+  Drawing button adds an empty one. Nothing there takes text; it takes
+  every touch and a finger scrolls in code (`src/lib/fingerScroll.ts`,
+  shared with the sheet).
+- A Boox's keyboard writes by hand: while the page's text has the focus it
+  takes the pen anywhere on the screen for text, so no drawing gets the
+  line (DRAW-12). A drawing (touched, or a pen hovering over it), the space
+  below the page's end, its button and the full screen call
+  `putKeyboardAway` (`src/lib/keyboard.ts`): the text loses the focus, and
+  on a Boox the onyx-pen plugin's `keyboard_away` hides the keyboard
+  (`InputMethodManager`), which a blur alone may leave up.
 
 ## The library
 
@@ -1104,8 +1189,9 @@ via `process.execPath`).
   `tauri android init --ci`, adds release signing with
   `scripts/android-signing.mjs`, the icons with `scripts/android-icons.mjs`,
   the share sheet's filters with `scripts/android-share.mjs`, the
-  microphone's permissions with `scripts/android-microphone.mjs` and the
-  camera app's query with `scripts/android-camera.mjs`. Once
+  microphone's permissions with `scripts/android-microphone.mjs`, the
+  camera app's query with `scripts/android-camera.mjs` and Onyx's pen SDK
+  with `scripts/android-onyx.mjs`. Once
   generated locally (needs the Android SDK and NDK), commit it and run the
   scripts once; CI then uses it as is.
 - Release signing for Android reads the secrets `ANDROID_KEYSTORE` (base64),

@@ -11,6 +11,7 @@ import {
   ChecklistIcon,
   CodeIcon,
   DisplayMathIcon,
+  DrawIcon,
   Heading1Icon,
   Heading2Icon,
   Heading3Icon,
@@ -113,6 +114,13 @@ export const SLASH_MENU_SPECS: readonly SlashMenuSpec[] = [
     subtext: "Record and transcribe on this device",
     group: "Notes & Tools",
     aliases: ["voice", "record", "recording", "dictate", "transcribe", "audio", "speech", "optag", "tale"],
+  },
+  {
+    key: "drawing",
+    title: "Drawing",
+    subtext: "A sheet to draw on with a pen",
+    group: "Notes & Tools",
+    aliases: ["drawing", "draw", "sketch", "handwriting", "pen", "stylus", "tegning", "tegn"],
   },
   { key: "subpage", title: "Subpage", subtext: "Create a nested page linked from here", group: "Notes & Tools", aliases: ["page", "subpage", "new page", "child page"] },
   {
@@ -220,6 +228,9 @@ export function buildSlashMenuItems(
     }),
     item("voice", <MicIcon />, () => {
       replaceOrInsert(editor, { type: "voice", props: { text: "", seconds: 0, language: "", model: "" } });
+    }),
+    item("drawing", <DrawIcon />, () => {
+      replaceOrInsert(editor, { type: "drawing", props: {} });
     }),
     item("subpage", <SubpageIcon />, () => {
       const at = editor.getTextCursorPosition().block;

@@ -558,6 +558,10 @@ export function toMarkdown(blocks: readonly DocBlock[], pageTitle: (id: string) 
         lines.push(said ? `${indent}> (${what}) ${said.replace(/\n+/g, `\n${indent}> `)}` : `${indent}> (${what}, ${seconds > 0 ? "not transcribed yet" : "nothing recorded yet"})`);
         break;
       }
+      // Spec: DRAW-8
+      case "drawing":
+        lines.push(`${indent}(A drawing)`);
+        break;
       // Spec: QUOTE-1, QUOTE-3
       case "quote": {
         const body = text

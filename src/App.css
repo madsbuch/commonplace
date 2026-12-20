@@ -1520,6 +1520,21 @@ button:disabled {
 .brand {
   flex: none;
   padding: 14px 14px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* Spec: APP-20 */
+.sidebar-away {
+  margin-left: auto;
+  border: none;
+  padding: 4px;
+  color: var(--muted);
+  border-radius: 6px;
+}
+.sidebar-away:hover {
+  color: var(--fg);
+  background: var(--hover);
 }
 .brand-link {
   display: inline-flex;
@@ -5527,4 +5542,245 @@ a.settings-row:hover {
 }
 :root[data-theme="eink"] .sync-transfer .progress-bar > div {
   background: var(--fg);
+}
+
+/* Spec: DRAW-1, DRAW-3, DRAW-6 — a drawing block: an upright sheet the width
+   of the text, its tools above it. Strokes are the text's colour. */
+.drawing {
+  width: 100%;
+  margin: 6px 0;
+  font-family: var(--font-ui);
+  color: var(--fg);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.drawing-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 0 6px;
+}
+.drawing-tools-gap {
+  flex: 1;
+}
+.drawing-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.drawing-tool:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+.drawing-tool[aria-pressed="true"] {
+  border-color: var(--line);
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+.drawing-tool:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.drawing-pen-dot {
+  display: block;
+  border-radius: 50%;
+  background: currentColor;
+}
+.drawing-surface {
+  position: relative;
+}
+.drawing-sheet {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1000 / 1414.2;
+  /* The sheet takes every touch: a pen on it is never taken for a scroll. In
+     a page a finger scrolls the page in code. */
+  touch-action: none;
+  cursor: crosshair;
+}
+/* The stroke being drawn, over the sheet until it's drawn into it. */
+.drawing-ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.drawing-sheet.erasing {
+  cursor: cell;
+}
+.drawing-sheet path {
+  fill: currentColor;
+}
+.drawing-paper {
+  fill: var(--bg);
+  stroke: var(--line);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.drawing-done {
+  margin-left: 6px;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Spec: DRAW-6, DRAW-7 — full screen: over everything, the sheet as large as
+   the screen allows, and every finger on it draws (or nothing scrolls). */
+.drawing-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  flex-direction: column;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  background: var(--sidebar);
+}
+.drawing.drawing-full {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+.drawing-tools .drawing-expand {
+  margin-left: 6px;
+}
+/* Selected (to delete or move it), the block is outlined as any is, but its
+   sheet isn't tinted. */
+.bn-block-content[data-content-type="drawing"].ProseMirror-selectednode > ::after,
+.ProseMirror-selectednode > .bn-block-content[data-content-type="drawing"] > ::after {
+  background-color: transparent;
+}
+.drawing-full .drawing-tools {
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+}
+.drawing-full .drawing-surface {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.drawing-full .drawing-sheet {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+:root[data-theme="eink"] .drawing-tool[aria-pressed="true"] {
+  border-color: var(--fg);
+}
+:root[data-theme="eink"] .drawing-paper {
+  stroke: var(--fg);
+}
+/* Spec: DRAW-6 — tapped with a pen or a finger, the tools are a fingertip
+   wide, as is everything on an e-ink tablet. */
+@media (pointer: coarse) {
+  .drawing-tools {
+    gap: 6px;
+  }
+  .drawing-tool {
+    width: 48px;
+    height: 48px;
+    border-radius: 10px;
+  }
+  .drawing-tool svg {
+    width: 26px;
+    height: 26px;
+  }
+  .drawing-pen-dot {
+    transform: scale(1.5);
+  }
+  .drawing-done {
+    padding: 12px 22px;
+    font-size: 17px;
+  }
+}
+:root[data-theme="eink"] .drawing-tools {
+  gap: 6px;
+}
+:root[data-theme="eink"] .drawing-tool {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+}
+:root[data-theme="eink"] .drawing-tool svg {
+  width: 26px;
+  height: 26px;
+}
+:root[data-theme="eink"] .drawing-pen-dot {
+  transform: scale(1.5);
+}
+:root[data-theme="eink"] .drawing-done {
+  padding: 12px 22px;
+  font-size: 17px;
+}
+
+/* Spec: DRAW-10, DRAW-11 — below a page's last block, on a device a stylus
+   has been used on and on e-ink: the pen draws a drawing into being, and a
+   button adds one. As wide as the text, as a drawing's sheet is; it takes
+   every touch (a finger scrolls in code), so the pen is never a scroll. */
+.page-tail {
+  position: relative;
+  padding-left: 54px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.page-tail-area {
+  min-height: 40vh;
+  padding-top: 12px;
+}
+.page-tail-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  cursor: pointer;
+}
+.page-tail-add svg {
+  width: 20px;
+  height: 20px;
+}
+.page-tail-add:hover {
+  border-color: var(--fg);
+  color: var(--fg);
+}
+.page-tail-ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  color: var(--fg);
+}
+:root[data-theme="eink"] .page-tail-add {
+  border: 2px solid var(--fg);
+  color: var(--fg);
+}
+@media (max-width: 760px) {
+  .page-tail {
+    padding-left: 26px;
+  }
 }

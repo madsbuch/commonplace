@@ -47,6 +47,8 @@ export interface LayoutInput {
   chatPaneOpen: boolean;
   /** Desired chat pane width (e.g. saved from the author's resize drag). */
   desiredChatWidth?: number;
+  /** Whether the author put the sidebar away (APP-20): it's a drawer then, whatever the width. */
+  sidebarAway?: boolean;
 }
 
 export interface LayoutState {
@@ -91,9 +93,11 @@ export function computeLayout(viewportWidth: number, input: LayoutInput): Layout
   const compact = vw <= LAYOUT.phoneMaxWidth;
   const canSplitChat = vw >= SPLIT_CHAT_MIN_WIDTH;
   const desired = input.desiredChatWidth ?? LAYOUT.chatPaneDefault;
+  // Spec: APP-20
+  const canPin = !input.sidebarAway;
 
   if (!input.chatPaneOpen) {
-    const sidebarMode: SidebarMode = compact ? "drawer" : "pinned";
+    const sidebarMode: SidebarMode = compact || !canPin ? "drawer" : "pinned";
     const sidebarUsed = sidebarMode === "pinned" ? LAYOUT.sidebarWidth : 0;
     const mainWidth = Math.max(0, vw - sidebarUsed);
     return {
@@ -104,7 +108,7 @@ export function computeLayout(viewportWidth: number, input: LayoutInput): Layout
       chatPaneMode: "none",
       chatPaneWidth: 0,
       chatPaneMaxWidth: canSplitChat
-        ? Math.min(LAYOUT.chatPaneMax, Math.max(LAYOUT.chatPaneMin, vw - (vw >= THREE_PANE_MIN_WIDTH ? LAYOUT.sidebarWidth : 0) - LAYOUT.minMainWithChat))
+        ? Math.min(LAYOUT.chatPaneMax, Math.max(LAYOUT.chatPaneMin, vw - (canPin && vw >= THREE_PANE_MIN_WIDTH ? LAYOUT.sidebarWidth : 0) - LAYOUT.minMainWithChat))
         : 0,
       mainWidth,
       tocMode: mainWidth >= LAYOUT.minMainWithToc ? "pinned" : "overlay",
@@ -112,7 +116,7 @@ export function computeLayout(viewportWidth: number, input: LayoutInput): Layout
   }
 
   if (!canSplitChat) {
-    const sidebarMode: SidebarMode = compact ? "drawer" : "pinned";
+    const sidebarMode: SidebarMode = compact || !canPin ? "drawer" : "pinned";
     const sidebarUsed = sidebarMode === "pinned" ? LAYOUT.sidebarWidth : 0;
     const mainWidth = Math.max(0, vw - sidebarUsed);
     return {
@@ -128,7 +132,7 @@ export function computeLayout(viewportWidth: number, input: LayoutInput): Layout
     };
   }
 
-  const sidebarMode: SidebarMode = vw >= THREE_PANE_MIN_WIDTH ? "pinned" : "drawer";
+  const sidebarMode: SidebarMode = canPin && vw >= THREE_PANE_MIN_WIDTH ? "pinned" : "drawer";
   const sidebarUsed = sidebarMode === "pinned" ? LAYOUT.sidebarWidth : 0;
   const chatPaneMaxWidth = Math.min(LAYOUT.chatPaneMax, Math.max(LAYOUT.chatPaneMin, vw - sidebarUsed - LAYOUT.minMainWithChat));
   const chatPaneWidth = clamp(desired, LAYOUT.chatPaneMin, chatPaneMaxWidth);

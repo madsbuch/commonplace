@@ -216,6 +216,10 @@ let voiceModelHere = false;
 // Spec: APP-19
 /** Whether this "device" has an e-ink screen, as the checks set it (`/fake-eink`). */
 let einkDevice = false;
+// Spec: DRAW-9
+/** Whether this "device" has a Boox's pen layer, as the checks set it, and what the app asked of it (`/fake-onyx`). */
+let onyxDevice = false;
+const onyxLog: { cmd: string; args: Record<string, unknown> }[] = [];
 const VOICE_MODEL_BYTES = 574_041_195;
 /** What the stand-in speech model "hears" in every recording. */
 const VOICE_HEARD = "Det her er en tanke, sagt højt.\n\nAnd then a second one, in English.";
@@ -499,6 +503,15 @@ if (import.meta.main) {
       if (url.pathname === "/fake-transfer") {
         transfer = z.object({ transfer: z.unknown() }).parse(await req.json()).transfer ?? null;
         return Response.json({ ok: true }, { headers: cors });
+      }
+      if (url.pathname === "/fake-onyx") {
+        if (req.method === "POST") {
+          const body: unknown = await req.json();
+          onyxDevice = typeof body === "object" && body !== null && "device" in body && body.device === true;
+          onyxLog.length = 0;
+          return Response.json({ ok: true }, { headers: cors });
+        }
+        return Response.json(onyxLog, { headers: cors });
       }
       if (url.pathname === "/fake-share") {
         sharesWaiting.push(await req.json());
@@ -890,6 +903,17 @@ if (import.meta.main) {
         }
         // Spec: APP-19
         if (cmd === "device_eink") return Response.json({ ok: einkDevice }, { headers: cors });
+        // Spec: DRAW-9
+        // A Boox's pen layer: there when the checks say so; what's asked of it recorded. Its strokes come from the checks (__FAKE_PLUGIN_EMIT__).
+        if (cmd.startsWith("plugin:onyx-pen|")) {
+          const what = cmd.slice("plugin:onyx-pen|".length);
+          if (what === "register_listener" || what === "remove_listener") return Response.json({ ok: null }, { headers: cors });
+          if (what === "available") return Response.json({ ok: { available: onyxDevice, reason: onyxDevice ? "" : "not an Onyx Boox" } }, { headers: cors });
+          if (!onyxDevice) return Response.json({ err: "not an Onyx Boox" }, { headers: cors });
+          onyxLog.push({ cmd: what, args });
+          if (what === "begin") return Response.json({ ok: { offsetX: 0, offsetY: 0, maxPressure: 4096 } }, { headers: cors });
+          return Response.json({ ok: null }, { headers: cors });
+        }
         // Spec: APP-14, APP-15, APP-16
         if (cmd === "app_update_info") {
           return Response.json(

@@ -26,6 +26,7 @@ export const ID_PREFIXES = {
   recordings: "recording",
   block_images: "img",
   pins: "pin",
+  drawing_strokes: "stroke",
 } as const;
 
 export type IdTable = keyof typeof ID_PREFIXES;

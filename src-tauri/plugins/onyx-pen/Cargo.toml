@@ -1,0 +1,21 @@
+[package]
+name = "tauri-plugin-onyx-pen"
+version = "0.1.0"
+description = "Ink drawn by the e-ink panel itself as an Onyx Boox's pen moves, its strokes handed to the app"
+edition = "2021"
+links = "tauri-plugin-onyx-pen"
+
+[dependencies]
+tauri = { version = "2" }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[lints.rust]
+# No unsafe Rust; see CLAUDE.md.
+# Spec: keel.TYP-5
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(mobile)',
+  'cfg(desktop)',
+] }

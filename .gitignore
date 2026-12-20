@@ -46,3 +46,5 @@ src-tauri/gen/android/.gradle
 
 # Agent worktrees
 .claude/worktrees/
+# Onyx's pen SDK, fetched and checked by scripts/android-onyx.mjs
+src-tauri/gen/android/onyx-maven

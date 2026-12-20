@@ -121,6 +121,7 @@ export const ROUTES: readonly { address: string; shows: string }[] = [
   },
   { address: "/library/people/<person id>", shows: "A person: what they wrote, where they were, who they wrote with." },
   { address: "/library/institutions/<institution id>", shows: "An institution: its items and people." },
+  { address: "/drawing/<block id>", shows: "A drawing block full screen, to draw on; Done goes back to its page." },
   { address: "/chats/<chat id>", shows: "One chat block expanded full screen, linking back to its page." },
   { address: "/memory", shows: "Your memory." },
   { address: "/audio", shows: "The audio library: recordings of papers read aloud, and spoken summaries." },
