@@ -46,7 +46,7 @@ export function TransferProgress({ transfer }: { transfer: Transfer }) {
             <div style={{ width: `${Math.round(piece.part * 100)}%` }} />
           </div>
           <Text size="xs" c="dimmed">
-            Large file: {piece.line}
+            This part: {piece.line}
           </Text>
         </>
       )}

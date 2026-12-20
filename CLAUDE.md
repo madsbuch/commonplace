@@ -230,7 +230,8 @@ The book syncs peer to peer over the local network, as Tally does
   rows and `Batch::left`; the service emits `sync-progress` (at most every
   250 ms, `null` when it ends) and puts it in the status (`transfer`). The
   Sync page shows it under the device (`TransferProgress`,
-  `src/components/SyncTransfer.tsx`; a bar for a large file), the sidebar
+  `src/components/SyncTransfer.tsx`; a bar for a message over one chunk:
+  a large file, or a batch), the sidebar
   line says "Receiving from …" meanwhile. Idle syncs never show. The fake
   Tauri layer takes one from `/fake-transfer` (it has no events: the screens
   read it from the status).

@@ -621,7 +621,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     const transferText = transferShown ? await page.locator(".sync-transfer").innerText() : "";
     check(
       "a sync moving rows says which way, how much, and how far along a large file is",
-      transferText.includes("Receiving · 120 changes, 14 MB · about 300 left") && transferText.includes("Large file: 12 MB of 48 MB"),
+      transferText.includes("Receiving · 120 changes, 14 MB · about 300 left") && transferText.includes("This part: 12 MB of 48 MB"),
       transferText,
     );
     const sidebarSync = await page.locator(".sidebar-sync").innerText();
