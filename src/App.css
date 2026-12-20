@@ -1520,6 +1520,21 @@ button:disabled {
 .brand {
   flex: none;
   padding: 14px 14px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* Spec: APP-20 */
+.sidebar-away {
+  margin-left: auto;
+  border: none;
+  padding: 4px;
+  color: var(--muted);
+  border-radius: 6px;
+}
+.sidebar-away:hover {
+  color: var(--fg);
+  background: var(--hover);
 }
 .brand-link {
   display: inline-flex;

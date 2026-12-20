@@ -52,9 +52,19 @@
     },
     {
       "id": "PPL-8",
-      "text": "An item shows its authors as a line of names above what's read, each leading to what else the library has of theirs; the rest of a long list, and the authors' institutions, show when asked for.",
+      "text": "An item shows its authors as a line of names with its details, each leading to what else the library has of theirs; the rest of a long list, and the authors' institutions, show when asked for.",
+      "history": [
+        {
+          "version": 1,
+          "text": "An item shows its authors as a line of names above what's read, each leading to what else the library has of theirs; the rest of a long list, and the authors' institutions, show when asked for.",
+          "reason": "Reading, the author found the authors and the pages linking to an item distracting above the text, and asked for them under Details, so what's read has the room (LIB-45).",
+          "date": "2026-12-20"
+        }
+      ],
+      "version": 2,
       "related": [
-        "#PPL-3"
+        "#PPL-3",
+        "#LIB-45"
       ]
     }
   ],

@@ -74,6 +74,13 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
       await page.keyboard.press("End");
     };
 
+    /** Opens an item's details, where its authors, what it is and what links to it are (LIB-45). */
+    const openDetails = async () => {
+      const button = page.locator(".library-item-bar").getByRole("button", { name: "Details" });
+      await button.waitFor({ timeout: 5000 });
+      if ((await button.getAttribute("aria-pressed")) !== "true") await button.click();
+    };
+
     // Spec: PAGE-1, BOOK-7, BOOK-8, BOOK-9, BOOK-10, BOOK-11, BOOK-5
     await page.goto(APP);
     await page.getByRole("button", { name: "New page" }).first().click();
@@ -237,6 +244,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("an item without contents still has Contents, with its Beginning to listen from", bare.length === 1 && bare[0].startsWith("Beginning") && (await page.locator(".toc-panel .toc-listen").count()) === 1, JSON.stringify(bare));
     const counts = await q("SELECT (SELECT count(*) FROM people) AS people, (SELECT count(*) FROM institutions) AS insts");
     check("a new item's authors and institutions link to existing ones", counts[0].people === 2 && counts[0].insts === 2, JSON.stringify(counts));
+    await openDetails();
     await page.locator(".item-authors a", { hasText: "Turing" }).first().click();
     await page.waitForURL(/\/library\/people\//);
     await page.waitForTimeout(800);
@@ -954,6 +962,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.keyboard.press("Escape");
     await page.waitForTimeout(1200);
     await page.goto(APP + "/library/" + arx?.id + "?view=pdf");
+    await openDetails();
     await page.locator(".item-linked-from").waitFor({ timeout: 5000 }).catch(() => undefined);
     check("an item lists the pages that link to it", (await page.locator(".item-linked-from").innerText().catch(() => "")).includes("Simple types"));
     if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "linked-from.png") });
@@ -999,6 +1008,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("its figure inside it, its maths as MathML once, its video a link", post?.html.includes('src="data:image/png;base64,') && post?.html.includes('alttext="O(n)"') && !post?.html.includes("O(n) drawn") && post?.html.includes('href="https://blog.example.com/media/talk.mp4"') && !post?.html.includes("<video"));
     const postAuthors = await q(`SELECT p.name, i.name AS inst FROM authorships s JOIN people p ON p.id = s.person_id LEFT JOIN affiliations a ON a.authorship_id = s.id LEFT JOIN institutions i ON i.id = a.institution_id WHERE s.item_id = '${post?.id}' ORDER BY s.position`);
     check("the byline's authors stand, with the institutions the model read", postAuthors.map((a) => `${a.name}/${a.inst}`).join(", ") === "Grace Hopper/Example Labs, Ada Lovelace/null", JSON.stringify(postAuthors));
+    await openDetails();
     check("it opens as text, its sections as its contents, its site linked", (await page.locator(".html-reader").innerText()).includes("Front ends") && (await page.locator(".item-meta a", { hasText: "blog.example.com" }).count()) === 1);
     if (!(await page.locator(".toc-panel").isVisible())) await page.locator(".toc-toggle").click();
     const postToc = await page.locator(".toc").innerText();
@@ -1254,6 +1264,10 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("with room for its title in the bar", titleWidth > 150, String(titleWidth));
     const figure = await page.locator('.html-reader img[alt="The Transformer"]').boundingBox();
     check("and its figures fit the screen", figure !== null && figure.width <= 390 && figure.height < 600, JSON.stringify(figure));
+    // Spec: LIB-45
+    check("what's read has the room under the bar: who wrote it and what links to it wait under Details", (await page.locator(".item-head").count()) === 0);
+    await openDetails();
+    check("and show there", await page.locator(".item-head .item-authors").waitFor({ timeout: 5000 }).then(() => true, () => false));
     // Spec: PPL-8
     const authorsLine = page.locator(".item-head .item-authors");
     check(
@@ -1796,6 +1810,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "quotes.png") });
     await page.locator(".quote-attribution .library-link").click();
     await page.waitForURL(/\/library\//);
+    await openDetails();
     await page.locator(".item-linked-from", { hasText: "Quotes" }).waitFor({ timeout: 5000 }).catch(() => undefined);
     check(
       "a library link in a quote's attribution opens the item and counts as linking from the page",
@@ -2010,6 +2025,30 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.getByRole("menuitem", { name: "Unpin from start page" }).click();
     await page.waitForTimeout(400);
     check("unpinning takes the pin away", (await q("SELECT count(*) AS n FROM pins"))[0].n === 1);
+
+    // Spec: APP-20
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.goto(APP + "/library");
+    await page.locator(".sidebar").waitFor();
+    const widths = () =>
+      page.evaluate(() => ({
+        main: Math.round(document.querySelector(".main")?.getBoundingClientRect().width ?? 0),
+        sidebarRight: Math.round(document.querySelector(".sidebar")?.getBoundingClientRect().right ?? 0),
+      }));
+    await page.getByRole("button", { name: "Put the sidebar away" }).click();
+    await page.waitForTimeout(400);
+    const putAway = await widths();
+    check("the sidebar can be put away, giving the screen the whole width", putAway.main === 1200 && putAway.sidebarRight <= 0 && (await page.locator(".sidebar-toggle").isVisible()), JSON.stringify(putAway));
+    await page.reload();
+    await page.locator(".sidebar-toggle").waitFor({ timeout: 5000 });
+    check("and stays away on this device", (await widths()).main === 1200);
+    await page.locator(".sidebar-toggle").click();
+    await page.waitForTimeout(400);
+    check("put away, it opens over the screen", (await widths()).sidebarRight > 200 && (await widths()).main === 1200);
+    await page.getByRole("button", { name: "Keep the sidebar beside the screen" }).click();
+    await page.waitForTimeout(400);
+    const pinnedAgain = await widths();
+    check("and comes back beside it", pinnedAgain.main === 1200 - 264 && !(await page.locator(".sidebar-toggle").isVisible()), JSON.stringify(pinnedAgain));
 
     // Spec: APP-19
     // An Onyx Boox Max Lumi 2, upright: e-ink when following the system.

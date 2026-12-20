@@ -75,4 +75,18 @@ describe("unified responsive layout width-budget solver", () => {
     expect(narrow.canSplitChat).toBe(false);
     expect(narrow.chatPaneMode).toBe("overlay");
   });
+
+  // Spec: APP-20
+  test("a sidebar put away is a drawer at every width, and its width goes to <main>", () => {
+    for (const vw of [900, 1200, 1600]) {
+      const pinned = computeLayout(vw, { chatPaneOpen: false });
+      const away = computeLayout(vw, { chatPaneOpen: false, sidebarAway: true });
+      expect(pinned.sidebarMode).toBe("pinned");
+      expect(away.sidebarMode).toBe("drawer");
+      expect(away.mainWidth).toBe(vw);
+    }
+    const withChat = computeLayout(1500, { chatPaneOpen: true, sidebarAway: true });
+    expect(withChat.sidebarMode).toBe("drawer");
+    expect(withChat.mainWidth + withChat.chatPaneWidth).toBe(1500);
+  });
 });

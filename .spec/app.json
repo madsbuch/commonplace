@@ -140,6 +140,13 @@
       "related": [
         "#APP-4"
       ]
+    },
+    {
+      "id": "APP-20",
+      "text": "Where the sidebar stands beside the screen, the author can put it away, giving the screen the whole width, and bring it back. Put away, it opens over the screen from a button at the top left, as on a phone. Whether it's put away is kept on each device.",
+      "related": [
+        "#LIB-45"
+      ]
     }
   ],
   "values": [
@@ -300,6 +307,16 @@
         "#LIB-42",
         "#LIB-43",
         "#LIB-44"
+      ]
+    },
+    {
+      "id": "US-45",
+      "as": "an author reading in the app",
+      "want": "to put away what stands around what I read",
+      "soThat": "nothing draws my eye from the text",
+      "requirements": [
+        "#APP-20",
+        "#LIB-45"
       ]
     }
   ]

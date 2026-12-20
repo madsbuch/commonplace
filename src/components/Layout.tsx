@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-do
 import { setPath } from "../lib/currentView";
 import { useAppLayout, useOpenChatPane } from "../lib/chatPane";
 import { setNavigate } from "../lib/navigation";
+import { setSidebarAway, useSidebarAway } from "../lib/sidebar";
 import { takeShares } from "../lib/share";
 import { startUpdateChecks } from "../lib/updater";
 import { ChatSidePane } from "./ChatSidePane";
@@ -25,6 +26,7 @@ export function Layout() {
   const onChatScreen = location.pathname.startsWith("/chats/");
   const layout = useAppLayout(onChatScreen);
   const showChatPane = chatPane !== null && !onChatScreen;
+  const away = useSidebarAway();
   useEffect(() => {
     if (layout.sidebarMode === "pinned") setOpen(false);
   }, [layout.sidebarMode]);
@@ -74,6 +76,26 @@ export function Layout() {
             <Logo size={28} />
             <span className="brand-name">Commonplace</span>
           </Link>
+          {/* Spec: APP-20 */}
+          {/* Beside the screen it can be put away; put away, opened over the screen, it can come back. */}
+          {layout.sidebarMode === "pinned" || (away && !layout.compact) ? (
+            <button
+              type="button"
+              className="sidebar-away"
+              aria-label={away ? "Keep the sidebar beside the screen" : "Put the sidebar away"}
+              title={away ? "Keep the sidebar beside the screen" : "Put the sidebar away"}
+              onClick={() => {
+                setOpen(false);
+                setSidebarAway(!away);
+              }}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+                <path d="M9.5 4.5v15" />
+                {away ? <path d="M13.5 10l2 2-2 2" /> : <path d="M16 10l-2 2 2 2" />}
+              </svg>
+            </button>
+          ) : null}
         </div>
         <button type="button" className="quick-open-button" onClick={() => setQuick(true)}>
           <SearchIcon />

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { getSidebarAway } from "../lib/sidebar";
 import { pageOfFragment, useQueryParam } from "../lib/address";
 import { AuthorsEditor } from "../components/AuthorsEditor";
 import { InfoButton } from "../components/InfoButton";
@@ -128,7 +129,7 @@ const CONTENTS_KEY = "library-contents-open";
 /** Whether the contents were open last time, on this device (only starts open when `<main>` fits it pinned). */
 function contentsWanted(): boolean {
   try {
-    return localStorage.getItem(CONTENTS_KEY) !== "0" && computeLayout(getViewportWidth(), { chatPaneOpen: false }).tocMode === "pinned";
+    return localStorage.getItem(CONTENTS_KEY) !== "0" && computeLayout(getViewportWidth(), { chatPaneOpen: false, sidebarAway: getSidebarAway() }).tocMode === "pinned";
   } catch {
     return false;
   }
@@ -466,52 +467,54 @@ export default function LibraryItemPage() {
           />
         </div>
       </div>
-      <div className="item-head">
-        {!isSummary ? <AuthorsEditor itemId={item.id} editing={false} /> : null}
-        <p className="item-meta muted with-info">
-          <span>
-            {[
-              item.year,
-              KIND_NAMES[item.kind],
-              isSummary && reading.rec?.minutes ? `${reading.rec.minutes} min` : null,
-              isSummary && reading.rec ? `read by ${reading.rec.voice}` : null,
-              item.pages ? `${item.pages} pages` : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-            {/* Spec: LIB-28 */}
-            {item.kind === "post" ? (
-              <>
-                {" · "}
-                <a
-                  href={item.filename}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    void openUrl(item.filename);
-                  }}
-                >
-                  {hostOf(item.filename)}
-                </a>
-              </>
-            ) : null}
-          </span>
-          {!isSummary ? <DetailsInfo itemId={item.id} /> : null}
-        </p>
-        <LinkedFrom itemId={item.id} />
-        {relatedSummaries.length > 0 ? (
-          <p className="summarized-in muted">
-            Summarized in{" "}
-            {relatedSummaries.map((s, i) => (
-              <span key={s.recordingId}>
-                {i > 0 ? ", " : ""}
-                <Link to={`/library/${s.itemId}`}>{s.title}</Link>
-              </span>
-            ))}
-          </p>
-        ) : null}
-      </div>
+      {/* Spec: LIB-45 */}
+      {/* Who wrote it, what it is and what links to it are its details: they show with them, so what's read has the room. */}
       {showDetails ? (
         <>
+          <div className="item-head">
+            {!isSummary ? <AuthorsEditor itemId={item.id} editing={false} /> : null}
+            <p className="item-meta muted with-info">
+              <span>
+                {[
+                  item.year,
+                  KIND_NAMES[item.kind],
+                  isSummary && reading.rec?.minutes ? `${reading.rec.minutes} min` : null,
+                  isSummary && reading.rec ? `read by ${reading.rec.voice}` : null,
+                  item.pages ? `${item.pages} pages` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                {/* Spec: LIB-28 */}
+                {item.kind === "post" ? (
+                  <>
+                    {" · "}
+                    <a
+                      href={item.filename}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void openUrl(item.filename);
+                      }}
+                    >
+                      {hostOf(item.filename)}
+                    </a>
+                  </>
+                ) : null}
+              </span>
+              {!isSummary ? <DetailsInfo itemId={item.id} /> : null}
+            </p>
+            <LinkedFrom itemId={item.id} />
+            {relatedSummaries.length > 0 ? (
+              <p className="summarized-in muted">
+                Summarized in{" "}
+                {relatedSummaries.map((s, i) => (
+                  <span key={s.recordingId}>
+                    {i > 0 ? ", " : ""}
+                    <Link to={`/library/${s.itemId}`}>{s.title}</Link>
+                  </span>
+                ))}
+              </p>
+            ) : null}
+          </div>
           <Details item={item} />
           {!isSummary ? (
             <div className="details-actions">

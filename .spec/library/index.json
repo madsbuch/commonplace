@@ -489,6 +489,15 @@
         "#LIB-42",
         "#LIB-43"
       ]
+    },
+    {
+      "id": "LIB-45",
+      "text": "An item's screen gives what's read the room under its bar: the item's authors, its year, kind and length, the pages that link to it and the summaries made of it show with its details, when Details is pressed, and go away with them.",
+      "related": [
+        "#PPL-8",
+        "#LNK-6",
+        "#APP-20"
+      ]
     }
   ],
   "values": [
