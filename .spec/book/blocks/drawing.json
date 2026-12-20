@@ -69,6 +69,15 @@
       "related": [
         "#BLK-2"
       ]
+    },
+    {
+      "id": "DRAW-9",
+      "text": "On an Onyx Boox, full screen draws with the device's own pen layer: the line shows under the pen tip as it moves, as in the device's own notes, and becomes a stroke like any other when the pen lifts. Where that layer isn't there or stops answering, the sheet draws the line itself, as elsewhere.",
+      "related": [
+        "#DRAW-3",
+        "#DRAW-6",
+        "#APP-19"
+      ]
     }
   ],
   "values": [

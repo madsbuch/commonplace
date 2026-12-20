@@ -1005,6 +1005,112 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
       await tablet.close();
     }
 
+    // Spec: DRAW-9
+    // A Boox: full screen, the panel draws the pen's line (the fake stands in for its pen layer) and each stroke comes to the sheet as the pen lifts.
+    {
+      await fetch(`${FAKE}/fake-onyx`, { method: "POST", body: JSON.stringify({ device: true }) });
+      const blockId = (await strokeRows())[0]?.block_id ?? "";
+      const tablet = await browser.newContext({ viewport: { width: 412, height: 600 }, deviceScaleFactor: 2, hasTouch: true });
+      const boox = await tablet.newPage();
+      await boox.addInitScript({ path: join(__dirname, "fake-tauri-init.js") });
+      await boox.goto(`${new URL(drawingUrl).origin}/drawing/${blockId}`);
+      await boox.locator(".drawing-screen .drawing-sheet path[data-stroke]").first().waitFor({ timeout: 8000 }).catch(() => undefined);
+      const asked = async () => (await fetch(`${FAKE}/fake-onyx`)).json();
+      const waitAsked = async (cmd, n = 1) => {
+        for (let i = 0; i < 50; i++) {
+          if ((await asked()).filter((a) => a.cmd === cmd).length >= n) return true;
+          await boox.waitForTimeout(100);
+        }
+        return false;
+      };
+      await waitAsked("begin");
+      await boox.waitForTimeout(500);
+      // Where it draws as the sheet settled: as it began, or as it was last moved.
+      const begun = (await asked()).filter((a) => a.cmd === "begin" || a.cmd === "update").at(-1)?.args;
+      const paperBox = await boox.locator(".drawing-screen .drawing-paper").boundingBox();
+      const limit = begun?.limit;
+      check(
+        "full screen on a Boox, the panel draws the pen's line over the paper, in the web view's pixels",
+        limit !== undefined &&
+          paperBox !== null &&
+          // The paper within its outline (a pixel each side), at a device pixel ratio of 2.
+          Math.abs(limit.left - (paperBox.x + 1) * 2) <= 2 &&
+          Math.abs(limit.top - (paperBox.y + 1) * 2) <= 2 &&
+          Math.abs(limit.right - (paperBox.x + paperBox.width - 1) * 2) <= 2 &&
+          Math.abs(limit.bottom - Math.min(600, paperBox.y + paperBox.height - 1) * 2) <= 2 &&
+          begun.enabled === true &&
+          begun.strokeWidth > 1 &&
+          typeof begun.color === "number",
+        JSON.stringify({ begun, paperBox }),
+      );
+      const rowsNow = async () => (await strokeRows()).length;
+      const emit = (event, payload) => boox.evaluate(([e, p]) => window.__FAKE_PLUGIN_EMIT__("onyx-pen", e, p), [event, payload]);
+      /** A stroke as the panel hands it over: from `from` to `to` (fractions of its rectangle), in the web view's pixels. */
+      const panelLine = (from, to, pressure) => {
+        const w = limit.right - limit.left;
+        const h = limit.bottom - limit.top;
+        const points = [];
+        for (let i = 0; i <= 9; i++) {
+          const t = i / 9;
+          points.push(limit.left + w * (from[0] + (to[0] - from[0]) * t), limit.top + h * (from[1] + (to[1] - from[1]) * t), pressure);
+        }
+        return { points };
+      };
+      await emit("state", { on: true });
+      const before = await rowsNow();
+      await emit("begin", {});
+      await emit("stroke", panelLine([0.2, 0.5], [0.8, 0.5], 0.7));
+      await boox.waitForTimeout(700);
+      const drawn = (await strokeRows()).at(-1);
+      const flat = JSON.parse(drawn?.points ?? "[]");
+      const xs = flat.filter((_, i) => i % 3 === 0);
+      const ys = flat.filter((_, i) => i % 3 === 1);
+      check(
+        "a stroke from the panel is kept where it was drawn, with its pressure",
+        (await rowsNow()) === before + 1 &&
+          drawn?.block_id === blockId &&
+          Math.abs(Math.min(...xs) - 200) < 15 &&
+          Math.abs(Math.max(...xs) - 800) < 15 &&
+          ys.every((y) => Math.abs(y - (limit.bottom - limit.top) / 2 / ((limit.right - limit.left) / 1000)) < 15) &&
+          flat.filter((_, i) => i % 3 === 2).every((p) => p === 0.7),
+        JSON.stringify({ xs, ys: ys.slice(0, 3) }),
+      );
+      check("then the panel is asked to show the sheet again", await waitAsked("refresh"));
+      // The pen's own events, should the web view get them too: the panel's stroke stands, not a second one.
+      const box = await boox.locator(".drawing-screen .drawing-sheet").boundingBox();
+      const cdp = await tablet.newCDPSession(boox);
+      const penLine = async (from, to) => {
+        if (!box) return;
+        const xy = (f) => ({ x: box.x + box.width * f[0], y: box.y + box.height * f[1] });
+        const pen = { pointerType: "pen", force: 0.5, button: "left" };
+        await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...xy(from), ...pen, buttons: 1, clickCount: 1 });
+        for (let i = 1; i <= 8; i++) {
+          const t = i / 8;
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...xy([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]), ...pen, buttons: 1 });
+        }
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...xy(to), ...pen, buttons: 0, clickCount: 1 });
+      };
+      await penLine([0.2, 0.2], [0.8, 0.2]);
+      await emit("stroke", panelLine([0.2, 0.2], [0.8, 0.2], 0.5));
+      await boox.waitForTimeout(1200);
+      check("the pen's stroke is kept once, as the panel drew it", (await rowsNow()) === before + 2);
+      await penLine([0.2, 0.3], [0.8, 0.3]);
+      await boox.waitForTimeout(1200);
+      check("a stroke the panel misses is kept as the page saw it", (await rowsNow()) === before + 3);
+      await boox.getByRole("button", { name: "Eraser" }).click();
+      await boox.waitForTimeout(300);
+      const updates = (await asked()).filter((a) => a.cmd === "update");
+      check("with the eraser picked, the panel stops drawing the pen's line", updates.at(-1)?.args?.enabled === false, JSON.stringify(updates.at(-1)));
+      await emit("erase", panelLine([0.5, 0.4], [0.5, 0.6], 0.5));
+      await boox.waitForTimeout(700);
+      const rows = await strokeRows();
+      check("the eraser end on the panel erases the stroke it crosses", rows.find((r) => r.id === drawn?.id)?.erased_at !== null && rows.filter((r) => r.erased_at === null).length >= 4);
+      await boox.getByRole("button", { name: "Done" }).click();
+      check("leaving full screen ends the pen layer", await waitAsked("end"));
+      await tablet.close();
+      await fetch(`${FAKE}/fake-onyx`, { method: "POST", body: JSON.stringify({ device: false }) });
+    }
+
     // Spec: LIB-23, LIB-24, LIB-27
     await page.setViewportSize({ width: 1200, height: 800 });
     await fetch(`${FAKE}/fake-model`, {

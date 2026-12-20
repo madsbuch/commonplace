@@ -231,3 +231,75 @@ export function withPending(stored: readonly Stroke[], pending: readonly Stroke[
   const have = new Set(stored.map((s) => s.id));
   return [...stored, ...pending.filter((s) => !have.has(s.id))];
 }
+
+/** A rectangle in the web view's own pixels (CSS pixels times the device pixel ratio), as Android's views measure. */
+export interface PixelRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+// Spec: DRAW-9
+/**
+ * Where a Boox's pen layer may draw: the sheet's paper as it shows, within
+ * the window, in the web view's pixels (rounded inwards). None when none of
+ * it shows.
+ */
+export function layerRect(
+  box: { left: number; top: number; right: number; bottom: number },
+  viewport: { width: number; height: number },
+  ratio: number,
+): PixelRect | null {
+  const left = Math.max(0, box.left);
+  const top = Math.max(0, box.top);
+  const right = Math.min(viewport.width, box.right);
+  const bottom = Math.min(viewport.height, box.bottom);
+  if (right - left < 1 || bottom - top < 1) return null;
+  return { left: Math.ceil(left * ratio), top: Math.ceil(top * ratio), right: Math.floor(right * ratio), bottom: Math.floor(bottom * ratio) };
+}
+
+// Spec: DRAW-3, DRAW-9
+/** The pen layer's line, in the web view's pixels: as broad as the sheet draws the pen at an even press. */
+export function layerWidth(pen: PenWidth, paperWidth: number, ratio: number): number {
+  return (breadthAt(PEN_WIDTHS[pen], 0.5) * paperWidth * ratio) / SHEET_WIDTH;
+}
+
+const within = (r: PixelRect, x: number, y: number, slack: number) => x >= r.left - slack && x <= r.right + slack && y >= r.top - slack && y <= r.bottom + slack;
+
+// Spec: DRAW-9
+/**
+ * A stroke from the pen layer (`[x, y, pressure, …]` in the web view's
+ * pixels) as points on the screen, in CSS pixels, with their pressure. The
+ * layer only draws within its rectangle, so its points lie there: should
+ * they come in the screen's pixels instead (fewer inside it as they are than
+ * once moved by where the web view sits on the screen), they're moved.
+ */
+export function layerPoints(flat: readonly number[], ratio: number, offset: { x: number; y: number }, limit: PixelRect): { x: number; y: number; p: number }[] {
+  const raw: { x: number; y: number; p: number }[] = [];
+  for (let i = 0; i + 2 < flat.length; i += 3) {
+    const x = flat[i];
+    const y = flat[i + 1];
+    const p = flat[i + 2];
+    if (x === undefined || y === undefined || p === undefined || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+    raw.push({ x, y, p: Number.isFinite(p) ? Math.min(1, Math.max(0, p)) : 0.5 });
+  }
+  const slack = 2 * ratio;
+  const asIs = raw.filter((pt) => within(limit, pt.x, pt.y, slack)).length;
+  const moved = offset.x === 0 && offset.y === 0 ? asIs : raw.filter((pt) => within(limit, pt.x - offset.x, pt.y - offset.y, slack)).length;
+  const dx = moved > asIs ? offset.x : 0;
+  const dy = moved > asIs ? offset.y : 0;
+  return raw.map((pt) => ({ x: (pt.x - dx) / ratio, y: (pt.y - dy) / ratio, p: pt.p }));
+}
+
+// Spec: DRAW-3, DRAW-9
+/** A CSS colour as `rgb(…)`/`rgba(…)` gives it, as Android's ARGB (black when it can't be read). */
+export function argbOf(css: string): number {
+  const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+%?))?\s*\)$/.exec(css.trim());
+  if (!m) return 0xff000000;
+  const byte = (s: string | undefined) => Math.min(255, Math.max(0, Math.round(Number(s ?? 0))));
+  const alphaText = m[4];
+  const alpha = alphaText === undefined ? 1 : alphaText.endsWith("%") ? Number(alphaText.slice(0, -1)) / 100 : Number(alphaText);
+  const a = Math.min(255, Math.max(0, Math.round((Number.isFinite(alpha) ? alpha : 1) * 255)));
+  return a * 0x1000000 + byte(m[1]) * 0x10000 + byte(m[2]) * 0x100 + byte(m[3]);
+}

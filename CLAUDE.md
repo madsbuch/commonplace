@@ -496,7 +496,7 @@ the transcript (none until it's transcribed). The settings route is
 ## Drawing blocks
 
 A drawing (`src/blocks/drawing.tsx`, `src/components/DrawingSheet.tsx`;
-DRAW-1 to DRAW-8) is an upright sheet (`drawing.sheet-ratio`, A4) drawn on
+DRAW-1 to DRAW-9) is an upright sheet (`drawing.sheet-ratio`, A4) drawn on
 with a pen. The block holds nothing: its strokes are rows of
 `drawing_strokes` (synced, migration 0020), each keyed by the block's id,
 so strokes drawn on two devices at once are all kept.
@@ -529,6 +529,35 @@ so strokes drawn on two devices at once are all kept.
   (`drawing`). The browser checks draw with a pen (CDP, with pressure) and a
   finger on a touch screen.
 - The assistant sees "(A drawing)" in a page's Markdown (DRAW-8).
+- Full screen on a Boox (DRAW-9) the e-ink panel draws the pen's line
+  itself, through Onyx's pen SDK: `src-tauri/plugins/onyx-pen`
+  (`OnyxPenPlugin.kt`: `TouchHelper` over the app's web view, its surface
+  flinger renderer only, so it puts no touch listener on the web view; the
+  frontend calls its commands, `src/lib/onyxPen.ts`). `begin`/`update` give
+  it the paper's rectangle in the web view's pixels (`layerRect`), the line
+  (`layerWidth`, the pen at an even press) and colour (`argbOf`), and
+  `enabled` (off with the eraser picked, so the pen reaches the page); each
+  stroke comes back as the pen lifts (`stroke`, `[x, y, pressure, …]`,
+  pressure 0 to 1; the eraser end's as `erase`) and is kept as any other
+  (`layerPoints`: points in the screen's pixels rather than the view's are
+  moved back). While it draws the screen doesn't show the page, so once the
+  sheet has the stroke it asks for `refresh`, which waits until the pen has
+  been up 600 ms, then turns the panel off for 150 ms. `state` says whether
+  the panel draws; a pen's own pointer events meanwhile only stand in, kept
+  if no stroke from the panel comes within 800 ms, and three such misses in
+  a row end the layer. Which TouchPoint space and how a refresh shows are
+  noted in the diagnostics, since only a Boox tells. Onyx publishes the SDK
+  only in its own Maven repository: `scripts/android-onyx.mjs` (CI) fetches
+  the eight artifacts it needs, checks each file against a pinned SHA-256,
+  lays them out as `gen/android/onyx-maven` (git-ignored), lets the root
+  build take `com.onyx.android.sdk` only from there (`exclusiveContent`),
+  and keeps one `libc++_shared.so` (two of Onyx's libraries bring their own;
+  each has what the others' code calls). `mmkv` and `easypermissions`, which
+  it names but only JCenter had, are excluded; the plugin's manifest drops
+  the permissions Onyx's base asks for. The fake Tauri layer is a Boox when
+  the checks say (`/fake-onyx`), records what it's asked, and the checks
+  hand strokes over with `__FAKE_PLUGIN_EMIT__` (`fake-tauri-init.js` keeps
+  every plugin listener).
 
 ## The library
 
@@ -1121,8 +1150,9 @@ via `process.execPath`).
   `tauri android init --ci`, adds release signing with
   `scripts/android-signing.mjs`, the icons with `scripts/android-icons.mjs`,
   the share sheet's filters with `scripts/android-share.mjs`, the
-  microphone's permissions with `scripts/android-microphone.mjs` and the
-  camera app's query with `scripts/android-camera.mjs`. Once
+  microphone's permissions with `scripts/android-microphone.mjs`, the
+  camera app's query with `scripts/android-camera.mjs` and Onyx's pen SDK
+  with `scripts/android-onyx.mjs`. Once
   generated locally (needs the Android SDK and NDK), commit it and run the
   scripts once; CI then uses it as is.
 - Release signing for Android reads the secrets `ANDROID_KEYSTORE` (base64),

@@ -3,11 +3,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import {
+  argbOf,
   breadthAt,
   did,
   erasedAlong,
   flatPoints,
   isEraserEnd,
+  layerPoints,
+  layerRect,
+  layerWidth,
   mapPoint,
   mayDraw,
   NO_HISTORY,
@@ -174,5 +178,43 @@ describe("strokes not written yet", () => {
     const s = (id: string): Stroke => ({ id, width: 6, points: [] });
     expect(withPending([s("a")], [s("a"), s("b")]).map((x) => x.id)).toEqual(["a", "b"]);
     expect(withPending([], []).map((x) => x.id)).toEqual([]);
+  });
+});
+
+// Spec: DRAW-9
+describe("a Boox's pen layer", () => {
+  test("draws only where the paper shows, in the web view's pixels", () => {
+    expect(layerRect({ left: 10.2, top: 50, right: 400.7, bottom: 700 }, { width: 412, height: 600 }, 2)).toEqual({ left: 21, top: 100, right: 801, bottom: 1200 });
+    expect(layerRect({ left: 0, top: 700, right: 400, bottom: 900 }, { width: 412, height: 600 }, 2)).toBeNull();
+  });
+
+  test("its line is as broad as the sheet's at an even press", () => {
+    // The medium pen on a sheet 500 CSS pixels wide at a ratio of 2: 1.6 × 6 thousandths of 1000 pixels.
+    expect(layerWidth("medium", 500, 2)).toBeCloseTo(breadthAt(PEN_WIDTHS.medium, 0.5));
+    expect(layerWidth("broad", 500, 2)).toBeCloseTo(2 * layerWidth("medium", 500, 2));
+  });
+
+  test("its points become the screen's, in CSS pixels, with their pressure", () => {
+    const limit = { left: 0, top: 100, right: 800, bottom: 1200 };
+    expect(layerPoints([100, 200, 0.5, 300, 400, 1.4, Number.NaN, 1, 1], 2, { x: 0, y: 48 }, limit)).toEqual([
+      { x: 50, y: 100, p: 0.5 },
+      { x: 150, y: 200, p: 1 },
+    ]);
+  });
+
+  test("points in the screen's pixels are moved by where the web view sits", () => {
+    const limit = { left: 0, top: 0, right: 800, bottom: 100 };
+    // The web view starts 48 pixels down: points at 110 to 140 lie outside the limit as they are, inside once moved.
+    expect(layerPoints([10, 110, 0.5, 20, 140, 0.5], 2, { x: 0, y: 48 }, limit)).toEqual([
+      { x: 5, y: 31, p: 0.5 },
+      { x: 10, y: 46, p: 0.5 },
+    ]);
+  });
+
+  test("it draws in the text's colour, as Android's ARGB", () => {
+    expect(argbOf("rgb(0, 0, 0)")).toBe(0xff000000);
+    expect(argbOf("rgb(255, 255, 255)")).toBe(0xffffffff);
+    expect(argbOf("rgba(16, 32, 48, 0.5)")).toBe(0x80102030);
+    expect(argbOf("currentColor")).toBe(0xff000000);
   });
 });

@@ -846,6 +846,8 @@ pub fn run() {
         .plugin(tauri_plugin_share_target::init())
         // Spec: APP-16
         .plugin(tauri_plugin_apk_installer::init())
+        // Spec: DRAW-9
+        .plugin(tauri_plugin_onyx_pen::init())
         .manage(Database::default())
         .manage(work::Work::default())
         .manage(std::sync::Arc::new(updater::UpdateService::default()))

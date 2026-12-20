@@ -2793,6 +2793,7 @@ dependencies = [
  "tauri-plugin-barcode-scanner",
  "tauri-plugin-http",
  "tauri-plugin-lan",
+ "tauri-plugin-onyx-pen",
  "tauri-plugin-opener",
  "tauri-plugin-page-render",
  "tauri-plugin-share-target",
@@ -4914,6 +4915,14 @@ dependencies = [
  "mdns-sd",
  "serde",
  "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
+name = "tauri-plugin-onyx-pen"
+version = "0.1.0"
+dependencies = [
  "tauri",
  "tauri-plugin",
 ]

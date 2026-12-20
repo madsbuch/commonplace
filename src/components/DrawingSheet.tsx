@@ -2,17 +2,22 @@
 // A drawing's sheet (DRAW-1 to DRAW-6): its strokes as SVG, drawn on with a
 // pen (or a mouse; a finger in full screen) and erased stroke by stroke, with
 // undo and redo since it was opened. The same sheet shows in a page and full
-// screen (`DrawingPage`); the decisions are in `drawingModel.ts`.
+// screen (`DrawingPage`); the decisions are in `drawingModel.ts`. Full screen
+// on a Boox, the panel draws the pen's line itself (DRAW-9, `onyxPen.ts`).
 // ---------------------------------------------------------------------------
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { addStroke, DRAWING_TABLES, eraseStrokes, loadStrokes, newStrokeId, outlineOf, restoreStrokes } from "../lib/drawing";
 import { note } from "../lib/diagnostics";
 import {
+  argbOf,
   breadthAt,
   did,
   erasedAlong,
   isEraserEnd,
+  layerPoints,
+  layerRect,
+  layerWidth,
   mapPoint,
   mayDraw,
   NO_HISTORY,
@@ -27,10 +32,12 @@ import {
   type Effect,
   type History,
   type PenWidth,
+  type PixelRect,
   type Point,
   type Stroke,
 } from "../lib/drawingModel";
 import { useTablesVersion } from "../lib/live";
+import { beginPenLayer, penLayerAvailable, type PenLayer, type PenLayerSetup } from "../lib/onyxPen";
 import { EraserIcon, RedoIcon, UndoIcon } from "./Icons";
 
 const PEN_KEY = "drawing-pen";
@@ -61,6 +68,19 @@ function scrollerOf(el: Element): Element {
 
 const isEink = () => document.documentElement.dataset["theme"] === "eink";
 
+/** How long after a pen stroke the page waits for the pen layer's stroke, before drawing the page's own. */
+const LAYER_WAIT_MS = 800;
+/** Strokes in a row the pen layer misses before the sheet draws by itself. */
+const LAYER_MISSES = 3;
+
+/** The sheet's transform from the screen to its units, now. */
+function toSheetOf(svg: SVGSVGElement): Affine | null {
+  const ctm = svg.getScreenCTM();
+  if (!ctm) return null;
+  const m = ctm.inverse();
+  return { a: m.a, b: m.b, c: m.c, d: m.d, e: m.e, f: m.f };
+}
+
 /** What the pointer that's down is doing: drawing, erasing, or (a finger, in a page) scrolling. */
 type Active =
   | {
@@ -74,6 +94,8 @@ type Active =
       erased: string[];
       /** The ink drawn so far on the canvas, where the last segment ended (canvas pixels). */
       inkAt: { x: number; y: number } | null;
+      /** While Boox's pen layer draws: how many of its strokes had come when this one began (the page's stroke stands in only if none comes). */
+      shadow: number | null;
     }
   | {
       kind: "scroll";
@@ -84,7 +106,7 @@ type Active =
       speed: number;
     };
 
-// Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6
+// Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6, DRAW-9
 export function DrawingSheet(props: {
   /** The block's row id (`blk_…`). */
   blockId: string;
@@ -102,6 +124,7 @@ export function DrawingSheet(props: {
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
   const [pen, setPen] = useState<PenWidth>(savedPen);
   const sheet = useRef<SVGSVGElement>(null);
+  const paper = useRef<SVGRectElement>(null);
   const ink = useRef<HTMLCanvasElement>(null);
   const inkContext = useRef<CanvasRenderingContext2D | null>(null);
   const kinds = useRef(new Set<string>());
@@ -112,6 +135,16 @@ export function DrawingSheet(props: {
   strokesRef.current = strokes;
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
+  const penRef = useRef(pen);
+  penRef.current = pen;
+  const toolRef = useRef(tool);
+  toolRef.current = tool;
+  /** Boox's pen layer, while it draws over this sheet (DRAW-9). */
+  const layer = useRef<PenLayer | null>(null);
+  const layerLimit = useRef<PixelRect | null>(null);
+  const rawOn = useRef(false);
+  const layerStrokes = useRef(0);
+  const layerMisses = useRef(0);
 
   // Spec: DRAW-2
   // What's in the database, again whenever it changes (here, or another device's strokes arriving).
@@ -193,6 +226,138 @@ export function DrawingSheet(props: {
     el.addEventListener("mousedown", own);
     return () => el.removeEventListener("mousedown", own);
   }, [editable]);
+
+  // Spec: DRAW-2, DRAW-3
+  /** Keeps a stroke drawn: shown at once, undoable, written. */
+  const commitStroke = (points: Point[], width: number) => {
+    const stroke: Stroke = { id: newStrokeId(), points, width };
+    setStrokes((s) => [...s, stroke]);
+    setHistory((h) => did(h, { kind: "drew", id: stroke.id }));
+    void addStroke(blockId, stroke);
+  };
+  const commitRef = useRef(commitStroke);
+  commitRef.current = commitStroke;
+
+  // Spec: DRAW-9
+  /** Where and how the pen layer draws, as the sheet shows now; none when the paper doesn't show. */
+  const layerSetup = (): PenLayerSetup | null => {
+    const svg = sheet.current;
+    const rect = paper.current;
+    if (!svg || !rect) return null;
+    const box = rect.getBoundingClientRect();
+    const ratio = window.devicePixelRatio || 1;
+    const limit = layerRect(box, { width: window.innerWidth, height: window.innerHeight }, ratio);
+    if (!limit) return null;
+    layerLimit.current = limit;
+    return {
+      limit,
+      exclude: [],
+      strokeWidth: layerWidth(penRef.current, box.width, ratio),
+      color: argbOf(getComputedStyle(svg).color),
+      enabled: toolRef.current === "pen",
+    };
+  };
+  const layerSetupRef = useRef(layerSetup);
+  layerSetupRef.current = layerSetup;
+
+  // Spec: DRAW-9
+  /** The pen layer's points as the sheet's. */
+  const fromLayer = (flat: number[]): Point[] => {
+    const svg = sheet.current;
+    const l = layer.current;
+    const limit = layerLimit.current;
+    if (!svg || !l || !limit) return [];
+    const toSheet = toSheetOf(svg);
+    if (!toSheet) return [];
+    return layerPoints(flat, window.devicePixelRatio || 1, l.offset, limit).map((pt) => ({ ...mapPoint(toSheet, pt.x, pt.y), p: pt.p }));
+  };
+  const fromLayerRef = useRef(fromLayer);
+  fromLayerRef.current = fromLayer;
+
+  // Spec: DRAW-9
+  // Full screen on a Boox, the panel draws the pen's line; each stroke comes here as the pen lifts.
+  useEffect(() => {
+    if (where !== "full" || !editable) return;
+    let live = true;
+    let first = true;
+    void penLayerAvailable().then(async (ok) => {
+      const setup = ok && live ? layerSetupRef.current() : null;
+      if (!setup) return;
+      const l = await beginPenLayer(setup, {
+        begin: () => undefined,
+        stroke: (flat) => {
+          const points = fromLayerRef.current(flat);
+          if (first) {
+            first = false;
+            note("info", "drawing", "The first stroke from Boox's pen layer", `${flat.slice(0, 3).join(", ")} → ${JSON.stringify(points[0] ?? null)}, limit ${JSON.stringify(layerLimit.current)}`);
+          }
+          if (points.length === 0) return;
+          layerStrokes.current += 1;
+          layerMisses.current = 0;
+          commitRef.current(points, PEN_WIDTHS[penRef.current]);
+        },
+        erase: (flat) => {
+          // Spec: DRAW-4
+          const points = fromLayerRef.current(flat);
+          const erased: string[] = [];
+          for (let i = 0; i < points.length; i++) {
+            const to = points[i];
+            const from = points[i - 1] ?? to;
+            if (!to || !from) continue;
+            const visible = strokesRef.current.filter((s) => !hiddenRef.current.has(s.id) && !erased.includes(s.id));
+            erased.push(...erasedAlong(visible, from, to));
+          }
+          if (erased.length === 0) return;
+          setHidden((h) => new Set([...h, ...erased]));
+          setHistory((h) => did(h, { kind: "erased", ids: erased }));
+          void eraseStrokes(erased);
+        },
+        state: (on) => {
+          rawOn.current = on;
+        },
+      });
+      if (!l) return;
+      if (!live) void l.end();
+      else layer.current = l;
+    });
+    return () => {
+      live = false;
+      rawOn.current = false;
+      const l = layer.current;
+      layer.current = null;
+      if (l) void l.end();
+    };
+  }, [where, editable]);
+
+  // Spec: DRAW-9
+  // The pen layer follows the pen and tool picked (the eraser is the page's), and the sheet's place.
+  useEffect(() => {
+    const send = () => {
+      const l = layer.current;
+      const setup = layerSetupRef.current();
+      if (l && setup) void l.update(setup);
+    };
+    send();
+    const svg = sheet.current;
+    if (!svg || where !== "full") return;
+    // The sheet's size, and the tools' above it (they move it when they change).
+    const watch = new ResizeObserver(send);
+    watch.observe(svg);
+    const tools = svg.closest(".drawing")?.querySelector(".drawing-tools");
+    if (tools) watch.observe(tools);
+    window.addEventListener("resize", send);
+    return () => {
+      watch.disconnect();
+      window.removeEventListener("resize", send);
+    };
+  }, [pen, tool, where]);
+
+  // Spec: DRAW-9
+  // Once the sheet shows what changed (two frames), the panel may show it in place of its own line.
+  useEffect(() => {
+    if (!layer.current) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => layer.current?.refresh()));
+  }, [strokes, hidden]);
 
   // Spec: DRAW-3
   /**
@@ -298,6 +463,9 @@ export function DrawingSheet(props: {
     };
     const pt = at(toSheet, e);
     const erasing = tool === "eraser" || isEraserEnd(e.pointerType, e.button, e.buttons);
+    // Spec: DRAW-9
+    // While the panel draws the pen's line, the page only keeps the stroke in case the panel's doesn't come.
+    const shadow = !erasing && e.pointerType === "pen" && layer.current && rawOn.current ? layerStrokes.current : null;
     const a: Active = {
       kind: erasing ? "eraser" : "pen",
       pointer: e.pointerId,
@@ -307,10 +475,11 @@ export function DrawingSheet(props: {
       last: pt,
       erased: [],
       inkAt: null,
+      shadow,
     };
     active.current = a;
     if (erasing) eraseAt(a, pt);
-    else if (inkReady()) inkOn(a, [{ x: e.clientX, y: e.clientY, p: pt.p }]);
+    else if (shadow === null && inkReady()) inkOn(a, [{ x: e.clientX, y: e.clientY, p: pt.p }]);
   };
 
   /** Hides the strokes the eraser touched moving to `pt`. */
@@ -345,6 +514,7 @@ export function DrawingSheet(props: {
       return;
     }
     a.points.push(...points);
+    if (a.shadow !== null) return;
     inkOn(
       a,
       passed.map((ev, i) => ({
@@ -386,16 +556,29 @@ export function DrawingSheet(props: {
       void eraseStrokes(a.erased);
       return;
     }
+    const width = PEN_WIDTHS[pen];
+    if (a.shadow !== null) {
+      // Spec: DRAW-9
+      // The panel's stroke stands; if none comes, the page's does, and after a few misses in a row the sheet draws by itself.
+      const since = a.shadow;
+      window.setTimeout(() => {
+        if (layerStrokes.current > since) return;
+        commitRef.current(a.points, width);
+        layerMisses.current += 1;
+        note("warning", "drawing", "Boox's pen layer gave no stroke; the page's was kept", `${a.points.length} points, ${layerMisses.current} in a row`);
+        if (layerMisses.current >= LAYER_MISSES && layer.current) {
+          const l = layer.current;
+          layer.current = null;
+          rawOn.current = false;
+          note("warning", "drawing", "Boox's pen layer stopped: the sheet draws by itself");
+          void l.end();
+        }
+      }, LAYER_WAIT_MS);
+      return;
+    }
     // Spec: DRAW-2, DRAW-3
     // What was drawn stays, also when the system ended the stroke early.
-    const stroke: Stroke = {
-      id: newStrokeId(),
-      points: a.points,
-      width: PEN_WIDTHS[pen],
-    };
-    setStrokes((s) => [...s, stroke]);
-    setHistory((h) => did(h, { kind: "drew", id: stroke.id }));
-    void addStroke(blockId, stroke);
+    commitStroke(a.points, width);
     // The ink gives way to the stroke once the sheet has drawn it (two frames: never a moment with neither).
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
@@ -459,7 +642,7 @@ export function DrawingSheet(props: {
           <clipPath id={clip}>
             <rect width={SHEET_WIDTH} height={SHEET_HEIGHT} />
           </clipPath>
-          <rect className="drawing-paper" width={SHEET_WIDTH} height={SHEET_HEIGHT} />
+          <rect ref={paper} className="drawing-paper" width={SHEET_WIDTH} height={SHEET_HEIGHT} />
           <g clipPath={`url(#${clip})`}>
             <Strokes strokes={strokes} hidden={hidden} />
           </g>
