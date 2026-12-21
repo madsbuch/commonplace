@@ -332,7 +332,7 @@ a {
   padding-left: 54px;
 }
 .layout[data-sidebar="drawer"] .sidebar .tree-header {
-  padding-left: 12px;
+  padding-left: 18px;
 }
 /* The menu button: an icon, centred in the 52px top bar where a screen has one. */
 .layout[data-sidebar="drawer"] .sidebar-toggle {
@@ -428,7 +428,7 @@ button.danger {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 8px 6px 0;
+  padding: 8px 0 0;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -441,7 +441,7 @@ button.danger {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 6px 10px;
+  padding: 4px 12px 10px;
 }
 .tree-title {
   font-weight: 650;
@@ -452,7 +452,7 @@ button.danger {
   padding: 2px 8px;
 }
 .tree-empty {
-  padding: 0 10px;
+  padding: 0 16px;
   font-size: 14px;
 }
 .page-tree ul {
@@ -464,7 +464,24 @@ button.danger {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: 8px;
+  padding: 0 10px 8px 6px;
+  scrollbar-gutter: stable;
+}
+.page-tree > .tree-root::-webkit-scrollbar {
+  width: 8px;
+}
+.page-tree > .tree-root::-webkit-scrollbar-track {
+  background: transparent;
+}
+.page-tree > .tree-root::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.page-tree > .tree-root::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted) 60%, transparent);
+  background-clip: content-box;
 }
 .tree-row {
   display: flex;
@@ -529,8 +546,9 @@ button.danger {
 }
 .tree-add {
   border: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
+  margin-right: 2px;
   padding: 0;
   justify-content: center;
   color: var(--muted);
@@ -1625,7 +1643,7 @@ kbd {
   padding-top: 10px;
 }
 .tree-header {
-  padding: 6px 8px 4px 12px;
+  padding: 6px 14px 4px 18px;
 }
 .tree-title {
   font-family: var(--font-ui);

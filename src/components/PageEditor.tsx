@@ -1,23 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { filterSuggestionItems } from "@blocknote/core";
+import { filterSuggestionItems, type BlockNoteEditor } from "@blocknote/core";
 import { SideMenuExtension, SuggestionMenu } from "@blocknote/core/extensions";
 import type { Transaction } from "@tiptap/pm/state";
 import {
+  BasicTextStyleButton,
+  BlockTypeSelect,
+  ColorStyleButton,
+  CreateLinkButton,
   DragHandleMenu,
+  FormattingToolbar,
+  FormattingToolbarController,
+  NestBlockButton,
   RemoveBlockItem,
   SideMenu,
   SideMenuController,
   SuggestionMenuController,
+  TableCellMergeButton,
+  TextAlignButton,
+  UnnestBlockButton,
   useBlockNoteEditor,
   useComponentsContext,
   useCreateBlockNote,
+  useEditorState,
   useExtensionState,
   type DefaultReactSuggestionItem,
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import "@blocknote/mantine/style.css";
 import { useLocation } from "react-router-dom";
-import { fromEditorBlocks, schema, syntaxHighlighter, toEditorBlocks } from "../blocks";
+import { fromEditorBlocks, schema, syntaxHighlighter, toEditorBlocks, type BookSchema } from "../blocks";
 import { dbId, editorId } from "../blocks/ids";
 import {
   beginPendingLibraryImport,
@@ -82,6 +93,85 @@ function isBlank(blocks: readonly DocBlock[]): boolean {
   const [only] = blocks;
   return blocks.length === 1 && only !== undefined && only.type === "paragraph" && only.children.length === 0 &&
     (!Array.isArray(only.content) || only.content.length === 0);
+}
+
+type BookEditor = BlockNoteEditor<BookSchema["blockSchema"], BookSchema["inlineContentSchema"], BookSchema["styleSchema"]>;
+
+const TEXT_STYLE_NAMES = Object.keys(schema.styleSpecs);
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+const CLEAR_FORMATTING_SHORTCUT = isMac ? "⌘\\" : "Ctrl+\\";
+
+/** True when any character in the selection (or the stored typing marks) carries a text style. */
+function hasTextFormatting(editor: BookEditor): boolean {
+  return editor.transact((tr) => {
+    const { from, to, empty } = tr.selection;
+    for (const name of TEXT_STYLE_NAMES) {
+      const mark = editor.pmSchema.marks[name];
+      if (!mark) continue;
+      if (empty) {
+        const active = tr.storedMarks ?? tr.selection.$from.marks();
+        if (active.some((m) => m.type === mark)) return true;
+      } else if (tr.doc.rangeHasMark(from, to, mark)) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+/** Strips all inline text styles (bold, italic, code, colors, …) in one undoable step, keeping links. */
+function clearTextFormatting(editor: BookEditor): void {
+  editor.transact((tr) => {
+    const { from, to, empty } = tr.selection;
+    for (const name of TEXT_STYLE_NAMES) {
+      const mark = editor.pmSchema.marks[name];
+      if (!mark) continue;
+      if (!empty) tr.removeMark(from, to, mark);
+      tr.removeStoredMark(mark);
+    }
+  });
+}
+
+function ClearFormattingIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M4 7V4h16v3" />
+      <path d="M9 20h6" />
+      <path d="M13 4 8 20" />
+      <path d="m15 15 5 5" />
+      <path d="m20 15-5 5" />
+    </svg>
+  );
+}
+
+/** Removes all inline text formatting (including inline code and colours) from the selection. */
+function ClearFormattingButton() {
+  const Components = useComponentsContext();
+  const editor = useBlockNoteEditor(schema);
+  const state = useEditorState({
+    editor,
+    selector: () => {
+      if (!editor.isEditable) return undefined;
+      const blocks = editor.getSelection()?.blocks ?? [editor.getTextCursorPosition().block];
+      if (!blocks.some((b) => b.content !== undefined)) return undefined;
+      return { hasFormatting: hasTextFormatting(editor) };
+    },
+  });
+  if (!Components || state === undefined) return null;
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label="Clear formatting"
+      mainTooltip="Clear formatting"
+      secondaryTooltip={CLEAR_FORMATTING_SHORTCUT}
+      isDisabled={!state.hasFormatting}
+      icon={<ClearFormattingIcon />}
+      onClick={() => {
+        editor.focus();
+        clearTextFormatting(editor);
+      }}
+    />
+  );
 }
 
 /** The "Move to page…" entry of a block's handle menu. */
@@ -725,6 +815,48 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     [editor],
   );
 
+  // `Ctrl+\` / `⌘\` clears inline text formatting (bold, italic, code, colors) on the selection.
+  useEffect(() => {
+    if (!editable) return;
+    const wrap = editorWrapRef.current;
+    if (!wrap) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === "\\") {
+        if (!editor.isFocused()) return;
+        e.preventDefault();
+        clearTextFormatting(editor);
+      }
+    };
+    wrap.addEventListener("keydown", onKeyDown);
+    return () => wrap.removeEventListener("keydown", onKeyDown);
+  }, [editable, editor]);
+
+  const formattingToolbar = useMemo(
+    () =>
+      function BookFormattingToolbar() {
+        return (
+          <FormattingToolbar>
+            <BlockTypeSelect key="blockTypeSelect" />
+            <TableCellMergeButton key="tableCellMergeButton" />
+            <BasicTextStyleButton basicTextStyle="bold" key="boldStyleButton" />
+            <BasicTextStyleButton basicTextStyle="italic" key="italicStyleButton" />
+            <BasicTextStyleButton basicTextStyle="underline" key="underlineStyleButton" />
+            <BasicTextStyleButton basicTextStyle="strike" key="strikeStyleButton" />
+            <BasicTextStyleButton basicTextStyle="code" key="codeStyleButton" />
+            <TextAlignButton textAlignment="left" key="textAlignLeftButton" />
+            <TextAlignButton textAlignment="center" key="textAlignCenterButton" />
+            <TextAlignButton textAlignment="right" key="textAlignRightButton" />
+            <ColorStyleButton key="colorStyleButton" />
+            <ClearFormattingButton key="clearFormattingButton" />
+            <NestBlockButton key="nestBlockButton" />
+            <UnnestBlockButton key="unnestBlockButton" />
+            <CreateLinkButton key="createLinkButton" />
+          </FormattingToolbar>
+        );
+      },
+    [],
+  );
+
   const dragHandleMenu = useMemo(
     () =>
       function BookDragHandleMenu() {
@@ -775,6 +907,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
           editor={editor}
           editable={editable}
           theme={scheme}
+          formattingToolbar={false}
           slashMenu={false}
           sideMenu={false}
           onChange={schedule}
@@ -794,6 +927,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
             if (s) void flush().then(() => apply(s));
           }}
         >
+          <FormattingToolbarController formattingToolbar={formattingToolbar} />
           <SuggestionMenuController triggerCharacter="/" getItems={slashItems} shouldOpen={shouldOpenSlash} />
           <SuggestionMenuController triggerCharacter="@" getItems={linkItems} shouldOpen={shouldOpenAt} />
           <SideMenuController sideMenu={(p) => <SideMenu {...p} dragHandleMenu={dragHandleMenu} />} />
