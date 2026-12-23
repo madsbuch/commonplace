@@ -1,7 +1,8 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { dbId } from "../blocks/ids";
 import { useChatSession } from "../lib/assistantRunner";
 import { blockRefsToChatRefs, collectChatRefs, encodeBlockRefs } from "../lib/chatModel";
+import { useCollapsed } from "../lib/collapse";
 import { canSplitChatNow, closeChatPane, openChatPane, useAppLayout, useOpenChatPane } from "../lib/chatPane";
 import { createChat, NEW_CHAT_TITLE } from "../lib/chats";
 import { flushOpenEditor } from "../lib/editorBridge";
@@ -27,8 +28,7 @@ export function ChatBlock(props: ChatBlockProps) {
   const pageId = useContext(CurrentPageIdContext);
   const blockId = dbId(editorBlockId);
   const creatingRef = useRef(false);
-  const [readOnlyCollapsed, setReadOnlyCollapsed] = useState(collapsed);
-  const isCollapsed = editable ? collapsed : readOnlyCollapsed;
+  const [isCollapsed, toggleCollapsed] = useCollapsed(collapsed, editable, (v) => onChange({ collapsed: v }));
   const openPane = useOpenChatPane();
   const wide = useAppLayout().canSplitChat;
   const isSideBySide = Boolean(chatId) && openPane?.chatId === chatId;
@@ -65,11 +65,6 @@ export function ChatBlock(props: ChatBlockProps) {
           : linkedCount > 0
             ? `${linkedCount} linked`
             : "";
-
-  const toggleCollapsed = () => {
-    if (editable) onChange({ collapsed: !collapsed });
-    else setReadOnlyCollapsed((v) => !v);
-  };
 
   const handleRefsChange = useCallback(
     (refs: ChatRef[]) => {

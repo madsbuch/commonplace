@@ -40,6 +40,7 @@ import {
 import { putKeyboardAway } from "../lib/keyboard";
 import { useTablesVersion } from "../lib/live";
 import { beginPenLayer, penLayerAvailable, type PenLayer, type PenLayerSetup } from "../lib/onyxPen";
+import { CollapseToggle } from "./CollapseToggle";
 import { EraserIcon, RedoIcon, UndoIcon } from "./Icons";
 
 const PEN_KEY = "drawing-pen";
@@ -91,17 +92,20 @@ type Active =
     }
   | ({ kind: "scroll" } & FingerScroll);
 
-// Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6, DRAW-9, DRAW-10, DRAW-12
+// Spec: DRAW-1, DRAW-2, DRAW-3, DRAW-4, DRAW-5, DRAW-6, DRAW-9, DRAW-10, DRAW-12, BLK-8
 export function DrawingSheet(props: {
   /** The block's row id (`blk_…`). */
   blockId: string;
   /** In a page, or full screen (DRAW-6: which pointers draw). */
   where: "page" | "full";
   editable: boolean;
+  /** Folded to one line (in a page): the sheet is kept, out of sight, so undo still reaches back when it's unfolded. */
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
   /** Shown at the end of the tools (full screen's button, or Done). */
   toolsEnd?: ReactNode;
 }) {
-  const { blockId, where, editable } = props;
+  const { blockId, where, editable, collapsed = false, onToggleCollapsed } = props;
   const version = useTablesVersion(DRAWING_TABLES);
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
@@ -568,10 +572,27 @@ export function DrawingSheet(props: {
     if (editable && (e.type === "pointerdown" || e.pointerType === "pen")) putKeyboardAway();
   };
 
+  const shown = strokes.length - hidden.size;
+  const fold = onToggleCollapsed ? (
+    <CollapseToggle
+      what="drawing"
+      collapsed={collapsed}
+      onToggle={onToggleCollapsed}
+      title="Drawing"
+      meta={shown > 0 ? `${shown} ${shown === 1 ? "stroke" : "strokes"}` : "Empty"}
+    />
+  ) : null;
+
   return (
-    <div className={`drawing drawing-${where}`} onPointerDownCapture={keyboardAway} onPointerEnter={keyboardAway}>
-      {editable ? (
+    <div className={`drawing drawing-${where}${collapsed ? " collapsed" : ""}`} onPointerDownCapture={keyboardAway} onPointerEnter={keyboardAway}>
+      {collapsed ? (
+        <div className="drawing-tools">
+          {fold}
+          {props.toolsEnd}
+        </div>
+      ) : editable ? (
         <div className="drawing-tools" role="toolbar" aria-label="Drawing tools">
+          {fold}
           {PENS.map((w) => (
             <button key={w} type="button" className="drawing-tool drawing-pen" aria-label={`Pen, ${w}`} aria-pressed={tool === "pen" && pen === w} onClick={() => pickPen(w)}>
               <span
@@ -596,9 +617,12 @@ export function DrawingSheet(props: {
           {props.toolsEnd}
         </div>
       ) : props.toolsEnd ? (
-        <div className="drawing-tools">{props.toolsEnd}</div>
+        <div className="drawing-tools">
+          {fold}
+          {props.toolsEnd}
+        </div>
       ) : null}
-      <div className="drawing-surface">
+      <div className="drawing-surface" hidden={collapsed}>
         <svg
           ref={sheet}
           className={editable ? `drawing-sheet${tool === "eraser" ? " erasing" : ""}` : "drawing-sheet"}

@@ -97,6 +97,15 @@
     {
       "id": "BLK-7",
       "text": "Blocks stand `blocks.space` apart, beyond their lines' own spacing, so one paragraph visibly ends before the next. The items of a list stand together, with everything nested in them, and a list as a whole stands apart from what's around it as a paragraph does."
+    },
+    {
+      "id": "BLK-8",
+      "text": "Drawings and voice notes fold to one line and back, as chats do: a folded drawing can still be opened full screen, and a folded voice note still plays. Whether one is folded is kept with the block and syncs.",
+      "related": [
+        "#CHAT-3",
+        "#DRAW-7",
+        "#VOICE-6"
+      ]
     }
   ],
   "values": [

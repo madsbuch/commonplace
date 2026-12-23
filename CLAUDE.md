@@ -363,6 +363,11 @@ The book syncs peer to peer over the local network, as Tally does
   `linksToLibrary` (`book.ts`: blocks whose content holds a `libraryLink`,
   on a live page). Code blocks highlight with Shiki (JS regex
   engine), Lean included.
+- Drawings and voice notes fold to one line as chats do (BLK-8): a
+  `collapsed` prop on the block, in its row only when true (`collapsedProp`),
+  switched through `useCollapsed` (`src/lib/collapse.ts`; on a page only read,
+  for that reading alone) by `CollapseToggle`. A folded drawing's sheet stays
+  mounted, hidden, so its undo survives; a folded voice note keeps its player.
 - Spacing and sizes are CSS over BlockNote's (`src/App.css`), nothing
   stored: blocks stand `blocks.space` apart (BLK-7, a margin between
   `.bn-block-outer`s), except a list's items and everything nested in one

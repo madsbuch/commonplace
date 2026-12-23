@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { drawing } from "../src/blocks/drawing";
 import { voice } from "../src/blocks/voice";
 import { toMarkdown } from "../src/lib/bookModel";
 import { clock, languageName, loudness, megabytes, mergeChange, pcm16, standing, toBase64 } from "../src/lib/voiceModel";
@@ -64,11 +65,19 @@ describe("how a voice note stands", () => {
 describe("a voice note as a block", () => {
   test("its transcript is the stored content; the editor holds it as a prop", () => {
     const inEditor = voice.toEditor({ type: "voice", props: { seconds: 12.5, language: "da", model: "whisper" }, content: "Det var det." });
-    expect(inEditor).toEqual({ type: "voice", props: { text: "Det var det.", seconds: 12.5, language: "da", model: "whisper" }, content: undefined });
+    expect(inEditor).toEqual({ type: "voice", props: { text: "Det var det.", seconds: 12.5, language: "da", model: "whisper", collapsed: false }, content: undefined });
     expect(voice.fromEditor(inEditor)).toEqual({ type: "voice", props: { seconds: 12.5, language: "da", model: "whisper" }, content: "Det var det." });
   });
   test("a row that holds less still reads", () => {
-    expect(voice.toEditor({ type: "voice", props: {}, content: null }).props).toEqual({ text: "", seconds: 0, language: "", model: "" });
+    expect(voice.toEditor({ type: "voice", props: {}, content: null }).props).toEqual({ text: "", seconds: 0, language: "", model: "", collapsed: false });
+  });
+  // Spec: BLK-8
+  test("folded, it says so in its row; unfolded, the row is as it was before there was folding", () => {
+    const row = { type: "voice", props: { seconds: 3, language: "da", model: "whisper", collapsed: true }, content: "Hej" };
+    expect(voice.toEditor(row).props["collapsed"]).toBe(true);
+    expect(voice.fromEditor(voice.toEditor(row))).toEqual(row);
+    expect(drawing.fromEditor(drawing.toEditor({ type: "drawing", props: { collapsed: true }, content: [] })).props).toEqual({ collapsed: true });
+    expect(drawing.fromEditor(drawing.toEditor({ type: "drawing", props: {}, content: [] })).props).toEqual({});
   });
   test("the assistant reads what was said, as a quote", () => {
     const block = (props: Record<string, unknown>, content: unknown) => ({ id: "blk_1", type: "voice", props, content, children: [] });

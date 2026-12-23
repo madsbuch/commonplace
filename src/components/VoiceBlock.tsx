@@ -11,6 +11,7 @@
 import { useEffect, useRef, useState } from "react";
 import { dbId } from "../blocks/ids";
 import { messageOf } from "../lib/diagnostics";
+import { useCollapsed } from "../lib/collapse";
 import { go } from "../lib/navigation";
 import {
   discardRecording,
@@ -25,6 +26,7 @@ import {
   voiceAudio,
 } from "../lib/voice";
 import { clock, languageName, standing, type VoiceChange } from "../lib/voiceModel";
+import { CollapseToggle } from "./CollapseToggle";
 import { MicIcon, PauseIcon, PlayIcon } from "./Icons";
 import { InfoButton } from "./InfoButton";
 
@@ -139,15 +141,16 @@ function Elapsed(props: { since: number }) {
   return <span className="voice-time">{clock((now - props.since) / 1000)}</span>;
 }
 
-// Spec: VOICE-1, VOICE-2, VOICE-3, VOICE-6, VOICE-7, VOICE-8
+// Spec: VOICE-1, VOICE-2, VOICE-3, VOICE-6, VOICE-7, VOICE-8, BLK-8
 export function VoiceBlock(props: {
   editorId: string;
   text: string;
   seconds: number;
   language: string;
   model: string;
+  collapsed: boolean;
   editable: boolean;
-  onChange: (changed: VoiceChange) => void;
+  onChange: (changed: VoiceChange & { collapsed?: boolean }) => void;
 }) {
   const blockId = dbId(props.editorId);
   const state = useVoice(blockId);
@@ -178,6 +181,7 @@ export function VoiceBlock(props: {
     };
   }, [blockId, editable]);
 
+  const [collapsed, toggleCollapsed] = useCollapsed(props.collapsed, editable, (v) => props.onChange({ collapsed: v }));
   const how = standing({ seconds: props.seconds, text: props.text, model: props.model });
   const failed = state.phase === "failed" ? state.message : problem;
 
@@ -257,10 +261,13 @@ export function VoiceBlock(props: {
     );
   }
 
-  const showText = how !== "empty" && state.phase !== "recording" && state.phase !== "saving";
+  const hasText = how !== "empty" && state.phase !== "recording" && state.phase !== "saving";
   return (
     <div className="voice-block" contentEditable={false}>
-      <div className="voice-head">{head}</div>
+      <div className="voice-head">
+        {hasText ? <CollapseToggle what="transcript" collapsed={collapsed} onToggle={toggleCollapsed} /> : null}
+        {head}
+      </div>
       {failed ? (
         <p className="voice-problem" role="alert">
           {failed}{" "}
@@ -276,7 +283,7 @@ export function VoiceBlock(props: {
           </button>
         </p>
       ) : null}
-      {showText ? (
+      {hasText && !collapsed ? (
         <div className="voice-text" data-value={text}>
           <textarea
             className="voice-input"

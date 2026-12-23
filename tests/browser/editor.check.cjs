@@ -858,6 +858,17 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.getByLabel("Pause").waitFor({ timeout: 5000 }).catch(() => undefined);
     check("the recording plays", (await page.getByLabel("Pause").count()) === 1, errors.join(" | "));
     await page.getByLabel("Pause").click().catch(() => undefined);
+    // Spec: BLK-8
+    await page.getByRole("button", { name: "Collapse transcript" }).click();
+    await page.waitForTimeout(900);
+    vr = await voiceRow();
+    check("folded, a voice note keeps its player and puts its transcript away", (await page.locator(".voice-input").count()) === 0 && (await page.getByLabel("Play").count()) === 1 && JSON.parse(vr?.props ?? "{}").collapsed === true, vr?.props);
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "voice-folded.png") });
+    await page.reload();
+    await page.getByRole("button", { name: "Expand transcript" }).click({ timeout: 5000 });
+    await page.waitForTimeout(900);
+    vr = await voiceRow();
+    check("it stays folded after a reload, and unfolds with its transcript", (await page.locator(".voice-input").inputValue()).endsWith("Rettet.") && !("collapsed" in JSON.parse(vr?.props ?? "{}")), vr?.props);
     // A second note, recorded with the model here: transcribed by itself when the recording ends.
     await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
     await page.locator(".bn-editor").click({ position: { x: 60, y: 2 } });
@@ -957,6 +968,23 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     await page.reload();
     await page.locator(".drawing-page .drawing-sheet path[data-stroke]").nth(1).waitFor({ timeout: 5000 }).catch(() => undefined);
     check("and it's kept", (await strokesIn(".drawing-page")) === 2);
+
+    // Spec: BLK-8
+    await drawLine(".drawing-page", [0.2, 0.2], [0.8, 0.2]);
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "drawing-open.png") });
+    await page.getByRole("button", { name: "Collapse drawing" }).click();
+    await page.waitForTimeout(900);
+    const drawingProps = async () => JSON.parse((await q("SELECT props FROM blocks WHERE type = 'drawing' AND deleted_at IS NULL"))[0]?.props ?? "{}");
+    check(
+      "a drawing folds to one line that says how much is on it",
+      !(await page.locator(".drawing-page .drawing-sheet").isVisible()) && (await page.locator(".drawing-page").innerText()).includes("3 strokes") && (await drawingProps()).collapsed === true,
+      await page.locator(".drawing-page").innerText(),
+    );
+    if (process.env.CHECK_SHOTS) await page.screenshot({ path: join(process.env.CHECK_SHOTS, "drawing-folded.png") });
+    await page.getByRole("button", { name: "Expand drawing" }).click();
+    await page.getByRole("button", { name: "Undo" }).click();
+    await page.waitForTimeout(900);
+    check("unfolded, it's as it was, and undo still reaches back", (await page.locator(".drawing-page .drawing-sheet").isVisible()) && (await strokesIn(".drawing-page")) === 2 && !("collapsed" in (await drawingProps())));
 
     // Spec: DRAW-3, DRAW-6, DRAW-7
     // A tablet with a pen, as an Onyx Boox is: a pen draws with its pressure, a finger scrolls the page past the sheet.
