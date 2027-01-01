@@ -106,6 +106,28 @@
         "#DRAW-7",
         "#VOICE-6"
       ]
+    },
+    {
+      "id": "BLK-9",
+      "text": "The author can turn any text-bearing block — paragraph, heading, bulleted or numbered list item, checklist item, quote, standout, or code block — into any other from the block's handle menu or the selection toolbar, keeping its text.",
+      "related": [
+        "#BLK-1",
+        "#PAR-1",
+        "#HEAD-1",
+        "#LIST-1",
+        "#CHK-1",
+        "#QUOTE-1",
+        "#STAND-1",
+        "#CODE-1"
+      ]
+    },
+    {
+      "id": "BLK-10",
+      "text": "Pressing `Backspace` in an empty paragraph removes the block whenever another block remains on the page, including when the empty paragraph is the first block on the page.",
+      "related": [
+        "#PAR-1",
+        "#BOOK-10"
+      ]
     }
   ],
   "values": [

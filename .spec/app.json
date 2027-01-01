@@ -147,6 +147,24 @@
       "related": [
         "#LIB-45"
       ]
+    },
+    {
+      "id": "APP-21",
+      "text": "Any internal link can be opened in a new background tab with `Ctrl`+click (`⌘`+click on macOS) or middle-click (and from quick open with `Ctrl+Enter` / `⌘+Enter`), inserting the tab after the active tab without duplicating a tab already open on that screen. A tab bar shows above the screen whenever two or more tabs are open, naming each tab with a live title and hiding again when one tab remains; open tabs and their addresses are kept per device.",
+      "related": [
+        "#APP-7",
+        "#APP-10",
+        "#LNK-1",
+        "#LNK-4"
+      ]
+    },
+    {
+      "id": "APP-22",
+      "text": "`Ctrl+T` (`⌘T` on macOS) opens a new tab on Home and switches to it, `Ctrl+W` (`⌘W`) closes the active tab when two or more tabs are open, `Ctrl+Tab` and `Ctrl+Shift+Tab` step forward and back through open tabs, and `Ctrl+1`–`9` (`⌘1`–`9`) jump to the numbered tab (`9` to the last).",
+      "level": "should",
+      "related": [
+        "#APP-21"
+      ]
     }
   ],
   "values": [
@@ -317,6 +335,16 @@
       "requirements": [
         "#APP-20",
         "#LIB-45"
+      ]
+    },
+    {
+      "id": "US-47",
+      "as": "an author following links across pages and papers",
+      "want": "to open links in background tabs and switch between them",
+      "soThat": "I can queue up related pages and papers without losing my place",
+      "requirements": [
+        "#APP-21",
+        "#APP-22"
       ]
     }
   ]

@@ -299,11 +299,112 @@ a {
 .sidebar-toggle {
   display: none;
 }
+.main-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-top: env(safe-area-inset-top);
+}
 .main {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding-top: env(safe-area-inset-top);
+}
+/* Spec: APP-21 — top tab bar when two or more tabs are open. */
+.tab-bar {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 8px 0;
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.tab-bar::-webkit-scrollbar {
+  display: none;
+}
+.app-tab {
+  flex: 0 1 200px;
+  min-width: 96px;
+  max-width: 220px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 10px;
+  border-radius: 7px 7px 0 0;
+  border: 1px solid transparent;
+  border-bottom: none;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  position: relative;
+}
+.app-tab:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.app-tab.active {
+  background: var(--bg);
+  color: var(--fg);
+  border-color: var(--line);
+  font-weight: 550;
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+}
+:root[data-theme="eink"] .app-tab.active {
+  border-color: var(--fg);
+  font-weight: 700;
+}
+.app-tab-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.75;
+}
+.app-tab-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.app-tab-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app-tab-close {
+  flex: none;
+  border: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0;
+}
+.app-tab:hover .app-tab-close,
+.app-tab.active .app-tab-close,
+.app-tab-close:focus-visible {
+  opacity: 1;
+}
+.app-tab-close:hover {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  color: var(--fg);
+}
+@media (hover: none) {
+  .app-tab-close {
+    opacity: 0.75;
+  }
 }
 .screen {
   max-width: 46rem;
@@ -366,9 +467,21 @@ a {
 .layout[data-sidebar="drawer"] .screen {
   padding-top: 56px;
 }
+.layout[data-sidebar="drawer"] .tab-bar {
+  min-height: 44px;
+  padding-left: 52px;
+  padding-top: 8px;
+}
+.layout[data-sidebar="drawer"]:has(.tab-bar) .screen {
+  padding-top: 24px;
+}
 .layout[data-sidebar="drawer"] .library-item-bar {
   min-height: 52px;
   padding-left: 52px;
+}
+.layout[data-sidebar="drawer"]:has(.tab-bar) .library-item-bar {
+  min-height: 44px;
+  padding-left: 16px;
 }
 
 @media (max-width: 760px) {
@@ -2164,6 +2277,7 @@ a.settings-row:hover {
     padding: 6px 10px;
   }
   /* Reading: everything around the PDF steps aside (lib: PdfViewer). */
+  .pdf-reading .tab-bar,
   .pdf-reading .library-item-bar,
   .pdf-reading .item-head,
   .pdf-reading .library-details,

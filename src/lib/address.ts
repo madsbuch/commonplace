@@ -14,6 +14,13 @@ import { useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
 import { setAddress } from "./currentView";
 
+let onFragmentReplaced: ((address: string) => void) | null = null;
+
+/** Registers a listener notified when a screen updates its scroll fragment in place. */
+export function onAddressReplaced(fn: (address: string) => void): void {
+  onFragmentReplaced = fn;
+}
+
 /** WebKit refuses more than 100 history changes in 10 seconds: write at most this often. */
 const FRAGMENT_EVERY_MS = 250;
 
@@ -31,8 +38,10 @@ function write(): void {
   const next = p.fragment ? `#${p.fragment}` : "";
   if (hash === next) return;
   try {
-    window.history.replaceState(window.history.state, "", `${pathname}${search}${next}`);
-    setAddress(`${pathname}${search}${next}`);
+    const full = `${pathname}${search}${next}`;
+    window.history.replaceState(window.history.state, "", full);
+    setAddress(full);
+    onFragmentReplaced?.(full);
   } catch {
     // Too many changes too quickly: the next scroll writes it.
   }

@@ -1,10 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { setPath } from "../lib/currentView";
 import { useAppLayout, useOpenChatPane } from "../lib/chatPane";
 import { setNavigate } from "../lib/navigation";
 import { setSidebarAway, useSidebarAway } from "../lib/sidebar";
 import { takeShares } from "../lib/share";
+import {
+  closeTabById,
+  hydrateSavedTabs,
+  jumpToTabNumber,
+  openInNewTab,
+  openNewHomeTab,
+  stepActiveTab,
+  syncActiveTabAddress,
+} from "../lib/tabs";
+import { isInternalHref, isNewTabEvent } from "../lib/tabsModel";
 import { startUpdateChecks } from "../lib/updater";
 import { ChatSidePane } from "./ChatSidePane";
 import { HeadphonesIcon, HomeIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./Icons";
@@ -13,6 +23,7 @@ import { MiniPlayer } from "./MiniPlayer";
 import { Logo } from "./Logo";
 import { PageTree } from "./PageTree";
 import { QUICK_OPEN_KEYS, QuickOpen } from "./QuickOpen";
+import { TabBar } from "./TabBar";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { UpdateNotice } from "./UpdateNotice";
 
@@ -20,6 +31,7 @@ import { UpdateNotice } from "./UpdateNotice";
 export function Layout() {
   const [open, setOpen] = useState(false);
   const [quick, setQuick] = useState(false);
+  const layoutRef = useRef<HTMLDivElement | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
   const chatPane = useOpenChatPane();
@@ -31,27 +43,96 @@ export function Layout() {
     if (layout.sidebarMode === "pinned") setOpen(false);
   }, [layout.sidebarMode]);
   useEffect(() => setNavigate((to) => void navigate(to)), [navigate]);
+  // Spec: APP-21, HOME-1
+  useEffect(() => {
+    void hydrateSavedTabs((to) => void navigate(to, { replace: true }));
+  }, [navigate]);
   // Spec: LIB-30
   // After navigate is set: what was shared opens the Library.
   useEffect(() => takeShares(), []);
   // Spec: APP-14
   useEffect(() => startUpdateChecks(), []);
-  // Spec: APP-10
-  useEffect(() => setPath(location.pathname, `${location.pathname}${location.search}${location.hash}`), [location.pathname, location.search, location.hash]);
-  // Spec: APP-7
+  // Spec: APP-10, APP-21
+  useEffect(() => {
+    const full = `${location.pathname}${location.search}${location.hash}`;
+    setPath(location.pathname, full);
+    syncActiveTabAddress(full);
+  }, [location.pathname, location.search, location.hash]);
+  // Spec: APP-7, APP-22
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
+        if (stepActiveTab(e.shiftKey ? -1 : 1)) e.preventDefault();
+        return;
+      }
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (!e.shiftKey && key === "k") {
         e.preventDefault();
         setQuick((q) => !q);
+        return;
+      }
+      if (!e.shiftKey && key === "t") {
+        e.preventDefault();
+        openNewHomeTab();
+        return;
+      }
+      if (!e.shiftKey && key === "w") {
+        if (closeTabById()) e.preventDefault();
+        return;
+      }
+      if (!e.shiftKey && /^[1-9]$/.test(e.key)) {
+        if (jumpToTabNumber(Number(e.key))) e.preventDefault();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  // Spec: APP-21
+  // Ctrl/⌘+click and middle-click on any internal `<a href="/…">` open a background tab.
+  useEffect(() => {
+    const root = layoutRef.current;
+    if (!root) return;
+    const internalAnchor = (target: EventTarget | null): string | null => {
+      if (!(target instanceof Element)) return null;
+      if (target.closest(".app-tab")) return null;
+      const a = target.closest("a[href]");
+      const href = a?.getAttribute("href");
+      return isInternalHref(href) ? href : null;
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 1 && internalAnchor(e.target) !== null) e.preventDefault();
+    };
+    const onClick = (e: MouseEvent) => {
+      if (!isNewTabEvent(e)) return;
+      const href = internalAnchor(e.target);
+      if (href === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openInNewTab(href, { activate: false });
+    };
+    const onAuxClick = (e: MouseEvent) => {
+      if (e.button !== 1) return;
+      const href = internalAnchor(e.target);
+      if (href === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openInNewTab(href, { activate: false });
+    };
+    root.addEventListener("mousedown", onMouseDown, true);
+    root.addEventListener("click", onClick, true);
+    root.addEventListener("auxclick", onAuxClick, true);
+    return () => {
+      root.removeEventListener("mousedown", onMouseDown, true);
+      root.removeEventListener("click", onClick, true);
+      root.removeEventListener("auxclick", onAuxClick, true);
+    };
   }, []);
 
   return (
     <div
+      ref={layoutRef}
       className={open ? "layout sidebar-open" : "layout"}
       data-sidebar={layout.sidebarMode}
       data-chat-pane={layout.chatPaneMode}
@@ -129,9 +210,12 @@ export function Layout() {
           <ThemeSwitch />
         </div>
       </nav>
-      <main className="main">
-        <Outlet />
-      </main>
+      <div className="main-column">
+        <TabBar />
+        <main className="main">
+          <Outlet />
+        </main>
+      </div>
       <MiniPlayer />
       {showChatPane ? <ChatSidePane pane={chatPane} layout={layout} /> : null}
       <QuickOpen open={quick} onClose={() => setQuick(false)} />

@@ -4,7 +4,6 @@ import { SideMenuExtension, SuggestionMenu } from "@blocknote/core/extensions";
 import type { Transaction } from "@tiptap/pm/state";
 import {
   BasicTextStyleButton,
-  BlockTypeSelect,
   ColorStyleButton,
   CreateLinkButton,
   DragHandleMenu,
@@ -37,8 +36,10 @@ import {
   pendingLibraryImportExtension,
   updatePendingLibraryImport,
 } from "../blocks/inline/pendingLibraryImport";
+import { emptyBackspaceExtension } from "../blocks/emptyBackspace";
 import { mobileEnterExtension } from "../blocks/mobileEnter";
 import { buildSlashMenuItems } from "../blocks/slashMenu";
+import { BookBlockTypeSelect, TurnIntoItem } from "../blocks/turnInto";
 import { applySave, linksToLibrary, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
 import { linkingPages, planSave, type DocBlock, type Snapshot } from "../lib/bookModel";
 import { messageOf } from "../lib/diagnostics";
@@ -187,7 +188,7 @@ function MoveToPageItem(props: { onPick: (editorBlockId: string) => void }) {
   );
 }
 
-// Spec: BOOK-7, BOOK-10, BLK-4
+// Spec: BOOK-7, BOOK-10, BLK-4, BLK-9, BLK-10
 /**
  * A page's content in the block editor. Typing is saved a moment after it
  * pauses: only the blocks that changed are written, each with a revision.
@@ -223,7 +224,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   const editor = useCreateBlockNote(
     {
       schema,
-      extensions: [syntaxHighlighter, pendingLibraryImportExtension(), mobileEnterExtension()],
+      extensions: [syntaxHighlighter, pendingLibraryImportExtension(), mobileEnterExtension(), emptyBackspaceExtension()],
       ...(props.loaded.blocks.length > 0 ? { initialContent: toEditorBlocks(props.loaded.blocks) } : {}),
     },
     [pageId],
@@ -836,7 +837,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       function BookFormattingToolbar() {
         return (
           <FormattingToolbar>
-            <BlockTypeSelect key="blockTypeSelect" />
+            <BookBlockTypeSelect key="blockTypeSelect" />
             <TableCellMergeButton key="tableCellMergeButton" />
             <BasicTextStyleButton basicTextStyle="bold" key="boldStyleButton" />
             <BasicTextStyleButton basicTextStyle="italic" key="italicStyleButton" />
@@ -862,6 +863,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       function BookDragHandleMenu() {
         return (
           <DragHandleMenu>
+            <TurnIntoItem />
             <RemoveBlockItem>Delete</RemoveBlockItem>
             <MoveToPageItem onPick={setMoving} />
           </DragHandleMenu>

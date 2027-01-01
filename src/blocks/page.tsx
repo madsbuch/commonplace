@@ -1,14 +1,35 @@
 import { createReactBlockSpec } from "@blocknote/react";
 import { usePageTitle } from "../lib/pageIndex";
-import { go, pagePath } from "../lib/navigation";
+import { pagePath } from "../lib/navigation";
+import { openAddressFromEvent, openInNewTab } from "../lib/tabs";
 import { dbId } from "./ids";
 import type { BlockType } from "./types";
 
+// Spec: PAGE-3, APP-21
 function PageBlockView(props: { id: string }) {
   const id = dbId(props.id);
   const title = usePageTitle(id);
+  const to = pagePath(id);
   return (
-    <button type="button" className="page-block" contentEditable={false} onClick={() => go(pagePath(id))}>
+    <button
+      type="button"
+      className="page-block"
+      contentEditable={false}
+      onMouseDown={(e) => {
+        if (e.button === 1 || e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      onClick={(e) => openAddressFromEvent(to, e)}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          openInNewTab(to, { activate: false });
+        }
+      }}
+    >
       <span className="page-block-icon" aria-hidden>
         ▤
       </span>

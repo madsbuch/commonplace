@@ -16,6 +16,9 @@ export const SETTING_KEYS = {
   /** On-device Qwen3-TTS narrator settings (this computer only; never syncs). */
   localTtsEnabled: "local_tts_enabled",
   localTtsInstruct: "local_tts_instruct",
+  // Spec: APP-21
+  /** Open tabs and active tab on this device (never syncs). */
+  openTabs: "open_tabs",
 } as const;
 
 // Spec: tandem.SYN-15
@@ -27,6 +30,7 @@ export const DEVICE_SETTING_KEYS: ReadonlySet<string> = new Set<string>([
   SETTING_KEYS.lastChat,
   SETTING_KEYS.localTtsEnabled,
   SETTING_KEYS.localTtsInstruct,
+  SETTING_KEYS.openTabs,
 ]);
 
 /** The assistant's model until the author picks one; must be on OpenRouter's list. */

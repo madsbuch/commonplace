@@ -23,7 +23,17 @@
   "requirements": [
     {
       "id": "HOME-1",
-      "text": "The app opens on the start page, at the address `/`, which the sidebar names Home."
+      "text": "Without saved tabs on this device, the app opens on the start page, at the address `/`, which the sidebar names Home; when tabs were left open on this device, it restores them and opens the active tab.",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "The app opens on the start page, at the address `/`, which the sidebar names Home.",
+          "reason": "Open tabs are kept on each device across restarts so the author returns to the tabs they left open.",
+          "date": "2027-01-01"
+        }
+      ],
+      "related": ["#APP-21"]
     },
     {
       "id": "HOME-2",

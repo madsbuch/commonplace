@@ -21,6 +21,8 @@ import { pagePath } from "../lib/navigation";
 import { breadcrumbs, usePageIndex, usePageIndexLoaded } from "../lib/pageIndex";
 import { load, toggle, usePlayer } from "../lib/player";
 import { SETTING_KEYS } from "../lib/settings";
+import { openInNewTab } from "../lib/tabs";
+import { isNewTabEvent } from "../lib/tabsModel";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -222,10 +224,32 @@ function ListeningTile({ card }: { card: ListeningCard }) {
   const progress = current && player.duration > 0 ? { ...card.progress, position: player.position, duration: player.duration } : card.progress;
   const where = progress.chapter ? (progress.chapterNumber !== null ? `${progress.chapterNumber} · ${progress.chapter}` : progress.chapter) : null;
   const playing = current && player.playing;
+  const to = `/audio/${rec.id}`;
   return (
-    <div className="home-tile home-listen" role="link" tabIndex={0} onClick={() => void navigate(`/audio/${rec.id}`)} onKeyDown={(e) => {
-      if (e.key === "Enter") void navigate(`/audio/${rec.id}`);
-    }}>
+    <div
+      className="home-tile home-listen"
+      role="link"
+      tabIndex={0}
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+      onClick={(e) => {
+        if (isNewTabEvent(e)) openInNewTab(to, { activate: false });
+        else void navigate(to);
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          openInNewTab(to, { activate: false });
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          if (isNewTabEvent(e)) openInNewTab(to, { activate: false });
+          else void navigate(to);
+        }
+      }}
+    >
       <button
         type="button"
         className={current && player.waiting ? "home-play waiting" : "home-play"}

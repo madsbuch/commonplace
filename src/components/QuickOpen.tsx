@@ -3,13 +3,15 @@ import { useNavigate } from "react-router-dom";
 import { flattenTree } from "../lib/bookModel";
 import { pagePath } from "../lib/navigation";
 import { usePageIndex } from "../lib/pageIndex";
+import { openInNewTab } from "../lib/tabs";
+import { isNewTabEvent } from "../lib/tabsModel";
 import { SearchIcon } from "./Icons";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 export const QUICK_OPEN_KEYS = isMac ? "⌘K" : "Ctrl+K";
 
-// Spec: APP-7
-/** A search over every page, from any screen: `Ctrl+K` (`⌘K`), arrows, Enter. */
+// Spec: APP-7, APP-21
+/** A search over every page, from any screen: `Ctrl+K` (`⌘K`), arrows, Enter (`Ctrl/⌘+Enter` for a background tab). */
 export function QuickOpen(props: { open: boolean; onClose: () => void }) {
   const { tree } = usePageIndex();
   const navigate = useNavigate();
@@ -36,9 +38,10 @@ export function QuickOpen(props: { open: boolean; onClose: () => void }) {
   }, [props.open]);
 
   if (!props.open) return null;
-  const go = (id: string) => {
+  const pick = (id: string, background: boolean) => {
     props.onClose();
-    void navigate(pagePath(id));
+    if (background) openInNewTab(pagePath(id), { activate: false });
+    else void navigate(pagePath(id));
   };
   return (
     <div className="dialog-backdrop quick-open-backdrop" onClick={props.onClose}>
@@ -63,7 +66,7 @@ export function QuickOpen(props: { open: boolean; onClose: () => void }) {
                 setActive((a) => Math.max(a - 1, 0));
               } else if (e.key === "Enter") {
                 const p = pages[active];
-                if (p) go(p.id);
+                if (p) pick(p.id, isNewTabEvent(e));
               }
             }}
           />
@@ -72,7 +75,21 @@ export function QuickOpen(props: { open: boolean; onClose: () => void }) {
         <ul className="picker-list">
           {pages.map((p, i) => (
             <li key={p.id}>
-              <button type="button" className={i === active ? "active" : undefined} onMouseEnter={() => setActive(i)} onClick={() => go(p.id)}>
+              <button
+                type="button"
+                className={i === active ? "active" : undefined}
+                onMouseEnter={() => setActive(i)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onClick={(e) => pick(p.id, isNewTabEvent(e))}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    pick(p.id, true);
+                  }
+                }}
+              >
                 <span>{p.title}</span>
                 {p.under ? <span className="muted quick-under">in {p.under}</span> : null}
               </button>

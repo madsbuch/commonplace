@@ -2585,6 +2585,99 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("a device that isn't e-ink follows the system's light or dark", (await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) === "light");
     await page.setViewportSize({ width: 1200, height: 800 });
 
+    // Spec: BLK-9, BLK-10
+    {
+      await page.goto(APP);
+      await page.locator(".tree-new").click();
+      await page.waitForTimeout(600);
+      await page.locator(".page-title").fill("Model training");
+      await page.locator(".bn-editor").click();
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("Forkortelser:");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("- BPE: Byte Pair encoding");
+      await page.waitForTimeout(1000);
+
+      // Click the empty first paragraph above "Forkortelser:" and remove it with Backspace (BLK-10).
+      await page.locator(".bn-editor .bn-block-outer").first().locator(".bn-inline-content").click();
+      await page.waitForTimeout(200);
+      const beforeBlocks = await page.locator(".bn-editor > .bn-block-group > .bn-block-outer").count();
+      await page.keyboard.press("Backspace");
+      await page.waitForTimeout(800);
+      const afterBlocks = await page.locator(".bn-editor > .bn-block-group > .bn-block-outer").count();
+      const firstText = await page.locator(".bn-editor > .bn-block-group > .bn-block-outer").first().innerText();
+      check(
+        "Backspace removes an empty first paragraph when blocks follow it",
+        beforeBlocks === 3 && afterBlocks === 2 && firstText.trim() === "Forkortelser:",
+        JSON.stringify({ beforeBlocks, afterBlocks, firstText }),
+      );
+
+      // Turn "Forkortelser:" from a paragraph into Heading 1 via the block handle menu (BLK-9).
+      const targetRow = (await q(`SELECT b.id FROM blocks b JOIN blocks pg ON pg.id = b.parent_id WHERE json_extract(pg.props,'$.title') = 'Model training' AND b.content LIKE '%Forkortelser:%' AND b.deleted_at IS NULL`))[0];
+      await page.locator(".bn-block-content", { hasText: "Forkortelser:" }).first().hover();
+      await page.waitForTimeout(300);
+      await page.locator(".bn-side-menu [draggable='true']").first().click();
+      await page.waitForTimeout(300);
+      await page.getByRole("menuitem", { name: "Turn into" }).hover();
+      await page.waitForTimeout(300);
+      await page.getByRole("menuitem", { name: "Heading 1" }).click();
+      await page.waitForTimeout(900);
+      check(
+        "handle menu turns an existing paragraph into Heading 1 keeping its text",
+        (await page.locator(".bn-editor h1", { hasText: "Forkortelser:" }).count()) === 1,
+      );
+      const h1Row = (await q(`SELECT id, type, props FROM blocks WHERE id = '${targetRow?.id}'`))[0];
+      check(
+        "turning a block into another type keeps its block id in storage",
+        h1Row?.type === "heading" && JSON.parse(h1Row.props).level === 1,
+        JSON.stringify(h1Row),
+      );
+
+      // Turn Heading 1 into Standout and then Checklist via the selection formatting toolbar (BLK-9).
+      await page.locator(".bn-editor h1", { hasText: "Forkortelser:" }).selectText();
+      await page.waitForTimeout(300);
+      await page.locator(".bn-formatting-toolbar").getByRole("button", { name: "Heading 1" }).click();
+      await page.waitForTimeout(250);
+      await page.getByRole("menuitem", { name: "Standout" }).click();
+      await page.waitForTimeout(900);
+      check(
+        "formatting toolbar turns Heading 1 into a Standout block",
+        (await page.locator(".bn-editor .standout-block", { hasText: "Forkortelser:" }).count()) === 1,
+      );
+      await page.locator(".bn-editor .standout-block .bn-inline-content").selectText();
+      await page.waitForTimeout(300);
+      await page.locator(".bn-formatting-toolbar").getByRole("button", { name: "Standout" }).click();
+      await page.waitForTimeout(250);
+      await page.getByRole("menuitem", { name: "Code block" }).click();
+      await page.waitForTimeout(900);
+      const codeRow = (await q(`SELECT type, content FROM blocks WHERE id = '${targetRow?.id}'`))[0];
+      check(
+        "formatting toolbar turns a Standout block into a Code block keeping its text",
+        codeRow?.type === "code" && codeRow.content.includes("Forkortelser:"),
+        JSON.stringify(codeRow),
+      );
+
+      // Spec: APP-21, APP-22
+      check("tab bar stays hidden while only one tab is open", (await page.locator(".tab-bar").count()) === 0);
+      const ctrlMod = process.platform === "darwin" ? "Meta" : "Control";
+      await page.locator(".tree-row .tree-link", { hasText: "Simple types" }).first().click({ modifiers: [ctrlMod] });
+      await page.waitForTimeout(400);
+      check(
+        "Ctrl/Cmd+clicking a link opens a background tab and reveals the tab bar without leaving the current page",
+        (await page.locator(".tab-bar .app-tab").count()) === 2 &&
+          (await page.locator(".page-title").inputValue()) === "Model training",
+      );
+      await page.locator(".tab-bar .app-tab", { hasText: "Simple types" }).click();
+      await page.waitForTimeout(600);
+      check("clicking a queued tab switches to it", (await page.locator(".page-title").inputValue()) === "Simple types");
+      await page.locator(".tab-bar .app-tab.active .app-tab-close").click();
+      await page.waitForTimeout(500);
+      check(
+        "closing back down to one tab hides the tab bar and returns to the remaining tab",
+        (await page.locator(".tab-bar").count()) === 0 && (await page.locator(".page-title").inputValue()) === "Model training",
+      );
+    }
+
     check("no errors in the console", errors.length === 0, errors.slice(0, 3).join(" | "));
   } finally {
     await browser.close();

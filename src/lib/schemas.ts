@@ -986,3 +986,30 @@ export function parsePenLayerState(raw: unknown): { on: boolean; error?: string 
   const r = z.object({ on: z.boolean(), error: z.string().optional() }).safeParse(raw);
   return r.success ? r.data : null;
 }
+
+// ---------------------------------------------------------------------------
+// Open tabs per device (APP-21)
+// ---------------------------------------------------------------------------
+
+export const SavedTabSchema = z.object({
+  id: z.string(),
+  address: z.string(),
+});
+
+export const SavedTabsSchema = z.object({
+  tabs: z.array(SavedTabSchema),
+  activeId: z.string(),
+});
+export type SavedTabs = z.infer<typeof SavedTabsSchema>;
+
+// Spec: APP-21, keel.JSN-1, keel.JSN-3
+/** Parses saved per-device tabs from `device_settings`; invalid or corrupt JSON returns `null`. */
+export function parseSavedTabsJson(text: string | null): SavedTabs | null {
+  if (!text) return null;
+  try {
+    const r = SavedTabsSchema.safeParse(parseJson(text));
+    return r.success ? r.data : null;
+  } catch {
+    return null;
+  }
+}

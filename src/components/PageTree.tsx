@@ -121,7 +121,7 @@ export function PageTree() {
   }, [drag, tree]);
 
   const onPointerDown = (id: string, e: ReactPointerEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.ctrlKey || e.metaKey) return;
     const touch = e.pointerType === "touch";
     const timer = touch ? setTimeout(() => setDrag({ id, drop: null }), TOUCH_HOLD_MS) : null;
     pending.current = { id, x: e.clientX, y: e.clientY, timer, touch };
