@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { openPdf, renderTextLayer, type OpenPdf, type PdfDocument } from "../lib/pdf";
-import { replaceFragment } from "../lib/address";
+import { useReplaceFragment } from "../lib/address";
 import { setPdfInView } from "../lib/currentView";
 import { useNotedProblem } from "../lib/diagnostics";
 import { isCompactViewport } from "../lib/layout";
@@ -159,6 +159,7 @@ export function PdfViewer(props: {
   const restore = useRef<number | null>(null);
   /** On e-ink, the page a turn put at the top (0-based), kept there as the view changes size. */
   const einkAt = useRef<number | null>(null);
+  const replaceFragmentInPane = useReplaceFragment();
   const { load, itemId, onOpen, onPage, jump, initialPage } = props;
 
   // Spec: ATL-1
@@ -361,7 +362,7 @@ export function PdfViewer(props: {
         // Spec: LIB-20, LIB-22
         // Only what scrolling showed is remembered, so opening never overwrites it with page 1.
         rememberPage(itemId, n);
-        if (itemId) replaceFragment(n > 1 ? `page=${n}` : "");
+        if (itemId) replaceFragmentInPane(n > 1 ? `page=${n}` : "");
       }
       const dy = s.scrollTop - lastTop.current;
       lastTop.current = s.scrollTop;

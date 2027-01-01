@@ -311,23 +311,164 @@ a {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
+  position: relative;
 }
-/* Spec: APP-21 — top tab bar when two or more tabs are open. */
+/* Spec: APP-21, APP-23 — workspace panes, tab bars, draggable divider, and tab drop targets. */
+.workspace-panes {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+  position: relative;
+}
+.workspace-panes.resizing,
+:root.tab-dragging,
+:root.tab-dragging * {
+  user-select: none;
+  -webkit-user-select: none;
+}
+:root.tab-dragging,
+:root.tab-dragging .app-tab {
+  cursor: grabbing;
+}
+.workspace-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+.pane-divider {
+  flex: 0 0 5px;
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  z-index: 12;
+}
+.pane-divider::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--line);
+}
+.pane-divider:hover::before,
+.pane-divider.dragging::before,
+.pane-divider:focus-visible::before {
+  left: 1px;
+  width: 3px;
+  background: var(--accent);
+}
+.pane-divider:focus-visible {
+  outline: none;
+}
+:root[data-theme="eink"] .pane-divider::before {
+  background: var(--fg);
+}
+:root[data-theme="eink"] .pane-divider:hover::before,
+:root[data-theme="eink"] .pane-divider.dragging::before {
+  background: var(--fg);
+}
+.split-drop-preview {
+  position: absolute;
+  top: 38px;
+  bottom: 8px;
+  border: 2px dashed var(--accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  pointer-events: none;
+  z-index: 28;
+}
+.split-drop-preview.left {
+  left: 8px;
+  width: calc(50% - 12px);
+}
+.split-drop-preview.right {
+  right: 8px;
+  width: calc(50% - 12px);
+}
+:root[data-theme="eink"] .split-drop-preview {
+  border-color: var(--fg);
+  background: transparent;
+}
 .tab-bar {
   flex: none;
   display: flex;
   align-items: stretch;
-  gap: 2px;
-  padding: 4px 8px 0;
   background: var(--sidebar);
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: none;
   user-select: none;
   -webkit-user-select: none;
 }
-.tab-bar::-webkit-scrollbar {
+.layout[data-split="true"] .tab-bar:not(.focused) .app-tab.active {
+  color: var(--muted);
+}
+.layout[data-split="true"] .tab-bar.focused .app-tab.active {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+:root[data-theme="eink"] .layout[data-split="true"] .tab-bar.focused .app-tab.active {
+  box-shadow: inset 0 2px 0 var(--fg);
+}
+.tab-bar-scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 6px 0 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  position: relative;
+}
+.tab-bar-scroll::-webkit-scrollbar {
   display: none;
+}
+.tab-bar-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 2px 6px 2px 2px;
+}
+.tab-bar-split {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.tab-bar-split:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.app-tab.dragging {
+  opacity: 0.45;
+}
+.tab-drop-indicator {
+  position: absolute;
+  top: 5px;
+  bottom: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+  transform: translateX(-1px);
+  z-index: 4;
+}
+:root[data-theme="eink"] .tab-drop-indicator {
+  background: var(--fg);
 }
 .app-tab {
   flex: 0 1 200px;
@@ -464,22 +605,26 @@ a {
   background: rgb(0 0 0 / 0.3);
   z-index: 15;
 }
-.layout[data-sidebar="drawer"] .screen {
+.layout[data-sidebar="drawer"] .workspace-pane[data-pane-id="left"] .screen {
   padding-top: 56px;
 }
 .layout[data-sidebar="drawer"] .tab-bar {
   min-height: 44px;
-  padding-left: 52px;
+}
+.layout[data-sidebar="drawer"] .tab-bar .tab-bar-scroll {
   padding-top: 8px;
 }
-.layout[data-sidebar="drawer"]:has(.tab-bar) .screen {
+.layout[data-sidebar="drawer"] .workspace-pane[data-pane-id="left"] .tab-bar .tab-bar-scroll {
+  padding-left: 52px;
+}
+.layout[data-sidebar="drawer"] .workspace-pane:has(.tab-bar) .screen {
   padding-top: 24px;
 }
-.layout[data-sidebar="drawer"] .library-item-bar {
+.layout[data-sidebar="drawer"] .workspace-pane[data-pane-id="left"] .library-item-bar {
   min-height: 52px;
   padding-left: 52px;
 }
-.layout[data-sidebar="drawer"]:has(.tab-bar) .library-item-bar {
+.layout[data-sidebar="drawer"] .workspace-pane:has(.tab-bar) .library-item-bar {
   min-height: 44px;
   padding-left: 16px;
 }
@@ -2208,8 +2353,9 @@ a.settings-row:hover {
 .pdf-page-count {
   margin-right: auto;
 }
-/* Library Contents overlay mode (driven by src/lib/layout.ts whenever <main> is narrower than minMainWithToc) */
-.layout[data-toc="overlay"] .toc-panel {
+/* Library Contents overlay mode (driven by src/lib/layout.ts whenever <main> or a split pane is narrower than minMainWithToc) */
+.layout[data-toc="overlay"] .toc-panel,
+.workspace-pane[data-toc="overlay"] .toc-panel {
   position: absolute;
   inset: 0 auto 0 0;
   width: min(280px, 85%);
@@ -5461,6 +5607,170 @@ a.settings-row:hover {
   margin-top: 2px;
   font-size: 12.5px;
   color: var(--muted);
+}
+
+/* Spec: BLK-11, HOME-9 — inline "revisit later" mark (`??phrase??`), editor popover, and Home queue. */
+mark.revisit-mark,
+[data-style-type="revisit"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: inherit;
+  border-bottom: 1.5px dashed color-mix(in srgb, var(--accent) 78%, var(--fg));
+  border-radius: 3px;
+  padding: 0 2px;
+}
+.bn-editor mark.revisit-mark,
+.bn-editor [data-style-type="revisit"] {
+  cursor: pointer;
+}
+.bn-editor mark.revisit-mark:hover,
+.bn-editor [data-style-type="revisit"]:hover {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+:root[data-theme="eink"] mark.revisit-mark,
+:root[data-theme="eink"] [data-style-type="revisit"] {
+  background: transparent;
+  border-bottom: 2px dotted var(--fg);
+  border-radius: 0;
+}
+.revisit-popover {
+  position: fixed;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  font-family: var(--font-ui);
+}
+:root[data-theme="eink"] .revisit-popover {
+  border-color: var(--fg);
+  box-shadow: none;
+}
+.revisit-popover-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.revisit-popover-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.revisit-popover-btn:hover {
+  background: var(--hover);
+}
+.revisit-popover-btn.primary {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.revisit-popover-btn.primary:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.revisit-popover-btn.quiet {
+  color: var(--muted);
+}
+.revisit-popover-btn.quiet:hover {
+  color: var(--fg);
+}
+:root[data-theme="eink"] .revisit-popover-btn.primary {
+  color: var(--fg);
+  background: transparent;
+  border-color: var(--fg);
+}
+.home-revisit-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+:root[data-theme="eink"] .home-revisit-count {
+  background: transparent;
+  border: 1px solid var(--fg);
+  color: var(--fg);
+}
+.home-revisit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.home-revisit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sidebar) 50%, var(--bg));
+  color: var(--fg);
+  text-decoration: none;
+  cursor: pointer;
+}
+.home-revisit-card:hover,
+.home-revisit-card:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  outline: none;
+}
+:root[data-theme="eink"] .home-revisit-card:hover,
+:root[data-theme="eink"] .home-revisit-card:focus-visible {
+  border-color: var(--fg);
+}
+.home-revisit-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.home-revisit-phrase {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-revisit-page {
+  flex: none;
+  max-width: 45%;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-revisit-context {
+  font-family: var(--font-book);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-revisit-context mark.revisit-mark {
+  color: var(--fg);
+  font-weight: 500;
 }
 .home-play {
   flex: none;

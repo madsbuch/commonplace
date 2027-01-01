@@ -18,6 +18,13 @@
       "want": "to see the work I've put into the book, day by day and in all",
       "soThat": "its growth is visible and keeps me coming back",
       "requirements": ["#HOME-6", "#HOME-7", "#HOME-8"]
+    },
+    {
+      "id": "US-48",
+      "as": "an author encountering a concept mid-thought while writing",
+      "want": "to mark the word or phrase inline for later processing and find all marked phrases waiting on Home",
+      "soThat": "I can stay in my writing flow now and come back to flesh out or link those concepts later",
+      "requirements": ["#BLK-11", "#HOME-9"]
     }
   ],
   "requirements": [
@@ -65,6 +72,11 @@
     {
       "id": "HOME-8",
       "text": "The start page shows the last `home.grid-weeks` weeks as a grid of days, a week to a column, each day shaded by its contributions in `home.grid-levels` steps of the accent colour, today marked; pointing at a day says its date and count. On a phone the grid opens on the latest weeks and scrolls back."
+    },
+    {
+      "id": "HOME-9",
+      "text": "When the book holds phrases marked to revisit, the start page lists them under To revisit — each with its marked phrase, surrounding sentence context, and page title — and opening one navigates to that block on its page.",
+      "related": ["#BLK-11", "#PAGE-6", "#APP-21"]
     }
   ],
   "values": [

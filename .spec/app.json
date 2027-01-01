@@ -160,10 +160,29 @@
     },
     {
       "id": "APP-22",
-      "text": "`Ctrl+T` (`⌘T` on macOS) opens a new tab on Home and switches to it, `Ctrl+W` (`⌘W`) closes the active tab when two or more tabs are open, `Ctrl+Tab` and `Ctrl+Shift+Tab` step forward and back through open tabs, and `Ctrl+1`–`9` (`⌘1`–`9`) jump to the numbered tab (`9` to the last).",
+      "text": "`Ctrl+T` (`⌘T` on macOS) opens a new tab on Home and switches to it, `Ctrl+W` (`⌘W`) closes the active tab when two or more tabs are open (or closes a split pane's last tab), `Ctrl+Tab` and `Ctrl+Shift+Tab` step forward and back through the focused pane's tabs, `Ctrl+1`–`9` (`⌘1`–`9`) jump to the numbered tab (`9` to the last), and `Ctrl+Shift+\\` (`⌘⇧\\`) splits a tab into a second pane.",
       "level": "should",
+      "version": 2,
+      "history": [
+        {
+          "version": 1,
+          "text": "`Ctrl+T` (`⌘T` on macOS) opens a new tab on Home and switches to it, `Ctrl+W` (`⌘W`) closes the active tab when two or more tabs are open, `Ctrl+Tab` and `Ctrl+Shift+Tab` step forward and back through open tabs, and `Ctrl+1`–`9` (`⌘1`–`9`) jump to the numbered tab (`9` to the last).",
+          "reason": "Tab shortcuts now act on the focused tab group when split screen is open, and Ctrl/Cmd+Shift+\\ opens split screen.",
+          "date": "2027-01-01"
+        }
+      ],
       "related": [
-        "#APP-21"
+        "#APP-21",
+        "#APP-23"
+      ]
+    },
+    {
+      "id": "APP-23",
+      "text": "On screens wide enough for two panes, the workspace can split into left and right tab groups separated by a draggable divider: tabs can be reordered, dragged between the two tab bars, or dragged to the left or right side of the workspace to split, links navigate within the focused pane while `Ctrl`+click (`⌘`+click) or middle-click queues a background tab, closing a pane's last tab collapses back to one pane, and the split groups and divider ratio are kept per device.",
+      "related": [
+        "#APP-10",
+        "#APP-21",
+        "#APP-22"
       ]
     }
   ],
@@ -340,11 +359,12 @@
     {
       "id": "US-47",
       "as": "an author following links across pages and papers",
-      "want": "to open links in background tabs and switch between them",
-      "soThat": "I can queue up related pages and papers without losing my place",
+      "want": "to open links in background tabs, arrange tabs in two side-by-side panes, and switch between them",
+      "soThat": "I can read a source beside my notes and queue up related pages without losing my place",
       "requirements": [
         "#APP-21",
-        "#APP-22"
+        "#APP-22",
+        "#APP-23"
       ]
     }
   ]

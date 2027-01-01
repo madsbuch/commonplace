@@ -11,27 +11,37 @@
 // ---------------------------------------------------------------------------
 
 import { useCallback } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { setAddress } from "./currentView";
+import { usePaneContext } from "./paneContext";
+import type { PaneId } from "./tabsModel";
 
 let onFragmentReplaced: ((address: string) => void) | null = null;
+let onRightFragmentReplaced: ((path: string, fragment: string) => void) | null = null;
 
-/** Registers a listener notified when a screen updates its scroll fragment in place. */
+/** Registers a listener notified when the left (browser-URL) screen updates its scroll fragment in place. */
 export function onAddressReplaced(fn: (address: string) => void): void {
   onFragmentReplaced = fn;
+}
+
+/** Registers a listener notified when the right split pane updates its scroll fragment in place. */
+export function onRightPaneFragmentReplaced(fn: (path: string, fragment: string) => void): void {
+  onRightFragmentReplaced = fn;
 }
 
 /** WebKit refuses more than 100 history changes in 10 seconds: write at most this often. */
 const FRAGMENT_EVERY_MS = 250;
 
-/** The fragment waiting to be written, and the screen (path) it belongs to. */
-let pending: { path: string; fragment: string } | null = null;
-let timer: ReturnType<typeof setTimeout> | null = null;
+/** The fragment waiting to be written in each pane, and the screen (path) it belongs to. */
+let pendingLeft: { path: string; fragment: string } | null = null;
+let timerLeft: ReturnType<typeof setTimeout> | null = null;
+let pendingRight: { path: string; fragment: string } | null = null;
+let timerRight: ReturnType<typeof setTimeout> | null = null;
 
-function write(): void {
-  timer = null;
-  const p = pending;
-  pending = null;
+function writeLeft(): void {
+  timerLeft = null;
+  const p = pendingLeft;
+  pendingLeft = null;
   const { pathname, search, hash } = window.location;
   // The author has moved on to another screen meanwhile: it isn't theirs.
   if (!p || p.path !== pathname) return;
@@ -47,11 +57,43 @@ function write(): void {
   }
 }
 
+function writeRight(): void {
+  timerRight = null;
+  const p = pendingRight;
+  pendingRight = null;
+  if (!p) return;
+  onRightFragmentReplaced?.(p.path, p.fragment);
+}
+
+// Spec: APP-10, APP-11, APP-23
+/** Puts where a pane's screen is scrolled to in that pane's tab address (without `#`; empty clears it). */
+export function replacePaneFragment(pane: PaneId, path: string, fragment: string): void {
+  if (pane === "right") {
+    pendingRight = { path, fragment };
+    timerRight ??= setTimeout(writeRight, FRAGMENT_EVERY_MS);
+    return;
+  }
+  pendingLeft = { path, fragment };
+  timerLeft ??= setTimeout(writeLeft, FRAGMENT_EVERY_MS);
+}
+
 // Spec: APP-10, APP-11
 /** Puts where the screen is scrolled to in the address's fragment (without `#`; empty clears it). */
 export function replaceFragment(fragment: string): void {
-  pending = { path: window.location.pathname, fragment };
-  timer ??= setTimeout(write, FRAGMENT_EVERY_MS);
+  replacePaneFragment("left", window.location.pathname, fragment);
+}
+
+// Spec: APP-10, APP-11, APP-23
+/** Pane-aware `replaceFragment` hook so scrolling in either split pane updates that pane's tab address. */
+export function useReplaceFragment(): (fragment: string) => void {
+  const { paneId } = usePaneContext();
+  const { pathname } = useLocation();
+  return useCallback(
+    (fragment: string) => {
+      replacePaneFragment(paneId, pathname, fragment);
+    },
+    [paneId, pathname],
+  );
 }
 
 // Spec: LIB-22

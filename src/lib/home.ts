@@ -5,7 +5,9 @@
 
 import { useEffect, useState } from "react";
 import { listRecordings, recordingPieces } from "./audio";
-import { nowIso, store } from "./db";
+import { pageOfBlock } from "./book";
+import { parseContent } from "./bookModel";
+import { containing, nowIso, store } from "./db";
 import { messageOf, note } from "./diagnostics";
 import {
   finished,
@@ -19,7 +21,14 @@ import {
 } from "./homeModel";
 import { derivedId } from "./ids";
 import { useTablesVersion } from "./live";
-import { ContributionRowsSchema, PageChangedRowsSchema, PinRowsSchema, type Recording } from "./schemas";
+import { extractRevisitSnippets, type RevisitEntry } from "./revisitModel";
+import {
+  ContributionRowsSchema,
+  MatchingBlockRowsSchema,
+  PageChangedRowsSchema,
+  PinRowsSchema,
+  type Recording,
+} from "./schemas";
 
 // Spec: HOME-4, HOME-5
 export const PIN_TABLES = ["pins"] as const;
@@ -151,4 +160,51 @@ export function useContinueListening(): ListeningCard[] | null {
     };
   }, [version]);
   return cards;
+}
+
+// Spec: HOME-9, BLK-11
+/** Lists every live `revisit`-marked phrase across the book, most recently edited blocks first. */
+export async function listRevisitEntries(
+  pageTitles: ReadonlyMap<string, string>,
+): Promise<RevisitEntry[]> {
+  const rows = MatchingBlockRowsSchema.parse(
+    await store({ op: "blocks_matching", like: containing('"revisit"'), limit: 120 }),
+  );
+  const out: RevisitEntry[] = [];
+  for (const row of rows) {
+    const snippets = extractRevisitSnippets(parseContent(row.content), (id) => pageTitles.get(id));
+    if (snippets.length === 0) continue;
+    const pageId = await pageOfBlock(row.id);
+    if (!pageId) continue;
+    if (pageTitles.size > 0 && !pageTitles.has(pageId)) continue;
+    for (const s of snippets) {
+      out.push({
+        blockId: row.id,
+        pageId,
+        phrase: s.phrase,
+        before: s.before,
+        after: s.after,
+      });
+    }
+  }
+  return out;
+}
+
+/** Live list of phrases marked to revisit across the book. */
+export function useRevisitEntries(pageTitles: ReadonlyMap<string, string>): RevisitEntry[] | null {
+  const version = useTablesVersion(["blocks"]);
+  const [entries, setEntries] = useState<RevisitEntry[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    void listRevisitEntries(pageTitles).then(
+      (list) => {
+        if (live) setEntries(list);
+      },
+      (e: unknown) => note("error", "home", "Couldn't read items to revisit", messageOf(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [pageTitles, version]);
+  return entries;
 }

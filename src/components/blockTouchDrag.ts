@@ -17,13 +17,15 @@ const SPEED = 14;
 
 const HANDLE = '.bn-side-menu [draggable="true"]';
 
-function blockElement(editorId: string): HTMLElement | null {
-  const el = document.querySelector(`.bn-editor .bn-block-outer[data-id="${editorId}"]`);
+function blockElement(scope: ParentNode, editorId: string): HTMLElement | null {
+  const el = scope.querySelector(`.bn-editor .bn-block-outer[data-id="${editorId}"]`);
   return el instanceof HTMLElement ? el : null;
 }
 
 // Spec: BLK-5
 export function installBlockTouchDrag(opts: {
+  /** Optional container wrapping this pane's editor, so two split panes stay independent. */
+  root?: () => HTMLElement | null;
   /** The block the handle is beside (the editor's id). */
   blockOfHandle: () => string | null;
   move: (editorId: string, targetId: string, placement: Placement) => void;
@@ -35,11 +37,13 @@ export function installBlockTouchDrag(opts: {
   let line: HTMLDivElement | null = null;
   let frame = 0;
 
-  const scroller = () => document.querySelector(".main");
+  const scope = (): ParentNode => opts.root?.() ?? document;
+  const scroller = () => opts.root?.()?.closest(".main") ?? document.querySelector(".main");
 
   const findTarget = (y: number) => {
-    const editor = document.querySelector(".bn-editor");
-    const dragged = start ? blockElement(start.id) : null;
+    const curScope = scope();
+    const editor = curScope.querySelector(".bn-editor");
+    const dragged = start ? blockElement(curScope, start.id) : null;
     if (!editor || !dragged || !line) return;
     const r = editor.getBoundingClientRect();
     const pad = parseFloat(getComputedStyle(editor).paddingLeft) || 0;
@@ -79,7 +83,7 @@ export function installBlockTouchDrag(opts: {
   };
 
   const finish = () => {
-    if (start) blockElement(start.id)?.classList.remove("block-touch-dragged");
+    if (start) blockElement(scope(), start.id)?.classList.remove("block-touch-dragged");
     document.documentElement.classList.remove("block-touch-dragging");
     line?.remove();
     line = null;
@@ -92,7 +96,16 @@ export function installBlockTouchDrag(opts: {
 
   const onStart = (e: TouchEvent) => {
     const t = e.touches.item(0);
-    if (e.touches.length !== 1 || !t || !(e.target instanceof Element) || !e.target.closest(HANDLE)) return;
+    const rootEl = opts.root?.();
+    if (
+      e.touches.length !== 1 ||
+      !t ||
+      !(e.target instanceof Element) ||
+      (rootEl && !rootEl.contains(e.target)) ||
+      !e.target.closest(HANDLE)
+    ) {
+      return;
+    }
     const id = opts.blockOfHandle();
     start = id ? { x: t.clientX, y: t.clientY, id } : null;
   };
@@ -104,7 +117,7 @@ export function installBlockTouchDrag(opts: {
       if (Math.hypot(t.clientX - start.x, t.clientY - start.y) < SLOP) return;
       dragging = true;
       document.documentElement.classList.add("block-touch-dragging");
-      blockElement(start.id)?.classList.add("block-touch-dragged");
+      blockElement(scope(), start.id)?.classList.add("block-touch-dragged");
       line = document.createElement("div");
       line.className = "block-drop-line";
       document.body.appendChild(line);

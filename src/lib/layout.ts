@@ -27,7 +27,12 @@ export const LAYOUT = {
   tocWidth: 280,
   /** Minimum `<main>` width required to pin the library Contents panel beside the reader. */
   minMainWithToc: 760,
+  /** Minimum comfortable width for each pane when two tab groups stand side by side (APP-23). */
+  minSplitPaneWidth: 360,
 } as const;
+
+/** Minimum horizontal workspace budget needed to show two tab panes side by side. */
+export const SPLIT_TABS_MIN_MAIN_WIDTH = 2 * LAYOUT.minSplitPaneWidth;
 
 /** Minimum viewport width to show `<main>` + side-by-side chat (with sidebar as drawer). */
 export const SPLIT_CHAT_MIN_WIDTH = LAYOUT.minMainWithChat + LAYOUT.chatPaneMin;
@@ -49,6 +54,8 @@ export interface LayoutInput {
   desiredChatWidth?: number;
   /** Whether the author put the sidebar away (APP-20): it's a drawer then, whatever the width. */
   sidebarAway?: boolean;
+  /** Whether two tab groups are currently open side by side (APP-23). */
+  splitTabsOpen?: boolean;
 }
 
 export interface LayoutState {
@@ -57,6 +64,8 @@ export interface LayoutState {
   compact: boolean;
   /** Whether expanding a chat block fits side by side with `<main>`. */
   canSplitChat: boolean;
+  /** Whether `<main>` (collapsing sidebar to drawer if needed) fits two side-by-side tab groups. */
+  canSplitTabs: boolean;
   /** How the navigation sidebar is placed. */
   sidebarMode: SidebarMode;
   /** How the chat pane is placed (`"none"` when closed). */
@@ -97,13 +106,15 @@ export function computeLayout(viewportWidth: number, input: LayoutInput): Layout
   const canPin = !input.sidebarAway;
 
   if (!input.chatPaneOpen) {
-    const sidebarMode: SidebarMode = compact || !canPin ? "drawer" : "pinned";
+    const wantsDrawerForSplit = Boolean(input.splitTabsOpen && vw >= SPLIT_TABS_MIN_MAIN_WIDTH && vw - LAYOUT.sidebarWidth < SPLIT_TABS_MIN_MAIN_WIDTH);
+    const sidebarMode: SidebarMode = compact || !canPin || wantsDrawerForSplit ? "drawer" : "pinned";
     const sidebarUsed = sidebarMode === "pinned" ? LAYOUT.sidebarWidth : 0;
     const mainWidth = Math.max(0, vw - sidebarUsed);
     return {
       viewportWidth: vw,
       compact,
       canSplitChat,
+      canSplitTabs: !compact && vw >= SPLIT_TABS_MIN_MAIN_WIDTH,
       sidebarMode,
       chatPaneMode: "none",
       chatPaneWidth: 0,
@@ -123,6 +134,7 @@ export function computeLayout(viewportWidth: number, input: LayoutInput): Layout
       viewportWidth: vw,
       compact,
       canSplitChat: false,
+      canSplitTabs: !compact && mainWidth >= SPLIT_TABS_MIN_MAIN_WIDTH,
       sidebarMode,
       chatPaneMode: "overlay",
       chatPaneWidth: 0,
@@ -132,9 +144,17 @@ export function computeLayout(viewportWidth: number, input: LayoutInput): Layout
     };
   }
 
-  const sidebarMode: SidebarMode = canPin && vw >= THREE_PANE_MIN_WIDTH ? "pinned" : "drawer";
+  const wantsDrawerForSplitWithChat = Boolean(
+    input.splitTabsOpen &&
+      vw - LAYOUT.chatPaneMin >= SPLIT_TABS_MIN_MAIN_WIDTH &&
+      vw - LAYOUT.sidebarWidth - LAYOUT.chatPaneMin < SPLIT_TABS_MIN_MAIN_WIDTH,
+  );
+  const sidebarMode: SidebarMode = canPin && !wantsDrawerForSplitWithChat && vw >= THREE_PANE_MIN_WIDTH ? "pinned" : "drawer";
   const sidebarUsed = sidebarMode === "pinned" ? LAYOUT.sidebarWidth : 0;
-  const chatPaneMaxWidth = Math.min(LAYOUT.chatPaneMax, Math.max(LAYOUT.chatPaneMin, vw - sidebarUsed - LAYOUT.minMainWithChat));
+  const minMainNeeded = input.splitTabsOpen && vw - sidebarUsed - LAYOUT.chatPaneMin >= SPLIT_TABS_MIN_MAIN_WIDTH
+    ? SPLIT_TABS_MIN_MAIN_WIDTH
+    : LAYOUT.minMainWithChat;
+  const chatPaneMaxWidth = Math.min(LAYOUT.chatPaneMax, Math.max(LAYOUT.chatPaneMin, vw - sidebarUsed - minMainNeeded));
   const chatPaneWidth = clamp(desired, LAYOUT.chatPaneMin, chatPaneMaxWidth);
   const mainWidth = Math.max(0, vw - sidebarUsed - chatPaneWidth);
 
@@ -142,6 +162,7 @@ export function computeLayout(viewportWidth: number, input: LayoutInput): Layout
     viewportWidth: vw,
     compact,
     canSplitChat: true,
+    canSplitTabs: !compact && mainWidth >= SPLIT_TABS_MIN_MAIN_WIDTH,
     sidebarMode,
     chatPaneMode: "side",
     chatPaneWidth,

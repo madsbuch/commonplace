@@ -6,8 +6,10 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 import { computeLayout, getViewportWidth, LAYOUT, useViewportWidth, type LayoutState } from "./layout";
+import { usePaneContext } from "./paneContext";
 import type { ChatRef } from "./schemas";
 import { getSidebarAway, useSidebarAway } from "./sidebar";
+import { isSplitWorkspaceOpen, useWorkspaceTabs } from "./tabs";
 
 const WIDTH_KEY = "chat-side-pane-width";
 
@@ -109,7 +111,11 @@ export function useDesiredChatPaneWidth(): number {
 
 /** Whether expanding a chat right now fits side by side with `<main>`. */
 export function canSplitChatNow(): boolean {
-  return computeLayout(getViewportWidth(), { chatPaneOpen: false, sidebarAway: getSidebarAway() }).canSplitChat;
+  return computeLayout(getViewportWidth(), {
+    chatPaneOpen: false,
+    sidebarAway: getSidebarAway(),
+    splitTabsOpen: isSplitWorkspaceOpen(),
+  }).canSplitChat;
 }
 
 /** Single reactive layout state shared by `Layout`, `ChatSidePane`, `ChatBlock`, `ChatPage`, and `LibraryItemPage`. */
@@ -118,9 +124,21 @@ export function useAppLayout(suppressChatPane = false): LayoutState {
   const pane = useOpenChatPane();
   const preferred = useDesiredChatPaneWidth();
   const sidebarAway = useSidebarAway();
+  const splitTabsOpen = useWorkspaceTabs().right !== null;
+  const { paneWidth } = usePaneContext();
   const chatPaneOpen = !suppressChatPane && pane !== null;
-  return useMemo(
-    () => computeLayout(viewportWidth, { chatPaneOpen, desiredChatWidth: preferred, sidebarAway }),
-    [viewportWidth, chatPaneOpen, preferred, sidebarAway],
-  );
+  return useMemo(() => {
+    const base = computeLayout(viewportWidth, {
+      chatPaneOpen,
+      desiredChatWidth: preferred,
+      sidebarAway,
+      splitTabsOpen,
+    });
+    if (paneWidth === null) return base;
+    return {
+      ...base,
+      mainWidth: paneWidth,
+      tocMode: paneWidth >= LAYOUT.minMainWithToc ? "pinned" : "overlay",
+    };
+  }, [viewportWidth, chatPaneOpen, preferred, sidebarAway, splitTabsOpen, paneWidth]);
 }

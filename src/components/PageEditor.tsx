@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { filterSuggestionItems, type BlockNoteEditor } from "@blocknote/core";
 import { SideMenuExtension, SuggestionMenu } from "@blocknote/core/extensions";
 import type { Transaction } from "@tiptap/pm/state";
@@ -40,8 +40,18 @@ import { emptyBackspaceExtension } from "../blocks/emptyBackspace";
 import { mobileEnterExtension } from "../blocks/mobileEnter";
 import { buildSlashMenuItems } from "../blocks/slashMenu";
 import { BookBlockTypeSelect, TurnIntoItem } from "../blocks/turnInto";
-import { applySave, linksToLibrary, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
+import {
+  clearRevisitRange,
+  findRevisitSpanInEditor,
+  isSelectionMarkedRevisit,
+  replaceRevisitRangeWithPageLink,
+  toggleRevisitMark,
+} from "../blocks/inline/revisit";
+import { sendInChat } from "../lib/assistantRunner";
+import { applySave, createPage, linksToLibrary, loadPage, moveBlockToPage, type LoadedPage } from "../lib/book";
 import { linkingPages, planSave, type DocBlock, type Snapshot } from "../lib/bookModel";
+import { canSplitChatNow, openChatPane } from "../lib/chatPane";
+import { createChat } from "../lib/chats";
 import { messageOf } from "../lib/diagnostics";
 import { firstImageFile, isAcceptedImageFile } from "../lib/imageModel";
 import { saveImageFile } from "../lib/images";
@@ -59,8 +69,13 @@ import {
 } from "../lib/libraryImportModel";
 import { itemLinkLine, searchLinkChoices } from "../lib/linkMenu";
 import { CurrentPageIdContext } from "../lib/pageContext";
+import { usePageIndex } from "../lib/pageIndex";
+import { pagePath } from "../lib/navigation";
+import { findMatchingPageByTitle, pageTitleForRevisitPhrase } from "../lib/revisitModel";
+import { openAddressFromEvent, openInNewTab } from "../lib/tabs";
+import { isNewTabEvent } from "../lib/tabsModel";
 import { encodeTableData, parseMarkdownTable } from "../lib/tableModel";
-import { replaceFragment } from "../lib/address";
+import { useReplaceFragment } from "../lib/address";
 import { installBlockTouchDrag } from "./blockTouchDrag";
 import { registerEditor, setDraggedBlock } from "../lib/editorBridge";
 import { setCursorBlock } from "../lib/currentView";
@@ -74,6 +89,7 @@ import { PageTail } from "./PageTail";
 import { AddToLibraryDialog } from "./AddToLibraryDialog";
 import { LibraryIcon, ParagraphIcon, SubpageIcon } from "./Icons";
 import { PagePicker } from "./PagePicker";
+import { RevisitPopover, type RevisitPopoverAnchor } from "./RevisitPopover";
 
 /** How long typing pauses before it is saved. */
 const SAVE_DELAY_MS = 600;
@@ -98,9 +114,10 @@ function isBlank(blocks: readonly DocBlock[]): boolean {
 
 type BookEditor = BlockNoteEditor<BookSchema["blockSchema"], BookSchema["inlineContentSchema"], BookSchema["styleSchema"]>;
 
-const TEXT_STYLE_NAMES = Object.keys(schema.styleSpecs);
+const TEXT_STYLE_NAMES = Object.keys(schema.styleSpecs).filter((name) => name !== "revisit");
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const CLEAR_FORMATTING_SHORTCUT = isMac ? "⌘\\" : "Ctrl+\\";
+const REVISIT_SHORTCUT = isMac ? "⌘⇧M" : "Ctrl+Shift+M";
 
 /** True when any character in the selection (or the stored typing marks) carries a text style. */
 function hasTextFormatting(editor: BookEditor): boolean {
@@ -175,6 +192,47 @@ function ClearFormattingButton() {
   );
 }
 
+function RevisitMarkIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3h11A1.5 1.5 0 0 1 19 4.5V21l-7-4-7 4V4.5Z" />
+      <path d="M10.4 8.2a1.7 1.7 0 0 1 3.3.6c0 1.1-1.7 1.4-1.7 2.4" />
+      <circle cx="12" cy="13.8" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+// Spec: BLK-11
+/** Formatting toolbar toggle that marks (or unmarks) the selected phrase to revisit later (`??…??`). */
+function RevisitToolbarButton() {
+  const Components = useComponentsContext();
+  const editor = useBlockNoteEditor(schema);
+  const state = useEditorState({
+    editor,
+    selector: () => {
+      if (!editor.isEditable) return undefined;
+      const blocks = editor.getSelection()?.blocks ?? [editor.getTextCursorPosition().block];
+      if (!blocks.some((b) => b.content !== undefined)) return undefined;
+      return { active: isSelectionMarkedRevisit(editor) };
+    },
+  });
+  if (!Components || state === undefined) return null;
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label={state.active ? "Clear revisit mark" : "Mark to revisit"}
+      mainTooltip={state.active ? "Clear revisit mark" : "Mark to revisit (or wrap in ??…??)"}
+      secondaryTooltip={REVISIT_SHORTCUT}
+      isSelected={state.active}
+      icon={<RevisitMarkIcon />}
+      onClick={() => {
+        editor.focus();
+        toggleRevisitMark(editor);
+      }}
+    />
+  );
+}
+
 /** The "Move to page…" entry of a block's handle menu. */
 function MoveToPageItem(props: { onPick: (editorBlockId: string) => void }) {
   const Components = useComponentsContext();
@@ -188,7 +246,7 @@ function MoveToPageItem(props: { onPick: (editorBlockId: string) => void }) {
   );
 }
 
-// Spec: BOOK-7, BOOK-10, BLK-4, BLK-9, BLK-10
+// Spec: BOOK-7, BOOK-10, BLK-4, BLK-9, BLK-10, BLK-11
 /**
  * A page's content in the block editor. Typing is saved a moment after it
  * pauses: only the blocks that changed are written, each with a revision.
@@ -197,6 +255,7 @@ function MoveToPageItem(props: { onPick: (editorBlockId: string) => void }) {
  */
 export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   const pageId = props.loaded.page.id;
+  const pageIndex = usePageIndex();
   const scheme = useColorScheme();
   const snapshot = useRef<Map<string, Snapshot>>(props.loaded.snapshot);
   const chain = useRef<Promise<void>>(Promise.resolve());
@@ -206,12 +265,14 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   const mountedRef = useRef(true);
   const hasFocusedRef = useRef(false);
   const [moving, setMoving] = useState<string | null>(null);
+  const [revisitAnchor, setRevisitAnchor] = useState<RevisitPopoverAnchor | null>(null);
   const [imageProblem, setImageProblem] = useState<string | null>(null);
   const [libraryProblem, setLibraryProblem] = useState<{ message: string; retryAddress?: string } | null>(null);
   const [addLibrary, setAddLibrary] = useState<{ bookmarkId: string; initialAddress: string } | null>(null);
   const addLibraryRef = useRef(addLibrary);
   addLibraryRef.current = addLibrary;
   const [draggingLibrary, setDraggingLibrary] = useState(false);
+  const replaceFragmentInPane = useReplaceFragment();
   const editable = props.editable ?? true;
 
   useEffect(() => {
@@ -600,6 +661,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   useEffect(
     () =>
       installBlockTouchDrag({
+        root: () => editorWrapRef.current,
         blockOfHandle: () => hovered.current,
         move: (id, targetId, placement) => {
           const moved = editor.getBlock(id);
@@ -615,7 +677,13 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
 
   useEffect(() => {
     const onDragStart = (e: DragEvent) => {
-      if (e.target instanceof Element && e.target.closest(".bn-side-menu") && hovered.current) {
+      const wrap = editorWrapRef.current;
+      if (
+        e.target instanceof Element &&
+        (!wrap || wrap.contains(e.target)) &&
+        e.target.closest(".bn-side-menu") &&
+        hovered.current
+      ) {
         setDraggedBlock({ editorBlockId: hovered.current, pageId });
       }
     };
@@ -636,7 +704,8 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
   useEffect(() => {
     const target = decodeURIComponent(location.hash.slice(1));
     if (!target) return;
-    const find = () => document.querySelector(`.bn-editor [data-id="${editorId(target)}"]`);
+    const scope = (): ParentNode => editorWrapRef.current ?? document;
+    const find = () => scope().querySelector(`.bn-editor [data-id="${editorId(target)}"]`);
     const el = find();
     if (!(el instanceof HTMLElement)) return;
     // Found afresh each time: the editor may have redrawn the block meanwhile.
@@ -647,7 +716,8 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     // What's above it may still be laying out (code, maths, page blocks):
     // keep it at the top for a moment, until the author scrolls themselves.
     const ro = new ResizeObserver(align);
-    const root = document.querySelector(".main")?.firstElementChild;
+    const mainEl = editorWrapRef.current?.closest(".main") ?? document.querySelector(".main");
+    const root = mainEl?.firstElementChild;
     if (root) ro.observe(root);
     const stop = () => ro.disconnect();
     const settle = setTimeout(stop, 2000);
@@ -662,25 +732,26 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
     };
   }, [editor, location.key, location.hash]);
 
-  // Spec: PAGE-6, APP-10
+  // Spec: PAGE-6, APP-10, APP-23
   // Where the page is scrolled to goes in the address: the innermost block at
   // the top of the view, or nothing at the page's top.
   useEffect(() => {
-    const main = document.querySelector(".main");
+    const main = editorWrapRef.current?.closest(".main") ?? document.querySelector(".main");
     if (!(main instanceof HTMLElement)) return;
     let frame = 0;
     const onScroll = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        if (!window.location.pathname.startsWith(`/page/${pageId}`)) return;
+        if (!location.pathname.startsWith(`/page/${pageId}`)) return;
         if (main.scrollTop < 40) {
-          replaceFragment("");
+          replaceFragmentInPane("");
           return;
         }
         const line = main.getBoundingClientRect().top + 8;
         let best: HTMLElement | null = null;
-        for (const el of main.querySelectorAll<HTMLElement>(".bn-editor .bn-block-outer[data-id]")) {
+        const scope = editorWrapRef.current ?? main;
+        for (const el of scope.querySelectorAll<HTMLElement>(".bn-editor .bn-block-outer[data-id]")) {
           const b = el.getBoundingClientRect();
           if (b.bottom <= line) continue;
           // Blocks come in document order, a block before those nested in it:
@@ -693,7 +764,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
           break;
         }
         const id = best?.dataset["id"];
-        if (id) replaceFragment(dbId(id));
+        if (id) replaceFragmentInPane(dbId(id));
       });
     };
     main.addEventListener("scroll", onScroll, { passive: true });
@@ -706,7 +777,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       ro.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [pageId]);
+  }, [location.pathname, pageId, replaceFragmentInPane]);
 
   const slashItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> =>
@@ -844,6 +915,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
             <BasicTextStyleButton basicTextStyle="underline" key="underlineStyleButton" />
             <BasicTextStyleButton basicTextStyle="strike" key="strikeStyleButton" />
             <BasicTextStyleButton basicTextStyle="code" key="codeStyleButton" />
+            <RevisitToolbarButton key="revisitStyleButton" />
             <TextAlignButton textAlignment="left" key="textAlignLeftButton" />
             <TextAlignButton textAlignment="center" key="textAlignCenterButton" />
             <TextAlignButton textAlignment="right" key="textAlignRightButton" />
@@ -857,6 +929,108 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       },
     [],
   );
+
+  // Spec: BLK-11
+  const onEditorClick = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (!editable || e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!(e.target instanceof Element)) return;
+      const markEl = e.target.closest("mark[data-revisit], [data-style-type='revisit']");
+      if (!(markEl instanceof HTMLElement)) return;
+      const domSel = typeof window !== "undefined" ? window.getSelection() : null;
+      if (domSel && !domSel.isCollapsed) return;
+      try {
+        const pos = editor.prosemirrorView.posAtDOM(markEl, 0);
+        const span = findRevisitSpanInEditor(editor, pos);
+        if (!span) return;
+        const r = markEl.getBoundingClientRect();
+        setRevisitAnchor({
+          ...span,
+          rect: { left: r.left, top: r.top, bottom: r.bottom, width: r.width },
+        });
+      } catch {
+        // Ignore clicks if view isn't mounted yet.
+      }
+    },
+    [editable, editor],
+  );
+
+  useEffect(() => {
+    if (!revisitAnchor) return;
+    const main = editorWrapRef.current?.closest(".main");
+    if (!main) return;
+    const close = () => setRevisitAnchor(null);
+    main.addEventListener("scroll", close, { passive: true });
+    return () => main.removeEventListener("scroll", close);
+  }, [revisitAnchor]);
+
+  const existingRevisitPage = useMemo(
+    () => (revisitAnchor ? findMatchingPageByTitle(pageIndex.titles, revisitAnchor.phrase) : null),
+    [pageIndex.titles, revisitAnchor],
+  );
+
+  const handleTurnRevisitIntoPage = useCallback(
+    (e: ReactMouseEvent<HTMLButtonElement>) => {
+      if (!revisitAnchor) return;
+      const anchor = revisitAnchor;
+      const existing = existingRevisitPage;
+      const openBg = isNewTabEvent(e);
+      setRevisitAnchor(null);
+      if (existing) {
+        replaceRevisitRangeWithPageLink(editor, anchor.from, anchor.to, existing.pageId);
+        schedule();
+        if (openBg) openInNewTab(pagePath(existing.pageId), { activate: false });
+        return;
+      }
+      const nextTitle = pageTitleForRevisitPhrase(anchor.phrase);
+      void (async () => {
+        const newPageId = await createPage(pageId, nextTitle);
+        replaceRevisitRangeWithPageLink(editor, anchor.from, anchor.to, newPageId);
+        await flush();
+        if (openBg) openInNewTab(pagePath(newPageId), { activate: false });
+        else openAddressFromEvent(pagePath(newPageId));
+      })();
+    },
+    [editor, existingRevisitPage, flush, pageId, revisitAnchor, schedule],
+  );
+
+  const handleAskAiAboutRevisit = useCallback(() => {
+    if (!revisitAnchor) return;
+    const anchor = revisitAnchor;
+    setRevisitAnchor(null);
+    void (async () => {
+      const chatId = await createChat();
+      const splitSide = canSplitChatNow();
+      const chatEditorId = crypto.randomUUID();
+      const targetBlock =
+        (anchor.editorBlockId ? editor.getBlock(anchor.editorBlockId) : undefined) ??
+        editor.document[editor.document.length - 1];
+      if (targetBlock) {
+        editor.insertBlocks(
+          [{ id: chatEditorId, type: "chatBlock", props: { chatId, collapsed: splitSide, refs: "[]" } }],
+          targetBlock,
+          "after",
+        );
+      }
+      await flush();
+      if (splitSide) {
+        openChatPane({ chatId, pageId, blockId: dbId(chatEditorId), refs: [] });
+      }
+      void sendInChat(
+        chatId,
+        `Explain "${anchor.phrase}" in the context of this page and help me flesh out notes on it.`,
+        { pageId },
+      );
+    })();
+  }, [editor, flush, pageId, revisitAnchor]);
+
+  const handleClearRevisit = useCallback(() => {
+    if (!revisitAnchor) return;
+    clearRevisitRange(editor, revisitAnchor.from, revisitAnchor.to);
+    schedule();
+    setRevisitAnchor(null);
+    requestAnimationFrame(() => editor.focus());
+  }, [editor, revisitAnchor, schedule]);
 
   const dragHandleMenu = useMemo(
     () =>
@@ -877,6 +1051,7 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
       <div
         ref={editorWrapRef}
         className={draggingLibrary ? "page-editor-wrap dropping-library" : "page-editor-wrap"}
+        onClick={onEditorClick}
       >
         {imageProblem ? (
           <p className="image-block-problem" role="alert">
@@ -912,7 +1087,10 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
           formattingToolbar={false}
           slashMenu={false}
           sideMenu={false}
-          onChange={schedule}
+          onChange={() => {
+            setRevisitAnchor(null);
+            schedule();
+          }}
           onSelectionChange={() => {
             if (editor.isFocused()) hasFocusedRef.current = true;
             // Spec: ATL-1
@@ -936,6 +1114,16 @@ export function PageEditor(props: { loaded: LoadedPage; editable?: boolean }) {
         </BlockNoteView>
         {editable && offersDrawing ? <PageTail onDrawing={addDrawing} /> : null}
       </div>
+      {revisitAnchor !== null ? (
+        <RevisitPopover
+          anchor={revisitAnchor}
+          existingPage={existingRevisitPage}
+          onTurnIntoPage={handleTurnRevisitIntoPage}
+          onAskAi={handleAskAiAboutRevisit}
+          onClear={handleClearRevisit}
+          onClose={() => setRevisitAnchor(null)}
+        />
+      ) : null}
       {addLibrary !== null ? (
         <AddToLibraryDialog
           initialAddress={addLibrary.initialAddress}

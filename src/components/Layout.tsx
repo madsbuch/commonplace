@@ -1,64 +1,151 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { setPath } from "../lib/currentView";
 import { useAppLayout, useOpenChatPane } from "../lib/chatPane";
+import { flushOpenEditor } from "../lib/editorBridge";
+import { LAYOUT, type TocMode } from "../lib/layout";
 import { setNavigate } from "../lib/navigation";
-import { setSidebarAway, useSidebarAway } from "../lib/sidebar";
+import { PaneContext } from "../lib/paneContext";
 import { takeShares } from "../lib/share";
+import { setSidebarAway, useSidebarAway } from "../lib/sidebar";
 import {
   closeTabById,
   hydrateSavedTabs,
   jumpToTabNumber,
+  moveWorkspaceTab,
+  navigateFocusedPane,
+  navigatePane,
   openInNewTab,
   openNewHomeTab,
+  paneFromEventTarget,
+  setFocusedPane,
+  setLeftPaneNavigate,
+  setSplitRatio,
+  splitTabRight,
+  splitTabToWorkspaceEdge,
   stepActiveTab,
-  syncActiveTabAddress,
+  syncPaneTabAddress,
+  useWorkspaceTabs,
 } from "../lib/tabs";
-import { isInternalHref, isNewTabEvent } from "../lib/tabsModel";
+import {
+  activeTabOf,
+  isInternalHref,
+  isNewTabEvent,
+  MAX_SPLIT_RATIO,
+  MIN_SPLIT_RATIO,
+  screenKeyOf,
+  type PaneId,
+} from "../lib/tabsModel";
 import { startUpdateChecks } from "../lib/updater";
 import { ChatSidePane } from "./ChatSidePane";
 import { HeadphonesIcon, HomeIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./Icons";
 import { LastSync } from "./LastSync";
-import { MiniPlayer } from "./MiniPlayer";
 import { Logo } from "./Logo";
+import { MiniPlayer } from "./MiniPlayer";
 import { PageTree } from "./PageTree";
 import { QUICK_OPEN_KEYS, QuickOpen } from "./QuickOpen";
+import { RightPaneRouter } from "./RightPaneRouter";
 import { TabBar } from "./TabBar";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { UpdateNotice } from "./UpdateNotice";
 
-/** The sidebar (the book's pages, the other screens, the theme) and the screen beside it. */
+const TAB_DRAG_DISTANCE_PX = 6;
+
+type TabDropTarget =
+  | { kind: "bar"; pane: PaneId; slotIndex: number; indicatorLeftPx: number }
+  | { kind: "edge"; side: PaneId }
+  | null;
+
+interface ActiveTabDrag {
+  fromPane: PaneId;
+  tabId: string;
+  target: TabDropTarget;
+}
+
+function measureBarDropTarget(barEl: Element, clientX: number): { slotIndex: number; indicatorLeftPx: number } {
+  const scroller = barEl.querySelector(".tab-bar-scroll");
+  const host = scroller instanceof HTMLElement ? scroller : barEl instanceof HTMLElement ? barEl : null;
+  if (!host) return { slotIndex: 0, indicatorLeftPx: 4 };
+  const hostRect = host.getBoundingClientRect();
+  const tabEls = Array.from(host.querySelectorAll<HTMLElement>("[data-tab-id]"));
+  if (tabEls.length === 0) return { slotIndex: 0, indicatorLeftPx: 4 };
+
+  let slotIndex = 0;
+  let indicatorLeftPx = Math.max(2, (tabEls[0]?.getBoundingClientRect().left ?? hostRect.left) - hostRect.left + host.scrollLeft);
+  for (let i = 0; i < tabEls.length; i++) {
+    const el = tabEls[i];
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    if (clientX > r.left + r.width / 2) {
+      slotIndex = i + 1;
+      indicatorLeftPx = r.right - hostRect.left + host.scrollLeft;
+    } else {
+      indicatorLeftPx = Math.max(2, r.left - hostRect.left + host.scrollLeft);
+      break;
+    }
+  }
+  return { slotIndex, indicatorLeftPx: Math.round(indicatorLeftPx) };
+}
+
+/** The sidebar (the book's pages, the other screens, the theme) and the workspace beside it. */
 export function Layout() {
   const [open, setOpen] = useState(false);
   const [quick, setQuick] = useState(false);
+  const [resizingSplit, setResizingSplit] = useState(false);
+  const [tabDrag, setTabDrag] = useState<ActiveTabDrag | null>(null);
   const layoutRef = useRef<HTMLDivElement | null>(null);
+  const workspacePanesRef = useRef<HTMLDivElement | null>(null);
+  const pendingTabDragRef = useRef<{ fromPane: PaneId; tabId: string; x: number; y: number } | null>(null);
+  const suppressTabClickRef = useRef(false);
+
   const navigate = useNavigate();
   const location = useLocation();
+  const workspace = useWorkspaceTabs();
   const chatPane = useOpenChatPane();
-  const onChatScreen = location.pathname.startsWith("/chats/");
+  const rightActiveTab = workspace.right ? activeTabOf(workspace.right) : null;
+  const onChatScreen =
+    location.pathname.startsWith("/chats/") ||
+    (rightActiveTab !== null && screenKeyOf(rightActiveTab.address).startsWith("/chats/"));
   const layout = useAppLayout(onChatScreen);
+  const showSplit = workspace.right !== null && layout.canSplitTabs;
   const showChatPane = chatPane !== null && !onChatScreen;
   const away = useSidebarAway();
+
   useEffect(() => {
     if (layout.sidebarMode === "pinned") setOpen(false);
   }, [layout.sidebarMode]);
-  useEffect(() => setNavigate((to) => void navigate(to)), [navigate]);
-  // Spec: APP-21, HOME-1
+
+  useEffect(() => {
+    if (!showSplit && workspace.focusedPane === "right") {
+      setFocusedPane("left");
+    }
+  }, [showSplit, workspace.focusedPane]);
+
+  useEffect(() => {
+    setLeftPaneNavigate((to, opts) => {
+      if (opts?.replace) void navigate(to, { replace: true });
+      else void navigate(to);
+    });
+    setNavigate((to) => navigateFocusedPane(to));
+  }, [navigate]);
+
+  // Spec: APP-21, APP-23, HOME-1
   useEffect(() => {
     void hydrateSavedTabs((to) => void navigate(to, { replace: true }));
   }, [navigate]);
+
   // Spec: LIB-30
   // After navigate is set: what was shared opens the Library.
   useEffect(() => takeShares(), []);
   // Spec: APP-14
   useEffect(() => startUpdateChecks(), []);
-  // Spec: APP-10, APP-21
+
+  // Spec: APP-10, APP-21, APP-23
   useEffect(() => {
     const full = `${location.pathname}${location.search}${location.hash}`;
-    setPath(location.pathname, full);
-    syncActiveTabAddress(full);
+    syncPaneTabAddress("left", full);
   }, [location.pathname, location.search, location.hash]);
-  // Spec: APP-7, APP-22
+
+  // Spec: APP-7, APP-22, APP-23
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
@@ -66,6 +153,13 @@ export function Layout() {
         return;
       }
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      if (e.shiftKey && (e.key === "\\" || e.key === "|" || e.code === "Backslash")) {
+        if (layout.canSplitTabs) {
+          e.preventDefault();
+          splitTabRight();
+        }
+        return;
+      }
       const key = e.key.toLowerCase();
       if (!e.shiftKey && key === "k") {
         e.preventDefault();
@@ -87,10 +181,11 @@ export function Layout() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [layout.canSplitTabs]);
 
-  // Spec: APP-21
-  // Ctrl/⌘+click and middle-click on any internal `<a href="/…">` open a background tab.
+  // Spec: APP-21, APP-23
+  // Ctrl/⌘+click and middle-click on any internal `<a href="/…">` open a background tab;
+  // plain clicks in the sidebar navigate whichever split pane is currently focused.
   useEffect(() => {
     const root = layoutRef.current;
     if (!root) return;
@@ -105,12 +200,31 @@ export function Layout() {
       if (e.button === 1 && internalAnchor(e.target) !== null) e.preventDefault();
     };
     const onClick = (e: MouseEvent) => {
-      if (!isNewTabEvent(e)) return;
       const href = internalAnchor(e.target);
       if (href === null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      openInNewTab(href, { activate: false });
+      if (isNewTabEvent(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const clickedPane = paneFromEventTarget(e.target);
+        openInNewTab(href, clickedPane ? { activate: false, pane: clickedPane } : { activate: false });
+        return;
+      }
+      if (
+        e.button === 0 &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !e.defaultPrevented &&
+        e.target instanceof Element &&
+        e.target.closest(".sidebar") &&
+        showSplit &&
+        workspace.focusedPane === "right"
+      ) {
+        e.preventDefault();
+        setOpen(false);
+        void flushOpenEditor().finally(() => navigatePane("right", href));
+      }
     };
     const onAuxClick = (e: MouseEvent) => {
       if (e.button !== 1) return;
@@ -118,7 +232,8 @@ export function Layout() {
       if (href === null) return;
       e.preventDefault();
       e.stopPropagation();
-      openInNewTab(href, { activate: false });
+      const clickedPane = paneFromEventTarget(e.target);
+      openInNewTab(href, clickedPane ? { activate: false, pane: clickedPane } : { activate: false });
     };
     root.addEventListener("mousedown", onMouseDown, true);
     root.addEventListener("click", onClick, true);
@@ -128,7 +243,155 @@ export function Layout() {
       root.removeEventListener("click", onClick, true);
       root.removeEventListener("auxclick", onAuxClick, true);
     };
-  }, []);
+  }, [showSplit, workspace.focusedPane]);
+
+  // Spec: APP-23
+  // Pointer drag-and-drop for tabs: reorder within a bar, drag across bars, or drop on workspace halves to split.
+  const onTabPointerDown = (pane: PaneId, tabId: string, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+    pendingTabDragRef.current = { fromPane: pane, tabId, x: e.clientX, y: e.clientY };
+
+    const computeTarget = (clientX: number, clientY: number, fromPane: PaneId): TabDropTarget => {
+      const hit = document.elementFromPoint(clientX, clientY);
+      const barEl = hit?.closest("[data-tab-bar]");
+      const barPaneAttr = barEl?.getAttribute("data-tab-bar");
+      if (barEl && (barPaneAttr === "left" || barPaneAttr === "right")) {
+        const { slotIndex, indicatorLeftPx } = measureBarDropTarget(barEl, clientX);
+        return { kind: "bar", pane: barPaneAttr, slotIndex, indicatorLeftPx };
+      }
+
+      const panesEl = workspacePanesRef.current;
+      if (!panesEl || !layout.canSplitTabs) return null;
+      const rect = panesEl.getBoundingClientRect();
+      if (
+        clientX < rect.left ||
+        clientX > rect.right ||
+        clientY < rect.top ||
+        clientY > rect.bottom
+      ) {
+        return null;
+      }
+
+      if (!showSplit) {
+        if (workspace.left.tabs.length < 2) return null;
+        const rx = (clientX - rect.left) / Math.max(1, rect.width);
+        if (rx >= 0.52) return { kind: "edge", side: "right" };
+        if (rx <= 0.48) return { kind: "edge", side: "left" };
+        return null;
+      }
+
+      const splitX = rect.left + rect.width * workspace.splitRatio;
+      const overSide: PaneId = clientX >= splitX ? "right" : "left";
+      if (overSide === fromPane) return null;
+      return { kind: "edge", side: overSide };
+    };
+
+    let active: ActiveTabDrag | null = null;
+
+    const onMove = (ev: PointerEvent) => {
+      const pending = pendingTabDragRef.current;
+      if (!active) {
+        if (!pending) return;
+        if (Math.hypot(ev.clientX - pending.x, ev.clientY - pending.y) < TAB_DRAG_DISTANCE_PX) return;
+        active = {
+          fromPane: pending.fromPane,
+          tabId: pending.tabId,
+          target: computeTarget(ev.clientX, ev.clientY, pending.fromPane),
+        };
+        document.documentElement.classList.add("tab-dragging");
+        setTabDrag(active);
+        return;
+      }
+      const target = computeTarget(ev.clientX, ev.clientY, active.fromPane);
+      active = { ...active, target };
+      setTabDrag(active);
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      pendingTabDragRef.current = null;
+      document.documentElement.classList.remove("tab-dragging");
+      if (!active) return;
+      const finished = active;
+      active = null;
+      setTabDrag(null);
+      suppressTabClickRef.current = true;
+      setTimeout(() => {
+        suppressTabClickRef.current = false;
+      }, 0);
+      if (!finished.target) return;
+      if (finished.target.kind === "bar") {
+        moveWorkspaceTab(finished.fromPane, finished.tabId, finished.target.pane, finished.target.slotIndex);
+      } else {
+        splitTabToWorkspaceEdge(finished.fromPane, finished.tabId, finished.target.side);
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  // Spec: APP-23
+  // Draggable vertical divider between left and right split panes.
+  const onDividerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const panesEl = workspacePanesRef.current;
+    if (!panesEl) return;
+    e.preventDefault();
+    setResizingSplit(true);
+    let latestRatio = workspace.splitRatio;
+
+    const clampForContainer = (clientX: number): number => {
+      const rect = panesEl.getBoundingClientRect();
+      const total = Math.max(1, rect.width);
+      const minFrac = Math.min(0.5, Math.max(MIN_SPLIT_RATIO, LAYOUT.minSplitPaneWidth / total));
+      const maxFrac = Math.max(0.5, Math.min(MAX_SPLIT_RATIO, 1 - minFrac));
+      const raw = (clientX - rect.left) / total;
+      return Math.max(minFrac, Math.min(maxFrac, raw));
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      latestRatio = clampForContainer(ev.clientX);
+      setSplitRatio(latestRatio, false);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      setResizingSplit(false);
+      setSplitRatio(latestRatio, true);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  const leftPaneWidth = showSplit ? Math.round(layout.mainWidth * workspace.splitRatio) : layout.mainWidth;
+  const rightPaneWidth = showSplit ? Math.max(0, layout.mainWidth - leftPaneWidth) : null;
+  const leftTocMode: TocMode = leftPaneWidth >= LAYOUT.minMainWithToc ? "pinned" : "overlay";
+  const rightTocMode: TocMode = (rightPaneWidth ?? 0) >= LAYOUT.minMainWithToc ? "pinned" : "overlay";
+
+  const leftContext = useMemo(
+    () => ({ paneId: "left" as const, paneWidth: showSplit ? leftPaneWidth : null }),
+    [leftPaneWidth, showSplit],
+  );
+  const rightContext = useMemo(
+    () => ({ paneId: "right" as const, paneWidth: rightPaneWidth }),
+    [rightPaneWidth],
+  );
+
+  const leftIndicator =
+    tabDrag?.target?.kind === "bar" && tabDrag.target.pane === "left"
+      ? tabDrag.target.indicatorLeftPx
+      : null;
+  const rightIndicator =
+    tabDrag?.target?.kind === "bar" && tabDrag.target.pane === "right"
+      ? tabDrag.target.indicatorLeftPx
+      : null;
+  const edgeDropSide = tabDrag?.target?.kind === "edge" ? tabDrag.target.side : null;
 
   return (
     <div
@@ -137,6 +400,7 @@ export function Layout() {
       data-sidebar={layout.sidebarMode}
       data-chat-pane={layout.chatPaneMode}
       data-toc={layout.tocMode}
+      data-split={showSplit ? "true" : "false"}
       data-compact={layout.compact ? "true" : "false"}
     >
       <button type="button" className="sidebar-toggle" aria-label="Pages" onClick={() => setOpen((o) => !o)}>
@@ -211,10 +475,94 @@ export function Layout() {
         </div>
       </nav>
       <div className="main-column">
-        <TabBar />
-        <main className="main">
-          <Outlet />
-        </main>
+        <div
+          ref={workspacePanesRef}
+          className={resizingSplit ? "workspace-panes resizing" : "workspace-panes"}
+        >
+          <div
+            className={showSplit && workspace.focusedPane === "left" ? "workspace-pane focused" : "workspace-pane"}
+            data-pane-id="left"
+            data-toc={leftTocMode}
+            style={
+              showSplit
+                ? { flex: `0 0 calc(${(workspace.splitRatio * 100).toFixed(2)}% - 2.5px)` }
+                : undefined
+            }
+            onMouseDownCapture={() => setFocusedPane("left")}
+            onFocusCapture={() => setFocusedPane("left")}
+          >
+            <PaneContext.Provider value={leftContext}>
+              <TabBar
+                pane="left"
+                isSplit={showSplit}
+                canSplit={layout.canSplitTabs}
+                focused={!showSplit || workspace.focusedPane === "left"}
+                draggingTabId={tabDrag?.tabId ?? null}
+                dropIndicatorLeftPx={leftIndicator}
+                onTabPointerDown={onTabPointerDown}
+                suppressClickRef={suppressTabClickRef}
+              />
+              <main className="main">
+                <Outlet />
+              </main>
+            </PaneContext.Provider>
+          </div>
+          {showSplit && rightActiveTab !== null ? (
+            <>
+              <div
+                className={resizingSplit ? "pane-divider dragging" : "pane-divider"}
+                role="separator"
+                tabIndex={0}
+                aria-orientation="vertical"
+                aria-label="Resize split panes"
+                aria-valuemin={Math.round(MIN_SPLIT_RATIO * 100)}
+                aria-valuemax={Math.round(MAX_SPLIT_RATIO * 100)}
+                aria-valuenow={Math.round(workspace.splitRatio * 100)}
+                title="Drag to resize panes (double-click to reset)"
+                onPointerDown={onDividerPointerDown}
+                onDoubleClick={() => setSplitRatio(0.5, true)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    setSplitRatio(workspace.splitRatio - 0.05, true);
+                  } else if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    setSplitRatio(workspace.splitRatio + 0.05, true);
+                  }
+                }}
+              />
+              <div
+                className={workspace.focusedPane === "right" ? "workspace-pane focused" : "workspace-pane"}
+                data-pane-id="right"
+                data-toc={rightTocMode}
+                onMouseDownCapture={() => setFocusedPane("right")}
+                onFocusCapture={() => setFocusedPane("right")}
+              >
+                <PaneContext.Provider value={rightContext}>
+                  <TabBar
+                    pane="right"
+                    isSplit
+                    canSplit={layout.canSplitTabs}
+                    focused={workspace.focusedPane === "right"}
+                    draggingTabId={tabDrag?.tabId ?? null}
+                    dropIndicatorLeftPx={rightIndicator}
+                    onTabPointerDown={onTabPointerDown}
+                    suppressClickRef={suppressTabClickRef}
+                  />
+                  <div className="main" role="region" aria-label="Right split pane">
+                    <RightPaneRouter
+                      activeTabId={rightActiveTab.id}
+                      activeAddress={rightActiveTab.address}
+                    />
+                  </div>
+                </PaneContext.Provider>
+              </div>
+            </>
+          ) : null}
+          {edgeDropSide !== null ? (
+            <div className={`split-drop-preview ${edgeDropSide}`} aria-hidden />
+          ) : null}
+        </div>
       </div>
       <MiniPlayer />
       {showChatPane ? <ChatSidePane pane={chatPane} layout={layout} /> : null}

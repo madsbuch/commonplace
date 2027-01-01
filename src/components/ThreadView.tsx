@@ -12,7 +12,7 @@ import DOMPurify from "dompurify";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { replaceFragment } from "../lib/address";
+import { useReplaceFragment } from "../lib/address";
 import { createNoteWithChatForItem } from "../lib/chatMigration";
 import { messageOf, note } from "../lib/diagnostics";
 import { removeItem, type LibraryItem } from "../lib/library";
@@ -185,6 +185,7 @@ export function ThreadScreen(props: { item: LibraryItem }) {
       });
   }, [item.id, item.title]);
   const autoChecked = useRef(false);
+  const replaceFragmentInPane = useReplaceFragment();
   const checkedAt = data?.thread?.checkedAt ?? null;
   useEffect(() => {
     if (autoChecked.current || data === null) return;
@@ -261,7 +262,7 @@ export function ThreadScreen(props: { item: LibraryItem }) {
       const at = found >= 0 && s.scrollTop > 20 ? (all[found]?.id ?? null) : null;
       if (at === atTop.current) return;
       atTop.current = at;
-      replaceFragment(at ?? "");
+      replaceFragmentInPane(at ?? "");
     });
   };
 

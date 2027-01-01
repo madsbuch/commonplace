@@ -10,7 +10,7 @@
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { replaceFragment } from "../lib/address";
+import { useReplaceFragment } from "../lib/address";
 import { setHtmlInView } from "../lib/currentView";
 import { isCompactViewport } from "../lib/layout";
 import { EINK_PAGE_OVERLAP, usePaging } from "../lib/paging";
@@ -55,6 +55,7 @@ export function HtmlReader(props: {
   const order = useRef<string[]>([]);
   const current = useRef<string | null>(null);
   const eink = useEink();
+  const replaceFragmentInPane = useReplaceFragment();
 
   // Spec: LIB-42, LIB-43
   // On e-ink: a screenful at a time, keeping the last lines of the one before.
@@ -150,7 +151,7 @@ export function HtmlReader(props: {
       current.current = at;
       onSection(at);
       setHtmlInView({ itemId, anchor: at });
-      replaceFragment(at ?? "");
+      replaceFragmentInPane(at ?? "");
     });
   };
   useEffect(() => setHtmlInView({ itemId, anchor: current.current }), [itemId]);

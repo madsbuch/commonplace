@@ -63,7 +63,7 @@ function TitleInput(props: { pageId: string; title: string }) {
       onKeyDown={(e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          const editor = document.querySelector<HTMLElement>(".bn-editor");
+          const editor = e.currentTarget.parentElement?.querySelector<HTMLElement>(".bn-editor");
           editor?.focus();
         }
       }}
@@ -140,7 +140,7 @@ export default function PagePage() {
                 pinned
                   ? { label: "Unpin from start page", onClick: () => void unpinPage(id) }
                   : { label: "Pin to start page", onClick: () => void pinPage(id) },
-                { label: "Add to library…", onClick: () => openPageAddToLibrary() },
+                { label: "Add to library…", onClick: () => openPageAddToLibrary(id) },
                 { label: "Move…", onClick: () => setMoving(true) },
                 {
                   label: "Delete page",

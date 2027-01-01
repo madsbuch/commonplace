@@ -33,6 +33,7 @@ import { fromUnknown, toUnknown, unknownBlockSpec } from "./unknown";
 import { mathInlineSpec } from "./inline/math";
 import { pageLinkInlineSpec } from "./inline/pageLink";
 import { libraryLinkInlineSpec } from "./inline/libraryLink";
+import { revisitStyleSpec } from "./inline/revisit";
 import { dbId, editorId } from "./ids";
 import type { BlockType } from "./types";
 
@@ -64,7 +65,10 @@ export const schema = BlockNoteSchema.create({
     pageLink: pageLinkInlineSpec,
     libraryLink: libraryLinkInlineSpec,
   },
-  styleSpecs: defaultStyleSpecs,
+  styleSpecs: {
+    ...defaultStyleSpecs,
+    revisit: revisitStyleSpec,
+  },
 });
 
 export type BookSchema = typeof schema;

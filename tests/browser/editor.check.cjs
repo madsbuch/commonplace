@@ -2657,7 +2657,7 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
         JSON.stringify(codeRow),
       );
 
-      // Spec: APP-21, APP-22
+      // Spec: APP-21, APP-22, APP-23
       check("tab bar stays hidden while only one tab is open", (await page.locator(".tab-bar").count()) === 0);
       const ctrlMod = process.platform === "darwin" ? "Meta" : "Control";
       await page.locator(".tree-row .tree-link", { hasText: "Simple types" }).first().click({ modifiers: [ctrlMod] });
@@ -2667,6 +2667,22 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
         (await page.locator(".tab-bar .app-tab").count()) === 2 &&
           (await page.locator(".page-title").inputValue()) === "Model training",
       );
+      await page.locator(".tab-bar .tab-bar-split").click();
+      await page.waitForTimeout(600);
+      check(
+        "splitting moves the tab into a second side-by-side pane with a draggable divider",
+        (await page.locator(".workspace-pane").count()) === 2 &&
+          (await page.locator(".pane-divider").count()) === 1,
+      );
+      await page.locator('.workspace-pane[data-pane-id="right"] .app-tab-close').first().click();
+      await page.waitForTimeout(500);
+      check(
+        "closing a split pane's last tab collapses back to one pane and hides the single-tab bar",
+        (await page.locator(".workspace-pane").count()) === 1 &&
+          (await page.locator(".tab-bar").count()) === 0,
+      );
+      await page.locator(".tree-row .tree-link", { hasText: "Simple types" }).first().click({ modifiers: [ctrlMod] });
+      await page.waitForTimeout(400);
       await page.locator(".tab-bar .app-tab", { hasText: "Simple types" }).click();
       await page.waitForTimeout(600);
       check("clicking a queued tab switches to it", (await page.locator(".page-title").inputValue()) === "Simple types");
@@ -2675,6 +2691,33 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
       check(
         "closing back down to one tab hides the tab bar and returns to the remaining tab",
         (await page.locator(".tab-bar").count()) === 0 && (await page.locator(".page-title").inputValue()) === "Model training",
+      );
+
+      // Spec: BLK-11, HOME-9
+      await page.locator(".bn-editor p").last().click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" Need to unpack ??irreducible loss?? soon.");
+      await page.waitForTimeout(900);
+      check(
+        "typing ??phrase?? turns the phrase into an inline revisit mark while trailing text stays plain",
+        (await page.locator(".bn-editor mark.revisit-mark", { hasText: "irreducible loss" }).count()) === 1,
+      );
+      await page.goto(APP);
+      await page.waitForTimeout(800);
+      check(
+        "Home lists revisit-marked phrases with their surrounding context and page",
+        (await page.locator(".home-revisit-card", { hasText: "irreducible loss" }).count()) >= 1,
+      );
+      await page.locator(".home-revisit-card", { hasText: "irreducible loss" }).first().click();
+      await page.waitForURL(/\/page\/blk_.*#blk_/);
+      await page.waitForTimeout(700);
+      await page.locator(".bn-editor mark.revisit-mark", { hasText: "irreducible loss" }).first().click();
+      await page.waitForTimeout(300);
+      await page.locator(".revisit-popover").getByRole("button", { name: "Clear mark" }).click();
+      await page.waitForTimeout(900);
+      check(
+        "clearing a revisit mark keeps the prose and removes the mark",
+        (await page.locator(".bn-editor mark.revisit-mark", { hasText: "irreducible loss" }).count()) === 0,
       );
     }
 

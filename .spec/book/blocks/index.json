@@ -128,6 +128,16 @@
         "#PAR-1",
         "#BOOK-10"
       ]
+    },
+    {
+      "id": "BLK-11",
+      "text": "The author can mark a word or phrase in a block's text to revisit later — by wrapping it in `??…??` while typing, from the selection formatting toolbar, or with `Ctrl+Shift+M` (`⌘⇧M` on macOS). Clicking a marked phrase offers to turn it into a linked page (linking to an existing page of that title or creating a new one in place), ask the assistant about it on the page, or clear the mark.",
+      "related": [
+        "#BOOK-7",
+        "#LNK-1",
+        "#CHAT-1",
+        "#HOME-9"
+      ]
     }
   ],
   "values": [

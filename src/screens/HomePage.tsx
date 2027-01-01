@@ -5,7 +5,15 @@ import { InfoButton } from "../components/InfoButton";
 import { createPage } from "../lib/book";
 import { UNTITLED } from "../lib/bookModel";
 import { getSetting } from "../lib/db";
-import { movePin, useContinueListening, useContributions, usePagesChanged, usePins, type ListeningCard } from "../lib/home";
+import {
+  movePin,
+  useContinueListening,
+  useContributions,
+  usePagesChanged,
+  usePins,
+  useRevisitEntries,
+  type ListeningCard,
+} from "../lib/home";
 import {
   contributionGrid,
   editedLabel,
@@ -20,11 +28,14 @@ import {
 import { pagePath } from "../lib/navigation";
 import { breadcrumbs, usePageIndex, usePageIndexLoaded } from "../lib/pageIndex";
 import { load, toggle, usePlayer } from "../lib/player";
+import type { RevisitEntry } from "../lib/revisitModel";
 import { SETTING_KEYS } from "../lib/settings";
 import { openInNewTab } from "../lib/tabs";
 import { isNewTabEvent } from "../lib/tabsModel";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+const REVISIT_KEYS = isMac ? "⌘⇧M" : "Ctrl+Shift+M";
 
 /** A `YYYY-MM-DD` local day as a date. */
 function dateOf(day: string): Date {
@@ -39,6 +50,7 @@ export default function HomePage() {
   const index = usePageIndex();
   const loaded = usePageIndexLoaded();
   const pins = usePins();
+  const revisitEntries = useRevisitEntries(index.titles);
   const [lastPage, setLastPage] = useState<string | null>(null);
   useEffect(() => {
     void getSetting(SETTING_KEYS.lastPage).then(setLastPage);
@@ -73,6 +85,8 @@ export default function HomePage() {
           </div>
         </section>
       ) : null}
+
+      <ToRevisit entries={revisitEntries} />
 
       <ContinueListening />
 
@@ -194,6 +208,60 @@ function PinnedPages(props: { pins: PinRow[]; subtitle: (pageId: string) => (str
         </div>
       ))}
     </div>
+  );
+}
+
+// Spec: HOME-9, BLK-11
+function ToRevisit(props: { entries: readonly RevisitEntry[] | null }) {
+  const index = usePageIndex();
+  const entries = props.entries;
+  if (!entries || entries.length === 0) return null;
+  return (
+    <section className="home-section">
+      <h2 className="home-h2-with-info">
+        To revisit
+        <span className="home-revisit-count">{entries.length}</span>
+        <InfoButton title="Marked to revisit">
+          <p>
+            Wrap a word or phrase in <code>??…??</code> while writing — or press{" "}
+            <code>{REVISIT_KEYS}</code> / use the selection toolbar — to mark a concept for later
+            without breaking your flow.
+          </p>
+          <p>
+            Click an item here to jump straight to that block, then click the marked phrase to turn
+            it into a page, ask the assistant, or clear the mark.
+          </p>
+        </InfoButton>
+      </h2>
+      <div className="home-revisit-list">
+        {entries.map((entry, i) => {
+          const crumbs = breadcrumbs(index, entry.pageId).map((c) => c.title);
+          const pageLabel = crumbs.length > 0 ? crumbs.join(" / ") : UNTITLED;
+          const spaceBefore = entry.before !== "" && !/[(\[{“‘'"-]$/.test(entry.before);
+          const spaceAfter = entry.after !== "" && !/^[,.;:!?)\]}]/.test(entry.after);
+          const hasContext = entry.before !== "" || entry.after !== "";
+          return (
+            <Link
+              key={`${entry.blockId}:${i}:${entry.phrase}`}
+              to={pagePath(entry.pageId, entry.blockId)}
+              className="home-revisit-card"
+            >
+              <span className="home-revisit-head">
+                <span className="home-revisit-phrase">{entry.phrase}</span>
+                <span className="home-revisit-page">{pageLabel}</span>
+              </span>
+              {hasContext ? (
+                <span className="home-revisit-context">
+                  {entry.before ? `${entry.before}${spaceBefore ? " " : ""}` : null}
+                  <mark className="revisit-mark">{entry.phrase}</mark>
+                  {entry.after ? `${spaceAfter ? " " : ""}${entry.after}` : null}
+                </span>
+              ) : null}
+            </Link>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 

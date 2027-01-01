@@ -178,7 +178,7 @@ export function plainText(content: unknown): string {
   if (Array.isArray(content) && content.length > 0 && Array.isArray(content[0])) {
     return tablePlainText(normalizeTablePropsAndContent({}, content));
   }
-  return inlineMarkdown(content, () => "", () => "").replace(/[*_~`]/g, "");
+  return inlineMarkdown(content, () => "", () => "").replace(/[*_~`]|\?\?/g, "");
 }
 
 // Spec: LNK-5, LNK-6, QUOTE-3

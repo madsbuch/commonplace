@@ -89,4 +89,18 @@ describe("unified responsive layout width-budget solver", () => {
     expect(withChat.sidebarMode).toBe("drawer");
     expect(withChat.mainWidth + withChat.chatPaneWidth).toBe(1500);
   });
+
+  // Spec: APP-23
+  test("split tab groups require enough main width and collapse the sidebar to a drawer on medium screens", () => {
+    expect(computeLayout(640, { chatPaneOpen: false }).canSplitTabs).toBe(false);
+    expect(computeLayout(1280, { chatPaneOpen: false }).canSplitTabs).toBe(true);
+
+    // At 900px, pinning the 264px sidebar leaves 636px (< 720px), so opening split tabs moves the sidebar to its drawer.
+    const unsplit900 = computeLayout(900, { chatPaneOpen: false, splitTabsOpen: false });
+    const split900 = computeLayout(900, { chatPaneOpen: false, splitTabsOpen: true });
+    expect(unsplit900.sidebarMode).toBe("pinned");
+    expect(split900.canSplitTabs).toBe(true);
+    expect(split900.sidebarMode).toBe("drawer");
+    expect(split900.mainWidth).toBe(900);
+  });
 });

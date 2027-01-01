@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 import { createPage, movePage } from "../lib/book";
 import { isWithin, type PageNode } from "../lib/bookModel";
 import { draggedBlock, dropDraggedBlockOn, flushOpenEditor } from "../lib/editorBridge";
-import { pagePath } from "../lib/navigation";
+import { go, pagePath } from "../lib/navigation";
 import { usePageIndex, usePageIndexLoaded } from "../lib/pageIndex";
 
 const OPEN_KEY = "page-tree-open";
@@ -52,7 +52,6 @@ const TOUCH_HOLD_MS = 350;
 export function PageTree() {
   const { tree } = usePageIndex();
   const loaded = usePageIndexLoaded();
-  const navigate = useNavigate();
   const [open, setOpen] = useState<Set<string>>(loadOpen);
   const [drag, setDrag] = useState<{ id: string; drop: Drop | null } | null>(null);
   const [blockOver, setBlockOver] = useState<string | null>(null);
@@ -79,7 +78,7 @@ export function PageTree() {
         return next;
       });
     }
-    navigate(pagePath(id));
+    go(pagePath(id));
   };
 
   // Pointer dragging of pages.

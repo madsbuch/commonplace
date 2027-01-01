@@ -7,7 +7,7 @@ import { MadeRing } from "../components/MadeRing";
 import { SummaryProvenance } from "../components/SummaryProvenance";
 import { listenEntries, subtreeChapterIndices } from "../lib/audioModel";
 import { useContents } from "../lib/listening";
-import { replaceFragment } from "../lib/address";
+import { useReplaceFragment } from "../lib/address";
 import { AUDIO_TABLES, ensureSummaryLibraryItem, getRecording, hasAudio, makeAll, makeChapter, makeChapters, readInVoice, removeRecording, retryRecording } from "../lib/audio";
 import { chapterAt, clock, SPEEDS, timeOfFragment, VOICES } from "../lib/audioModel";
 import { getItem } from "../lib/library";
@@ -166,6 +166,7 @@ export default function RecordingPage() {
   // Spec: AUD-12
   // A navigation to another moment of it (a link, Back) goes there.
   const mine = p.recordingId === id;
+  const replaceFragmentInPane = useReplaceFragment();
   useEffect(() => {
     if (location.key === start.key || !mine) return;
     const t = timeOfFragment(location.hash);
@@ -173,8 +174,8 @@ export default function RecordingPage() {
   }, [location.key, location.hash, start.key, mine]);
   const second = Math.floor(p.position);
   useEffect(() => {
-    if (mine) replaceFragment(second > 0 ? `t=${second}` : "");
-  }, [mine, second]);
+    if (mine) replaceFragmentInPane(second > 0 ? `t=${second}` : "");
+  }, [mine, replaceFragmentInPane, second]);
 
   if (rec === "missing") {
     return (

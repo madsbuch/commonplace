@@ -437,6 +437,7 @@ export function inlineMarkdown(content: unknown, pageTitle: (id: string) => stri
         if (field(styles, "bold") === true) t = `**${t}**`;
         if (field(styles, "italic") === true) t = `*${t}*`;
         if (field(styles, "strike") === true) t = `~~${t}~~`;
+        if (field(styles, "revisit") === true) t = `??${t}??`;
         return t;
       }
       if (type === "link") return `[${inlineMarkdown(field(run, "content"), pageTitle, itemTitle)}](${str(field(run, "href"))})`;

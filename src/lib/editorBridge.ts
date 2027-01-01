@@ -1,6 +1,7 @@
-// What the open page's editor offers the rest of the app: finishing a save
-// before something reads the page (the assistant, a page switch), and moving
-// one of its blocks out to another page (a block dropped on the sidebar).
+// What the open pages' editors offer the rest of the app: finishing saves
+// before something reads a page (the assistant, a page/tab switch), and moving
+// a block out to another page (a block dropped on the sidebar, including when
+// two pages are open side by side in split screen).
 
 interface OpenEditor {
   pageId: string;
@@ -17,28 +18,35 @@ interface OpenTitle {
   flush: () => Promise<void>;
 }
 
-let open: OpenEditor | null = null;
-let openTitle: OpenTitle | null = null;
+const editors = new Set<OpenEditor>();
+const titles = new Set<OpenTitle>();
+let lastActiveEditor: OpenEditor | null = null;
 
 /** The block being dragged by its handle, while it is. */
 let dragged: { editorBlockId: string; pageId: string } | null = null;
 
 export function registerEditor(e: OpenEditor): () => void {
-  open = e;
+  editors.add(e);
+  lastActiveEditor = e;
   return () => {
-    if (open === e) open = null;
+    editors.delete(e);
+    if (lastActiveEditor === e) {
+      let fallback: OpenEditor | null = null;
+      for (const item of editors) fallback = item;
+      lastActiveEditor = fallback;
+    }
   };
 }
 
 export function registerTitleFlusher(t: OpenTitle): () => void {
-  openTitle = t;
+  titles.add(t);
   return () => {
-    if (openTitle === t) openTitle = null;
+    titles.delete(t);
   };
 }
 
 export async function flushOpenEditor(): Promise<void> {
-  await Promise.all([openTitle?.flush(), open?.flush()]);
+  await Promise.all([...[...titles].map((t) => t.flush()), ...[...editors].map((e) => e.flush())]);
 }
 
 export function setDraggedBlock(d: { editorBlockId: string; pageId: string } | null): void {
@@ -49,8 +57,16 @@ export function draggedBlock(): { editorBlockId: string; pageId: string } | null
   return dragged;
 }
 
-export function openPageAddToLibrary(): void {
-  open?.openAddToLibrary?.();
+export function openPageAddToLibrary(pageId?: string): void {
+  if (pageId) {
+    for (const e of editors) {
+      if (e.pageId === pageId && e.openAddToLibrary) {
+        e.openAddToLibrary();
+        return;
+      }
+    }
+  }
+  lastActiveEditor?.openAddToLibrary?.();
 }
 
 // Spec: BLK-4
@@ -58,7 +74,15 @@ export function openPageAddToLibrary(): void {
 export async function dropDraggedBlockOn(targetPageId: string): Promise<boolean> {
   const d = dragged;
   dragged = null;
-  if (!d || !open || open.pageId !== d.pageId || d.pageId === targetPageId) return false;
-  await open.moveBlockOut(d.editorBlockId, targetPageId);
+  if (!d || d.pageId === targetPageId) return false;
+  let source: OpenEditor | null = null;
+  for (const e of editors) {
+    if (e.pageId === d.pageId) {
+      source = e;
+      break;
+    }
+  }
+  if (!source) return false;
+  await source.moveBlockOut(d.editorBlockId, targetPageId);
   return true;
 }

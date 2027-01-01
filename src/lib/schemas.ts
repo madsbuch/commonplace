@@ -947,6 +947,10 @@ export const PageChangedRowsSchema = z.array(z.object({ page_id: z.string(), cha
 /** Contributions per local day. */
 export const ContributionRowsSchema = z.array(z.object({ day: z.string(), count: z.number() }));
 
+// Spec: HOME-9
+/** Live blocks returned by `blocks_matching` when scanning for revisit marks. */
+export const MatchingBlockRowsSchema = z.array(z.object({ id: z.string(), content: z.string() }));
+
 // Spec: DRAW-2
 /** A drawing's strokes (`drawing_strokes`), not erased, in the order drawn. */
 export const StrokeRowsSchema = z.array(z.object({ id: z.string(), block_id: z.string(), points: z.string(), width: z.number() }));
@@ -988,7 +992,7 @@ export function parsePenLayerState(raw: unknown): { on: boolean; error?: string 
 }
 
 // ---------------------------------------------------------------------------
-// Open tabs per device (APP-21)
+// Open tabs and split panes per device (APP-21, APP-23)
 // ---------------------------------------------------------------------------
 
 export const SavedTabSchema = z.object({
@@ -996,19 +1000,30 @@ export const SavedTabSchema = z.object({
   address: z.string(),
 });
 
-export const SavedTabsSchema = z.object({
+export const SavedTabGroupSchema = z.object({
   tabs: z.array(SavedTabSchema),
   activeId: z.string(),
 });
+
+export const SavedTabsSchema = z.object({
+  tabs: z.array(SavedTabSchema).optional(),
+  activeId: z.string().optional(),
+  left: SavedTabGroupSchema.optional(),
+  right: SavedTabGroupSchema.nullable().optional(),
+  focusedPane: z.enum(["left", "right"]).optional(),
+  splitRatio: z.number().optional(),
+});
 export type SavedTabs = z.infer<typeof SavedTabsSchema>;
 
-// Spec: APP-21, keel.JSN-1, keel.JSN-3
-/** Parses saved per-device tabs from `device_settings`; invalid or corrupt JSON returns `null`. */
+// Spec: APP-21, APP-23, keel.JSN-1, keel.JSN-3
+/** Parses saved per-device tabs (single-pane or split-pane) from `device_settings`; invalid JSON returns `null`. */
 export function parseSavedTabsJson(text: string | null): SavedTabs | null {
   if (!text) return null;
   try {
     const r = SavedTabsSchema.safeParse(parseJson(text));
-    return r.success ? r.data : null;
+    if (!r.success) return null;
+    if (r.data.left === undefined && r.data.tabs === undefined) return null;
+    return r.data;
   } catch {
     return null;
   }

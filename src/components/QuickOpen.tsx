@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { flattenTree } from "../lib/bookModel";
-import { pagePath } from "../lib/navigation";
+import { go, pagePath } from "../lib/navigation";
 import { usePageIndex } from "../lib/pageIndex";
 import { openInNewTab } from "../lib/tabs";
 import { isNewTabEvent } from "../lib/tabsModel";
@@ -14,7 +13,6 @@ export const QUICK_OPEN_KEYS = isMac ? "⌘K" : "Ctrl+K";
 /** A search over every page, from any screen: `Ctrl+K` (`⌘K`), arrows, Enter (`Ctrl/⌘+Enter` for a background tab). */
 export function QuickOpen(props: { open: boolean; onClose: () => void }) {
   const { tree } = usePageIndex();
-  const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -41,7 +39,7 @@ export function QuickOpen(props: { open: boolean; onClose: () => void }) {
   const pick = (id: string, background: boolean) => {
     props.onClose();
     if (background) openInNewTab(pagePath(id), { activate: false });
-    else void navigate(pagePath(id));
+    else go(pagePath(id));
   };
   return (
     <div className="dialog-backdrop quick-open-backdrop" onClick={props.onClose}>

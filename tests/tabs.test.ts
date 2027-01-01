@@ -1,19 +1,32 @@
-// Spec: APP-21, APP-22, HOME-1
+// Spec: APP-21, APP-22, APP-23, HOME-1
 import { describe, expect, test } from "bun:test";
 import { parseSavedTabsJson } from "../src/lib/schemas";
 import { DEVICE_SETTING_KEYS, SETTING_KEYS } from "../src/lib/settings";
 import {
   activeTabOf,
+  clampSplitRatio,
   closeTabModel,
+  closeWorkspaceTabModel,
   createTabState,
+  createWorkspaceState,
+  focusPaneModel,
   isInternalHref,
   isNewTabEvent,
   jumpToTabNumberModel,
+  jumpWorkspaceTabNumberModel,
+  moveWorkspaceTabModel,
   openInNewTabModel,
+  openInWorkspaceNewTabModel,
+  openNewHomeTabInWorkspaceModel,
   openNewHomeTabModel,
+  replaceRightFragmentModel,
   resolveTabTitles,
   screenKeyOf,
+  setSplitRatioModel,
+  splitTabToEdgeModel,
+  splitWorkspaceRightModel,
   stepTabModel,
+  stepWorkspaceTabModel,
   switchTabModel,
   syncActiveAddressModel,
 } from "../src/lib/tabsModel";
@@ -174,5 +187,152 @@ describe("tabs model", () => {
       "Model training · History",
       "Attention Is All You Need",
     ]);
+  });
+
+  test("splits into left and right tab groups, persists split state, and clamps divider ratio", () => {
+    // Splitting when 2+ tabs are open moves the active tab into the right pane and focuses it.
+    let ws = createWorkspaceState({
+      tabs: [
+        { id: "t1", address: "/page/pg_notes" },
+        { id: "t2", address: "/library/lib_paper#page=2" },
+      ],
+      activeId: "t2",
+    });
+    const split1 = splitWorkspaceRightModel(ws, "t_home");
+    ws = split1.state;
+    expect(ws.focusedPane).toBe("right");
+    expect(ws.left.tabs.map((t) => t.id)).toEqual(["t1"]);
+    expect(ws.right?.tabs.map((t) => t.id)).toEqual(["t2"]);
+    expect(split1.leftSwitchedTo).toBe("/page/pg_notes");
+    expect(split1.rightSwitchedTo).toBe("/library/lib_paper#page=2");
+
+    // Divider ratio clamps cleanly between 0.25 and 0.75.
+    expect(clampSplitRatio(0.1)).toBe(0.25);
+    expect(clampSplitRatio(0.92)).toBe(0.75);
+    ws = setSplitRatioModel(ws, 0.42);
+    expect(ws.splitRatio).toBe(0.42);
+
+    // Saved split JSON parses strictly and restores both groups, focus, and ratio.
+    const rawSaved = JSON.stringify({
+      left: { tabs: ws.left.tabs, activeId: ws.left.activeId },
+      right: ws.right ? { tabs: ws.right.tabs, activeId: ws.right.activeId } : null,
+      focusedPane: ws.focusedPane,
+      splitRatio: ws.splitRatio,
+    });
+    const parsed = parseSavedTabsJson(rawSaved);
+    expect(parsed).not.toBeNull();
+    const restored = createWorkspaceState(parsed);
+    expect(restored.left.tabs).toEqual([{ id: "t1", address: "/page/pg_notes" }]);
+    expect(restored.right?.tabs).toEqual([{ id: "t2", address: "/library/lib_paper#page=2" }]);
+    expect(restored.focusedPane).toBe("right");
+    expect(restored.splitRatio).toBe(0.42);
+
+    // Splitting when only 1 tab is open opens Home (`/`) in the right pane.
+    const single = createWorkspaceState({
+      tabs: [{ id: "only", address: "/page/pg_notes" }],
+      activeId: "only",
+    });
+    const splitSingle = splitWorkspaceRightModel(single, "t_new_right");
+    expect(splitSingle.state.left.tabs).toEqual([{ id: "only", address: "/page/pg_notes" }]);
+    expect(splitSingle.state.right?.tabs).toEqual([{ id: "t_new_right", address: "/" }]);
+    expect(splitSingle.state.focusedPane).toBe("right");
+  });
+
+  test("deduplicates background opens across both panes, tracks right-pane scroll fragments, and scopes shortcuts to focusedPane", () => {
+    let ws = createWorkspaceState({
+      left: {
+        tabs: [{ id: "l1", address: "/page/pg_notes" }],
+        activeId: "l1",
+      },
+      right: {
+        tabs: [
+          { id: "r1", address: "/library/lib_1" },
+          { id: "r2", address: "/library/lib_2" },
+        ],
+        activeId: "r1",
+      },
+      focusedPane: "right",
+      splitRatio: 0.5,
+    });
+
+    // Right-pane PDF scroll fragment updates `r1` without touching `l1`.
+    ws = replaceRightFragmentModel(ws, "/library/lib_1", "page=7");
+    expect(ws.right?.tabs[0]?.address).toBe("/library/lib_1#page=7");
+
+    // Ctrl+clicking a link in the left pane to `lib_2` (already open in right) updates `r2` without creating a duplicate.
+    const dedup = openInWorkspaceNewTabModel(ws, "left", "/library/lib_2#page=4", "t_dup", false);
+    ws = dedup.state;
+    expect(ws.left.tabs.length).toBe(1);
+    expect(ws.right?.tabs.map((t) => t.address)).toEqual(["/library/lib_1#page=7", "/library/lib_2#page=4"]);
+
+    // Queueing a brand-new library item from the right pane places it after `r1` in the right pane.
+    ws = openInWorkspaceNewTabModel(ws, "right", "/library/lib_3", "r3", false).state;
+    expect(ws.right?.tabs.map((t) => t.id)).toEqual(["r1", "r3", "r2"]);
+
+    // Ctrl+Tab and Ctrl+1..9 step/jump within the focused right pane only.
+    const stepped = stepWorkspaceTabModel(ws, 1);
+    ws = stepped.state;
+    expect(stepped.pane).toBe("right");
+    expect(ws.right?.activeId).toBe("r3");
+    expect(ws.left.activeId).toBe("l1");
+
+    const jumped = jumpWorkspaceTabNumberModel(ws, 9);
+    ws = jumped.state;
+    expect(jumped.pane).toBe("right");
+    expect(ws.right?.activeId).toBe("r2");
+
+    // Focusing left and pressing Ctrl+T opens Home in the left pane.
+    ws = focusPaneModel(ws, "left");
+    const homeOpened = openNewHomeTabInWorkspaceModel(ws, "l2");
+    ws = homeOpened.state;
+    expect(homeOpened.navigatedPane).toBe("left");
+    expect(ws.left.tabs.map((t) => t.id)).toEqual(["l1", "l2"]);
+    expect(ws.left.activeId).toBe("l2");
+  });
+
+  test("reorders tabs, drags tabs between panes or onto workspace edges, and collapses when a pane's last tab closes", () => {
+    let ws = createWorkspaceState({
+      tabs: [
+        { id: "t1", address: "/page/pg_1" },
+        { id: "t2", address: "/library/lib_1" },
+        { id: "t3", address: "/audio" },
+      ],
+      activeId: "t1",
+    });
+
+    // Reorder within left tab bar: drag t3 before t2 -> [t1, t3, t2].
+    ws = moveWorkspaceTabModel(ws, "left", "t3", "left", 1).state;
+    expect(ws.left.tabs.map((t) => t.id)).toEqual(["t1", "t3", "t2"]);
+
+    // Drag t2 to the left edge of the workspace -> t2 sits on the left, [t1, t3] move to the right!
+    const edgeLeft = splitTabToEdgeModel(ws, "left", "t2", "left");
+    ws = edgeLeft.state;
+    expect(ws.left.tabs.map((t) => t.id)).toEqual(["t2"]);
+    expect(ws.right?.tabs.map((t) => t.id)).toEqual(["t1", "t3"]);
+    expect(ws.focusedPane).toBe("left");
+
+    // Drag t3 from right tab bar into left tab bar at index 1 -> left: [t2, t3], right: [t1].
+    const movedAcross = moveWorkspaceTabModel(ws, "right", "t3", "left", 1);
+    ws = movedAcross.state;
+    expect(ws.left.tabs.map((t) => t.id)).toEqual(["t2", "t3"]);
+    expect(ws.right?.tabs.map((t) => t.id)).toEqual(["t1"]);
+
+    // Closing the right pane's last tab (`t1`) collapses back to a single pane.
+    const closedRightLast = closeWorkspaceTabModel(ws, "right", "t1");
+    ws = closedRightLast.state;
+    expect(closedRightLast.closed).toBe(true);
+    expect(ws.right).toBeNull();
+    expect(ws.focusedPane).toBe("left");
+    expect(ws.left.tabs.map((t) => t.id)).toEqual(["t2", "t3"]);
+
+    // Split again so left has [t2] and right has [t3], then close left's last tab (`t2`): right promotes to left!
+    ws = splitTabToEdgeModel(ws, "left", "t3", "right").state;
+    expect(ws.left.tabs.map((t) => t.id)).toEqual(["t2"]);
+    expect(ws.right?.tabs.map((t) => t.id)).toEqual(["t3"]);
+    const closedLeftLast = closeWorkspaceTabModel(ws, "left", "t2");
+    expect(closedLeftLast.closed).toBe(true);
+    expect(closedLeftLast.state.right).toBeNull();
+    expect(closedLeftLast.state.left.tabs.map((t) => t.id)).toEqual(["t3"]);
+    expect(closedLeftLast.leftSwitchedTo).toBe("/audio");
   });
 });
