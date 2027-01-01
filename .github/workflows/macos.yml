@@ -103,10 +103,19 @@ jobs:
             --out "$RUNNER_TEMP/update-macos.json" \
             "appTarGz=$tarball" \
             "dmg=$dmg"
+          gh_retry() {
+            for attempt in 1 2 3 4 5; do
+              "$@" && return 0
+              echo "GitHub release step failed (attempt $attempt), retrying…"
+              sleep $((attempt * 5))
+            done
+            return 1
+          }
           gh release view latest >/dev/null 2>&1 || \
             gh release create latest --prerelease --target "$GITHUB_SHA" \
               --title "Latest build" \
               --notes "Automated builds from main. Updated on every push." || \
-            gh release view latest >/dev/null
-          gh release upload latest "$dmg" "$tarball" --clobber
-          gh release upload latest "$RUNNER_TEMP/update-macos.json" --clobber
+            gh_retry gh release view latest >/dev/null
+          for asset in "$dmg" "$tarball" "$RUNNER_TEMP/update-macos.json"; do
+            gh_retry gh release upload latest "$asset" --clobber
+          done
