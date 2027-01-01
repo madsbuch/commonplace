@@ -49,17 +49,17 @@ function subscribe(fn: () => void): () => void {
 
 /** The page tree, titles and parents, live. */
 export function usePageIndex(): Index {
-  return useSyncExternalStore(subscribe, () => index);
+  return useSyncExternalStore(subscribe, () => index, () => index);
 }
 
 /** Whether the index has loaded at least once. */
 export function usePageIndexLoaded(): boolean {
-  return useSyncExternalStore(subscribe, () => loaded);
+  return useSyncExternalStore(subscribe, () => loaded, () => loaded);
 }
 
 /** A page's title, live. */
 export function usePageTitle(id: string): string {
-  return useSyncExternalStore(subscribe, () => index.titles.get(id) ?? UNTITLED);
+  return useSyncExternalStore(subscribe, () => index.titles.get(id) ?? UNTITLED, () => index.titles.get(id) ?? UNTITLED);
 }
 
 /** A page's title now, for code outside React. */

@@ -103,6 +103,7 @@ export function usePlayer(): PlayerState {
       return () => listeners.delete(fn);
     },
     () => state,
+    () => state,
   );
 }
 

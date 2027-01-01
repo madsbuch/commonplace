@@ -1,7 +1,11 @@
 // Spec: APP-21, APP-22, APP-23, HOME-1
 import { describe, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Layout } from "../src/components/Layout";
 import { parseSavedTabsJson } from "../src/lib/schemas";
 import { DEVICE_SETTING_KEYS, SETTING_KEYS } from "../src/lib/settings";
+import { closePaneTab, splitTabRight } from "../src/lib/tabs";
 import {
   activeTabOf,
   clampSplitRatio,
@@ -334,5 +338,21 @@ describe("tabs model", () => {
     expect(closedLeftLast.state.right).toBeNull();
     expect(closedLeftLast.state.left.tabs.map((t) => t.id)).toEqual(["t3"]);
     expect(closedLeftLast.leftSwitchedTo).toBe("/audio");
+  });
+
+  test("renders Layout in both single-pane and split-pane mode with sibling RouterProviders (never nested)", () => {
+    const singleHtml = renderToStaticMarkup(createElement(Layout));
+    expect(singleHtml).toContain('data-pane-id="left"');
+    expect(singleHtml).not.toContain('data-pane-id="right"');
+
+    expect(splitTabRight()).toBe(true);
+    try {
+      const splitHtml = renderToStaticMarkup(createElement(Layout));
+      expect(splitHtml).toContain('data-pane-id="left"');
+      expect(splitHtml).toContain('data-pane-id="right"');
+      expect(splitHtml).toContain('class="pane-divider"');
+    } finally {
+      closePaneTab("right");
+    }
   });
 });

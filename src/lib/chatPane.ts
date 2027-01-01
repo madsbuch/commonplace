@@ -73,6 +73,7 @@ export function useOpenChatPane(): OpenChatPane | null {
       return () => paneWatchers.delete(fn);
     },
     getOpenChatPane,
+    getOpenChatPane,
   );
 }
 
@@ -105,6 +106,7 @@ export function useDesiredChatPaneWidth(): number {
       widthWatchers.add(fn);
       return () => widthWatchers.delete(fn);
     },
+    getDesiredChatPaneWidth,
     getDesiredChatPaneWidth,
   );
 }

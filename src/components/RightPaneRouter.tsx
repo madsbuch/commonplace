@@ -1,47 +1,50 @@
 // Spec: APP-23
-import { useEffect, useRef } from "react";
-import { MemoryRouter, useLocation, useNavigate, useRoutes } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { setRightPaneNavigate, syncPaneTabAddress } from "../lib/tabs";
 import { normalizeTabAddress } from "../lib/tabsModel";
-import { SCREEN_ROUTES } from "../screenRoutes";
+import { SCREEN_ROUTES } from "../router";
 
-function RightPaneSwitch(props: { activeTabId: string; activeAddress: string }) {
-  const navigate = useNavigate();
-  const location = useLocation();
+/**
+ * Independent in-memory data router for the right split tab group, rendered as
+ * a sibling of the left pane's `<RouterProvider>` (never nested inside another
+ * `<Router>`).
+ */
+export function RightPaneRouter(props: { activeTabId: string; activeAddress: string }) {
+  const [memoryRouter] = useState(() =>
+    createMemoryRouter(SCREEN_ROUTES, {
+      initialEntries: [normalizeTabAddress(props.activeAddress)],
+    }),
+  );
   const prevTabIdRef = useRef(props.activeTabId);
 
   useEffect(() => {
     setRightPaneNavigate((to, opts) => {
-      if (opts?.replace) void navigate(to, { replace: true });
-      else void navigate(to);
+      if (opts?.replace) void memoryRouter.navigate(to, { replace: true });
+      else void memoryRouter.navigate(to);
     });
-    return () => setRightPaneNavigate(null);
-  }, [navigate]);
+    const loc = memoryRouter.state.location;
+    syncPaneTabAddress("right", `${loc.pathname}${loc.search}${loc.hash}`);
+    const unsub = memoryRouter.subscribe((state) => {
+      const l = state.location;
+      syncPaneTabAddress("right", `${l.pathname}${l.search}${l.hash}`);
+    });
+    return () => {
+      unsub();
+      setRightPaneNavigate(null);
+    };
+  }, [memoryRouter]);
 
   useEffect(() => {
     if (prevTabIdRef.current === props.activeTabId) return;
     prevTabIdRef.current = props.activeTabId;
-    const currentFull = normalizeTabAddress(`${location.pathname}${location.search}${location.hash}`);
+    const loc = memoryRouter.state.location;
+    const currentFull = normalizeTabAddress(`${loc.pathname}${loc.search}${loc.hash}`);
     const targetFull = normalizeTabAddress(props.activeAddress);
     if (currentFull !== targetFull) {
-      void navigate(targetFull, { replace: true });
+      void memoryRouter.navigate(targetFull, { replace: true });
     }
-  }, [location.hash, location.pathname, location.search, navigate, props.activeAddress, props.activeTabId]);
+  }, [memoryRouter, props.activeAddress, props.activeTabId]);
 
-  useEffect(() => {
-    const full = `${location.pathname}${location.search}${location.hash}`;
-    syncPaneTabAddress("right", full);
-  }, [location.hash, location.pathname, location.search]);
-
-  return useRoutes(SCREEN_ROUTES);
-}
-
-/** Independent in-memory router for the right split tab group. */
-export function RightPaneRouter(props: { activeTabId: string; activeAddress: string }) {
-  const initialEntriesRef = useRef([normalizeTabAddress(props.activeAddress)]);
-  return (
-    <MemoryRouter initialEntries={initialEntriesRef.current}>
-      <RightPaneSwitch activeTabId={props.activeTabId} activeAddress={props.activeAddress} />
-    </MemoryRouter>
-  );
+  return <RouterProvider router={memoryRouter} />;
 }

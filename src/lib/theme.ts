@@ -151,7 +151,7 @@ function subscribe(fn: () => void): () => void {
 
 /** The theme on screen, live. */
 export function useTheme(): Theme {
-  return useSyncExternalStore(subscribe, () => theme);
+  return useSyncExternalStore(subscribe, () => theme, () => theme);
 }
 
 /** The colour scheme on screen (e-ink is a light one), live: for Mantine, BlockNote and Shiki. */
@@ -191,7 +191,7 @@ async function learnDevice(): Promise<void> {
 
 /** The author's pick on this device ("system" when following it), live. */
 export function useThemePref(): ThemePref {
-  return useSyncExternalStore(subscribe, () => pref);
+  return useSyncExternalStore(subscribe, () => pref, () => pref);
 }
 
 /** Call once, before React renders. */

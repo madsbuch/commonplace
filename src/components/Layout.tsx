@@ -1,5 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { createPath, Link, NavLink, Router, RouterProvider, type Navigator } from "react-router-dom";
 import { useAppLayout, useOpenChatPane } from "../lib/chatPane";
 import { flushOpenEditor } from "../lib/editorBridge";
 import { LAYOUT, type TocMode } from "../lib/layout";
@@ -13,7 +20,6 @@ import {
   jumpToTabNumber,
   moveWorkspaceTab,
   navigateFocusedPane,
-  navigatePane,
   openInNewTab,
   openNewHomeTab,
   paneFromEventTarget,
@@ -28,14 +34,18 @@ import {
 } from "../lib/tabs";
 import {
   activeTabOf,
+  effectivePaneOf,
   isInternalHref,
   isNewTabEvent,
   MAX_SPLIT_RATIO,
   MIN_SPLIT_RATIO,
+  normalizeTabAddress,
+  paneStateOf,
   screenKeyOf,
   type PaneId,
 } from "../lib/tabsModel";
 import { startUpdateChecks } from "../lib/updater";
+import { router } from "../router";
 import { ChatSidePane } from "./ChatSidePane";
 import { HeadphonesIcon, HomeIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./Icons";
 import { LastSync } from "./LastSync";
@@ -49,6 +59,25 @@ import { ThemeSwitch } from "./ThemeSwitch";
 import { UpdateNotice } from "./UpdateNotice";
 
 const TAB_DRAG_DISTANCE_PX = 6;
+
+const chromeNavigator: Navigator = {
+  createHref(to) {
+    return typeof to === "string" ? to : createPath(to);
+  },
+  go(delta) {
+    void router.navigate(delta);
+  },
+  push(to, _state, opts) {
+    const addr = typeof to === "string" ? to : createPath(to);
+    void flushOpenEditor().finally(() =>
+      navigateFocusedPane(addr, opts?.replace ? { replace: true } : undefined),
+    );
+  },
+  replace(to) {
+    const addr = typeof to === "string" ? to : createPath(to);
+    void flushOpenEditor().finally(() => navigateFocusedPane(addr, { replace: true }));
+  },
+};
 
 type TabDropTarget =
   | { kind: "bar"; pane: PaneId; slotIndex: number; indicatorLeftPx: number }
@@ -86,7 +115,19 @@ function measureBarDropTarget(barEl: Element, clientX: number): { slotIndex: num
   return { slotIndex, indicatorLeftPx: Math.round(indicatorLeftPx) };
 }
 
-/** The sidebar (the book's pages, the other screens, the theme) and the workspace beside it. */
+function useLeftRouterLocation() {
+  return useSyncExternalStore(
+    (onStoreChange) => router.subscribe(() => onStoreChange()),
+    () => router.state.location,
+    () => router.state.location,
+  );
+}
+
+/**
+ * The top-level workspace shell: renders the sidebar, left and optional right
+ * split panes (each with its own sibling `<RouterProvider>`, never nested), and
+ * floating chrome synced to whichever pane currently holds focus.
+ */
 export function Layout() {
   const [open, setOpen] = useState(false);
   const [quick, setQuick] = useState(false);
@@ -97,8 +138,7 @@ export function Layout() {
   const pendingTabDragRef = useRef<{ fromPane: PaneId; tabId: string; x: number; y: number } | null>(null);
   const suppressTabClickRef = useRef(false);
 
-  const navigate = useNavigate();
-  const location = useLocation();
+  const location = useLeftRouterLocation();
   const workspace = useWorkspaceTabs();
   const chatPane = useOpenChatPane();
   const rightActiveTab = workspace.right ? activeTabOf(workspace.right) : null;
@@ -109,6 +149,12 @@ export function Layout() {
   const showSplit = workspace.right !== null && layout.canSplitTabs;
   const showChatPane = chatPane !== null && !onChatScreen;
   const away = useSidebarAway();
+
+  const focusedPane: PaneId = showSplit ? effectivePaneOf(workspace) : "left";
+  const chromeAddress =
+    focusedPane === "right" && rightActiveTab !== null
+      ? normalizeTabAddress(rightActiveTab.address)
+      : normalizeTabAddress(`${location.pathname}${location.search}${location.hash}`);
 
   useEffect(() => {
     if (layout.sidebarMode === "pinned") setOpen(false);
@@ -122,16 +168,16 @@ export function Layout() {
 
   useEffect(() => {
     setLeftPaneNavigate((to, opts) => {
-      if (opts?.replace) void navigate(to, { replace: true });
-      else void navigate(to);
+      if (opts?.replace) void router.navigate(to, { replace: true });
+      else void router.navigate(to);
     });
     setNavigate((to) => navigateFocusedPane(to));
-  }, [navigate]);
+  }, []);
 
   // Spec: APP-21, APP-23, HOME-1
   useEffect(() => {
-    void hydrateSavedTabs((to) => void navigate(to, { replace: true }));
-  }, [navigate]);
+    void hydrateSavedTabs((to) => void router.navigate(to, { replace: true }));
+  }, []);
 
   // Spec: LIB-30
   // After navigate is set: what was shared opens the Library.
@@ -184,8 +230,7 @@ export function Layout() {
   }, [layout.canSplitTabs]);
 
   // Spec: APP-21, APP-23
-  // Ctrl/⌘+click and middle-click on any internal `<a href="/…">` open a background tab;
-  // plain clicks in the sidebar navigate whichever split pane is currently focused.
+  // Ctrl/⌘+click and middle-click on any internal `<a href="/…">` open a background tab.
   useEffect(() => {
     const root = layoutRef.current;
     if (!root) return;
@@ -200,31 +245,13 @@ export function Layout() {
       if (e.button === 1 && internalAnchor(e.target) !== null) e.preventDefault();
     };
     const onClick = (e: MouseEvent) => {
+      if (!isNewTabEvent(e)) return;
       const href = internalAnchor(e.target);
       if (href === null) return;
-      if (isNewTabEvent(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-        const clickedPane = paneFromEventTarget(e.target);
-        openInNewTab(href, clickedPane ? { activate: false, pane: clickedPane } : { activate: false });
-        return;
-      }
-      if (
-        e.button === 0 &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.shiftKey &&
-        !e.altKey &&
-        !e.defaultPrevented &&
-        e.target instanceof Element &&
-        e.target.closest(".sidebar") &&
-        showSplit &&
-        workspace.focusedPane === "right"
-      ) {
-        e.preventDefault();
-        setOpen(false);
-        void flushOpenEditor().finally(() => navigatePane("right", href));
-      }
+      e.preventDefault();
+      e.stopPropagation();
+      const clickedPane = paneFromEventTarget(e.target);
+      openInNewTab(href, clickedPane ? { activate: false, pane: clickedPane } : { activate: false });
     };
     const onAuxClick = (e: MouseEvent) => {
       if (e.button !== 1) return;
@@ -243,7 +270,7 @@ export function Layout() {
       root.removeEventListener("click", onClick, true);
       root.removeEventListener("auxclick", onAuxClick, true);
     };
-  }, [showSplit, workspace.focusedPane]);
+  }, []);
 
   // Spec: APP-23
   // Pointer drag-and-drop for tabs: reorder within a bar, drag across bars, or drop on workspace halves to split.
@@ -273,7 +300,7 @@ export function Layout() {
       }
 
       if (!showSplit) {
-        if (workspace.left.tabs.length < 2) return null;
+        if (paneStateOf(workspace, "left").tabs.length < 2) return null;
         const rx = (clientX - rect.left) / Math.max(1, rect.width);
         if (rx >= 0.52) return { kind: "edge", side: "right" };
         if (rx <= 0.48) return { kind: "edge", side: "left" };
@@ -403,77 +430,79 @@ export function Layout() {
       data-split={showSplit ? "true" : "false"}
       data-compact={layout.compact ? "true" : "false"}
     >
-      <button type="button" className="sidebar-toggle" aria-label="Pages" onClick={() => setOpen((o) => !o)}>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
-          <path d="M4 7h16M4 12h16M4 17h16" />
-        </svg>
-      </button>
-      <div className="sidebar-scrim" onClick={() => setOpen(false)} />
-      <nav
-        className="sidebar"
-        onClick={(e) => {
-          if (e.target instanceof HTMLElement && e.target.closest("a")) setOpen(false);
-        }}
-      >
-        <div className="brand">
-          {/* Spec: APP-3 */}
-          <Link to="/" className="brand-link">
-            <Logo size={28} />
-            <span className="brand-name">Commonplace</span>
-          </Link>
-          {/* Spec: APP-20 */}
-          {/* Beside the screen it can be put away; put away, opened over the screen, it can come back. */}
-          {layout.sidebarMode === "pinned" || (away && !layout.compact) ? (
-            <button
-              type="button"
-              className="sidebar-away"
-              aria-label={away ? "Keep the sidebar beside the screen" : "Put the sidebar away"}
-              title={away ? "Keep the sidebar beside the screen" : "Put the sidebar away"}
-              onClick={() => {
-                setOpen(false);
-                setSidebarAway(!away);
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
-                <path d="M9.5 4.5v15" />
-                {away ? <path d="M13.5 10l2 2-2 2" /> : <path d="M16 10l-2 2 2 2" />}
-              </svg>
-            </button>
-          ) : null}
-        </div>
-        <button type="button" className="quick-open-button" onClick={() => setQuick(true)}>
-          <SearchIcon />
-          <span>Go to a page</span>
-          <kbd>{QUICK_OPEN_KEYS}</kbd>
+      <Router location={chromeAddress} navigator={chromeNavigator}>
+        <button type="button" className="sidebar-toggle" aria-label="Pages" onClick={() => setOpen((o) => !o)}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
+            <path d="M4 7h16M4 12h16M4 17h16" />
+          </svg>
         </button>
-        <div className="nav-main">
-          {/* Spec: HOME-1 */}
-          <NavLink to="/" end>
-            <HomeIcon />
-            Home
-          </NavLink>
-          <NavLink to="/library">
-            <LibraryIcon />
-            Library
-          </NavLink>
-          {/* Spec: AUD-1 */}
-          <NavLink to="/audio">
-            <HeadphonesIcon />
-            Audio
-          </NavLink>
-        </div>
-        <PageTree />
-        <div className="sidebar-footer">
-          <NavLink to="/settings">
-            <SettingsIcon />
-            Settings
-          </NavLink>
-          <LastSync />
-          <UpdateNotice />
-          <ThemeSwitch />
-        </div>
-      </nav>
+        <div className="sidebar-scrim" onClick={() => setOpen(false)} />
+        <nav
+          className="sidebar"
+          onClick={(e) => {
+            if (e.target instanceof HTMLElement && e.target.closest("a")) setOpen(false);
+          }}
+        >
+          <div className="brand">
+            {/* Spec: APP-3 */}
+            <Link to="/" className="brand-link">
+              <Logo size={28} />
+              <span className="brand-name">Commonplace</span>
+            </Link>
+            {/* Spec: APP-20 */}
+            {/* Beside the screen it can be put away; put away, opened over the screen, it can come back. */}
+            {layout.sidebarMode === "pinned" || (away && !layout.compact) ? (
+              <button
+                type="button"
+                className="sidebar-away"
+                aria-label={away ? "Keep the sidebar beside the screen" : "Put the sidebar away"}
+                title={away ? "Keep the sidebar beside the screen" : "Put the sidebar away"}
+                onClick={() => {
+                  setOpen(false);
+                  setSidebarAway(!away);
+                }}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+                  <path d="M9.5 4.5v15" />
+                  {away ? <path d="M13.5 10l2 2-2 2" /> : <path d="M16 10l-2 2 2 2" />}
+                </svg>
+              </button>
+            ) : null}
+          </div>
+          <button type="button" className="quick-open-button" onClick={() => setQuick(true)}>
+            <SearchIcon />
+            <span>Go to a page</span>
+            <kbd>{QUICK_OPEN_KEYS}</kbd>
+          </button>
+          <div className="nav-main">
+            {/* Spec: HOME-1 */}
+            <NavLink to="/" end>
+              <HomeIcon />
+              Home
+            </NavLink>
+            <NavLink to="/library">
+              <LibraryIcon />
+              Library
+            </NavLink>
+            {/* Spec: AUD-1 */}
+            <NavLink to="/audio">
+              <HeadphonesIcon />
+              Audio
+            </NavLink>
+          </div>
+          <PageTree />
+          <div className="sidebar-footer">
+            <NavLink to="/settings">
+              <SettingsIcon />
+              Settings
+            </NavLink>
+            <LastSync />
+            <UpdateNotice />
+            <ThemeSwitch />
+          </div>
+        </nav>
+      </Router>
       <div className="main-column">
         <div
           ref={workspacePanesRef}
@@ -503,7 +532,7 @@ export function Layout() {
                 suppressClickRef={suppressTabClickRef}
               />
               <main className="main">
-                <Outlet />
+                <RouterProvider router={router} />
               </main>
             </PaneContext.Provider>
           </div>
@@ -564,9 +593,11 @@ export function Layout() {
           ) : null}
         </div>
       </div>
-      <MiniPlayer />
-      {showChatPane ? <ChatSidePane pane={chatPane} layout={layout} /> : null}
-      <QuickOpen open={quick} onClose={() => setQuick(false)} />
+      <Router location={chromeAddress} navigator={chromeNavigator}>
+        <MiniPlayer />
+        {showChatPane ? <ChatSidePane pane={chatPane} layout={layout} /> : null}
+        <QuickOpen open={quick} onClose={() => setQuick(false)} />
+      </Router>
     </div>
   );
 }

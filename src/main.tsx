@@ -1,6 +1,5 @@
 import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { RouterProvider } from "react-router-dom";
 import { MantineProvider } from "@mantine/core";
 import "@mantine/core/styles.css";
 import "katex/dist/katex.min.css";
@@ -8,6 +7,7 @@ import "katex/dist/katex.min.css";
 import "@fontsource-variable/literata";
 import "@fontsource-variable/literata/wght-italic.css";
 import "@fontsource-variable/inter";
+import { Layout } from "./components/Layout";
 import { router } from "./router";
 import { installTheme, useColorScheme, useEink } from "./lib/theme";
 import { installDiagnostics, noteScreen } from "./lib/diagnostics";
@@ -45,7 +45,7 @@ if (!root) throw new Error("index.html has no #root element");
 createRoot(root).render(
   <StrictMode>
     <Themed>
-      <RouterProvider router={router} />
+      <Layout />
     </Themed>
   </StrictMode>,
 );
