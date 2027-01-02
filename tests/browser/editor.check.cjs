@@ -1300,6 +1300,104 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     });
     check("and opening the address opens the text at that section", at !== null && Math.abs(at) < 30, String(at));
 
+    // Spec: LIB-46
+    await page.goto(`${APP}/library/${arx?.id}?view=text`);
+    await page.waitForTimeout(1500);
+    const scrollTopNow = () => page.locator(".html-pages").evaluate((s) => Math.round(s.scrollTop));
+    await page.locator(".html-pages").evaluate((s) => s.scrollTo({ top: 120 }));
+    await page.waitForTimeout(300);
+    const followedFrom = await scrollTopNow();
+    await page.evaluate(() => document.querySelector('.html-reader a[href="#bib"]')?.click());
+    await page.waitForTimeout(500);
+    const followedTo = await scrollTopNow();
+    check("following a link in the text goes where it points, with a way back", followedTo > followedFrom + 300 && (await page.locator(".reader-back").isVisible()), `${followedFrom} → ${followedTo}`);
+    await page.locator(".html-pages").evaluate((s) => s.scrollBy(0, 150));
+    await page.waitForTimeout(300);
+    await page.locator(".reader-back").click();
+    await page.waitForTimeout(400);
+    const returnedTo = await scrollTopNow();
+    check("and Back returns to the same spot it was followed from, then goes away", Math.abs(returnedTo - followedFrom) <= 1 && (await page.locator(".reader-back").count()) === 0, `${followedFrom} ← ${returnedTo}`);
+
+    // Spec: LIB-47
+    const selectIn = (paragraph, words) =>
+      page.evaluate(
+        ([paragraph, words]) => {
+          const p = [...document.querySelectorAll(".html-reader p")].find((x) => (x.textContent ?? "").startsWith(paragraph));
+          const t = p?.firstChild;
+          if (!p || !(t instanceof Text)) return false;
+          p.scrollIntoView({ block: "center" });
+          const start = t.data.indexOf(words);
+          const r = document.createRange();
+          r.setStart(t, start);
+          r.setEnd(t, start + words.length);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(r);
+          return true;
+        },
+        [paragraph, words],
+      );
+    await selectIn("Model, paragraph 3:", "the encoder maps an input sequence");
+    await page.locator(".passage-pick").waitFor({ timeout: 3000 });
+    check("a passage selected in the text is offered for marking", await page.locator(".passage-pick").isVisible());
+    await page.locator(".passage-pick").click();
+    await page.locator(".passage-note").waitFor({ timeout: 3000 });
+    await page.locator(".passage-note").fill("Compare with the RNN encoders");
+    await page.locator(".passage-popover").getByRole("button", { name: "Done" }).click();
+    await page.waitForTimeout(800);
+    const markRows = await q("SELECT id, exact, prefix, note FROM library_marks");
+    const markedIn = await page.evaluate(() => {
+      const m = document.querySelector(".html-reader mark.passage-mark");
+      return m ? { text: m.textContent, in: m.closest("p")?.textContent?.slice(0, 20) } : null;
+    });
+    check(
+      "marking keeps it with its note, marked in the text where it was chosen among the same words elsewhere",
+      markRows.length === 1 && markRows[0].exact === "the encoder maps an input sequence" && markRows[0].note === "Compare with the RNN encoders" && markedIn?.text === "the encoder maps an input sequence" && markedIn?.in === "Model, paragraph 3: ",
+      JSON.stringify({ markRows, markedIn }),
+    );
+    await selectIn("Attention, paragraph 2:", "continuous representations");
+    await page.locator(".passage-pick").waitFor({ timeout: 3000 });
+    await page.keyboard.press("Control+Shift+M");
+    await page.locator(".passage-note").waitFor({ timeout: 3000 });
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(600);
+    check("the keys mark a selected passage too", (await q("SELECT count(*) AS n FROM library_marks"))[0].n === 2);
+    await page.reload();
+    await page.waitForTimeout(1800);
+    check("marks are there when the text opens again", (await page.locator(".html-reader mark.passage-mark").count()) === 2);
+    await page.locator(".html-reader mark.passage-mark", { hasText: "the encoder maps" }).click();
+    await page.locator(".passage-note").waitFor({ timeout: 3000 });
+    check("opening a mark shows its note", (await page.locator(".passage-note").inputValue()) === "Compare with the RNN encoders");
+    await page.keyboard.press("Escape");
+
+    // Spec: HOME-9
+    await page.locator(".nav-main a", { hasText: "Home" }).click();
+    await page.locator(".home-screen").waitFor({ timeout: 5000 });
+    await page.waitForTimeout(1200);
+    const passageCard = page.locator(".home-revisit-card", { hasText: "the encoder maps an input sequence" });
+    const cardText = (await passageCard.count()) === 1 ? await passageCard.innerText() : "";
+    check("the start page lists a marked passage with its item and note", cardText.includes("Attention Is All You Need") && cardText.includes("Compare with the RNN encoders"), cardText);
+    await passageCard.click();
+    await page.waitForURL(/\/library\/lib_.*#mark_/, { timeout: 5000 });
+    await page.waitForTimeout(1500);
+    const markAt = await page.evaluate(() => {
+      const s = document.querySelector(".html-pages");
+      const m = document.querySelector(".html-reader mark.passage-mark[id]");
+      if (!s || !m) return null;
+      const box = s.getBoundingClientRect();
+      const r = m.getBoundingClientRect();
+      return { top: r.top - box.top, height: box.height, text: m.textContent };
+    });
+    check(
+      "and opening it goes to the passage in the text",
+      markAt !== null && markAt.top > 0 && markAt.top < markAt.height && /encoder maps|continuous/.test(markAt.text ?? ""),
+      JSON.stringify(markAt),
+    );
+    await page.locator(".html-reader mark.passage-mark", { hasText: "continuous representations" }).click();
+    await page.locator(".passage-popover").getByRole("button", { name: "Clear mark" }).click();
+    await page.waitForTimeout(800);
+    check("clearing a mark takes it away", (await q("SELECT count(*) AS n FROM library_marks"))[0].n === 1 && (await page.locator(".html-reader mark.passage-mark").count()) === 1);
+
     // Spec: ATL-10
     const before2 = (await (await fetch(`${FAKE}/fake-requests`)).json()).length;
     await chat([{ tools: [{ name: "read_section", arguments: { item_id: arx?.id, section_id: "S2.SS1" } }] }, { text: "It's about attention." }]);
@@ -1654,6 +1752,13 @@ const q = async (sql) => (await fetch(`${FAKE}/query`, { method: "POST", body: J
     check("with room for its title in the bar", titleWidth > 150, String(titleWidth));
     const figure = await page.locator('.html-reader img[alt="The Transformer"]').boundingBox();
     check("and its figures fit the screen", figure !== null && figure.width <= 390 && figure.height < 600, JSON.stringify(figure));
+    const wide = await page.evaluate(() => {
+      const s = document.querySelector(".html-pages");
+      const t = document.querySelector(".html-reader figure.ltx_table");
+      const next = t?.nextElementSibling;
+      return s && t && next ? { scroll: s.scrollWidth, client: s.clientWidth, tableEnd: t.getBoundingClientRect().bottom, nextStart: next.getBoundingClientRect().top } : null;
+    });
+    check("a table LaTeX resized neither pushes the text sideways nor lies over what follows", wide !== null && wide.scroll <= wide.client && wide.tableEnd <= wide.nextStart + 1, JSON.stringify(wide));
     // Spec: LIB-45
     check("what's read has the room under the bar: who wrote it and what links to it wait under Details", (await page.locator(".item-head").count()) === 0);
     await openDetails();

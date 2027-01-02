@@ -426,3 +426,26 @@ pub struct NewStroke {
     pub width: f64,
     pub created_at: String,
 }
+
+/// A passage of a library item's text marked to revisit (`library_marks`).
+#[derive(Debug, Queryable, Selectable, Insertable, Serialize, Deserialize)]
+#[diesel(table_name = library_marks, check_for_backend(diesel::sqlite::Sqlite))]
+#[serde(rename_all(deserialize = "camelCase"))]
+pub struct LibraryMark {
+    pub id: String,
+    pub item_id: String,
+    pub exact: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub note: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// A marked passage as the start page lists it, with its item's title.
+#[derive(Debug, Serialize)]
+pub struct ListedMark {
+    #[serde(flatten)]
+    pub mark: LibraryMark,
+    pub item_title: String,
+}

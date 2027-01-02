@@ -741,3 +741,30 @@ export const drawingStrokes = sqliteTable(
   },
   (t) => [index("drawing_strokes_block").on(t.blockId)],
 );
+
+// ---------------------------------------------------------------------------
+// Passages of the library's texts marked to revisit
+// ---------------------------------------------------------------------------
+
+// Spec: LIB-47, HOME-9
+/**
+ * A passage of a library item's text marked to revisit, with the author's
+ * note (none until written). The passage is found by its words, not by where
+ * it sat: `exact` is the passage, `prefix` and `suffix` a little of the text
+ * on either side, so it's found again when the text is fetched anew.
+ * Clearing the mark deletes the row.
+ */
+export const libraryMarks = sqliteTable(
+  "library_marks",
+  {
+    id: rowId("library_marks"),
+    itemId: text("item_id").notNull(),
+    exact: text("exact").notNull(),
+    prefix: text("prefix").notNull(),
+    suffix: text("suffix").notNull(),
+    note: text("note"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [index("library_marks_item").on(t.itemId)],
+);

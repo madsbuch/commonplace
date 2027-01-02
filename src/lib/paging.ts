@@ -22,7 +22,7 @@ const BACK_KEYS = new Set(["PageUp", "ArrowUp", "ArrowLeft"]);
 
 /** Whether a click landed on something with its own use: a link, a control, something editable. */
 function ownUse(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest("a[href], button, input, textarea, select, label, [contenteditable='true']") !== null;
+  return target instanceof Element && target.closest("a[href], button, input, textarea, select, label, [contenteditable='true'], mark.passage-mark, .passage-popover") !== null;
 }
 
 function typing(target: EventTarget | null): boolean {

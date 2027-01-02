@@ -127,6 +127,7 @@ pub fn remove_item(c: &mut SqliteConnection, id: &str) -> QueryResult<()> {
     diesel::delete(thread_comment_versions::table.filter(thread_comment_versions::item_id.eq(id))).execute(c)?;
     diesel::delete(thread_comments::table.filter(thread_comments::item_id.eq(id))).execute(c)?;
     diesel::delete(threads::table.find(id)).execute(c)?;
+    diesel::delete(library_marks::table.filter(library_marks::item_id.eq(id))).execute(c)?;
     diesel::delete(library_items::table.find(id)).execute(c)?;
     Ok(())
 }

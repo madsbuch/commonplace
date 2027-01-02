@@ -75,8 +75,17 @@
     },
     {
       "id": "HOME-9",
-      "text": "When the book holds phrases marked to revisit, the start page lists them under To revisit — each with its marked phrase, surrounding sentence context, and page title — and opening one navigates to that block on its page.",
-      "related": ["#BLK-11", "#PAGE-6", "#APP-21"]
+      "text": "When the book holds phrases marked to revisit, or the library passages marked to revisit, the start page lists them under To revisit — each with its marked phrase or passage, the text around it, and the page's or item's title, and a passage's note — and opening one goes to that block on its page, or to that passage in the item's text.",
+      "history": [
+        {
+          "version": 1,
+          "text": "When the book holds phrases marked to revisit, the start page lists them under To revisit — each with its marked phrase, surrounding sentence context, and page title — and opening one navigates to that block on its page.",
+          "reason": "Passages in the library's texts can be marked to revisit too (LIB-47), and are revisited from the same list.",
+          "date": "2027-01-02"
+        }
+      ],
+      "version": 2,
+      "related": ["#BLK-11", "#PAGE-6", "#APP-21", "#LIB-47"]
     }
   ],
   "values": [

@@ -951,6 +951,18 @@ export const ContributionRowsSchema = z.array(z.object({ day: z.string(), count:
 /** Live blocks returned by `blocks_matching` when scanning for revisit marks. */
 export const MatchingBlockRowsSchema = z.array(z.object({ id: z.string(), content: z.string() }));
 
+// Spec: LIB-47
+/** An item's passages marked to revisit (`library_marks`). */
+export const LibraryMarkRowsSchema = z.array(
+  z.object({ id: z.string(), item_id: z.string(), exact: z.string(), prefix: z.string(), suffix: z.string(), note: z.string().nullable(), updated_at: z.string() }),
+);
+
+// Spec: HOME-9
+/** Every passage marked to revisit, with its item's title, the latest changed first. */
+export const ListedMarkRowsSchema = z.array(
+  z.object({ id: z.string(), item_id: z.string(), item_title: z.string(), exact: z.string(), prefix: z.string(), suffix: z.string(), note: z.string().nullable() }),
+);
+
 // Spec: DRAW-2
 /** A drawing's strokes (`drawing_strokes`), not erased, in the order drawn. */
 export const StrokeRowsSchema = z.array(z.object({ id: z.string(), block_id: z.string(), points: z.string(), width: z.number() }));

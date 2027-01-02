@@ -2757,9 +2757,42 @@ a.settings-row:hover {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  min-height: 0;  position: relative;
+}
+/* Spec: LIB-46 — back to where a link in the text was followed from. */
+.reader-back {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.reader-back svg {
+  width: 16px;
+  height: 16px;
+}
+.reader-back:hover {
+  background: var(--hover);
+}
+:root[data-theme="eink"] .reader-back {
+  border-color: var(--fg);
+  box-shadow: none;
 }
 .html-pages {
+  position: relative;
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
@@ -5706,6 +5739,76 @@ mark.revisit-mark,
   color: var(--fg);
   background: transparent;
   border-color: var(--fg);
+}
+/* Spec: LIB-47 — passages of a library text marked to revisit. */
+mark.passage-mark {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: inherit;
+  border-bottom: 1.5px dashed color-mix(in srgb, var(--accent) 78%, var(--fg));
+  cursor: pointer;
+}
+mark.passage-mark.noted {
+  border-bottom-style: solid;
+}
+mark.passage-mark:hover {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+:root[data-theme="eink"] mark.passage-mark {
+  background: transparent;
+  border-bottom: 2px dotted var(--fg);
+}
+:root[data-theme="eink"] mark.passage-mark.noted {
+  border-bottom-style: solid;
+}
+.passage-pick {
+  position: absolute;
+  z-index: 6;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  font-size: 13.5px;
+  padding: 7px 12px;
+}
+.passage-popover {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  font-family: var(--font-ui);
+}
+:root[data-theme="eink"] .passage-popover,
+:root[data-theme="eink"] .passage-pick {
+  border-color: var(--fg);
+  box-shadow: none;
+}
+.passage-note {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  min-height: 64px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.passage-popover-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+.home-revisit-note {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--fg);
 }
 .home-revisit-count {
   display: inline-flex;

@@ -26,6 +26,8 @@ import {
   type PinRow,
 } from "../lib/homeModel";
 import { pagePath } from "../lib/navigation";
+import { passageSnippet } from "../lib/passageMarkModel";
+import { markPath, useMarksToRevisit, type ListedPassageMark } from "../lib/passageMarks";
 import { breadcrumbs, usePageIndex, usePageIndexLoaded } from "../lib/pageIndex";
 import { load, toggle, usePlayer } from "../lib/player";
 import type { RevisitEntry } from "../lib/revisitModel";
@@ -51,6 +53,7 @@ export default function HomePage() {
   const loaded = usePageIndexLoaded();
   const pins = usePins();
   const revisitEntries = useRevisitEntries(index.titles);
+  const markedPassages = useMarksToRevisit();
   const [lastPage, setLastPage] = useState<string | null>(null);
   useEffect(() => {
     void getSetting(SETTING_KEYS.lastPage).then(setLastPage);
@@ -86,7 +89,7 @@ export default function HomePage() {
         </section>
       ) : null}
 
-      <ToRevisit entries={revisitEntries} />
+      <ToRevisit entries={revisitEntries} passages={markedPassages} />
 
       <ContinueListening />
 
@@ -211,16 +214,48 @@ function PinnedPages(props: { pins: PinRow[]; subtitle: (pageId: string) => (str
   );
 }
 
-// Spec: HOME-9, BLK-11
-function ToRevisit(props: { entries: readonly RevisitEntry[] | null }) {
+/** The text around a marked phrase or passage, with the mark in it. */
+function InContext(props: { before: string; phrase: string; after: string }) {
+  const { before, phrase, after } = props;
+  if (before === "" && after === "") return null;
+  const spaceBefore = before !== "" && !/[(\[{“‘'"-]$/.test(before);
+  const spaceAfter = after !== "" && !/^[,.;:!?)\]}]/.test(after);
+  return (
+    <span className="home-revisit-context">
+      {before ? `${before}${spaceBefore ? " " : ""}` : null}
+      <mark className="revisit-mark">{phrase}</mark>
+      {after ? `${spaceAfter ? " " : ""}${after}` : null}
+    </span>
+  );
+}
+
+// Spec: HOME-9, LIB-47
+function PassageCard(props: { mark: ListedPassageMark }) {
+  const { mark } = props;
+  const s = passageSnippet(mark);
+  return (
+    <Link to={markPath(mark.itemId, mark.id)} className="home-revisit-card">
+      <span className="home-revisit-head">
+        <span className="home-revisit-phrase">{s.phrase}</span>
+        <span className="home-revisit-page">{mark.itemTitle}</span>
+      </span>
+      <InContext before={s.before} phrase={s.phrase} after={s.after} />
+      {mark.note ? <span className="home-revisit-note">{mark.note}</span> : null}
+    </Link>
+  );
+}
+
+// Spec: HOME-9, BLK-11, LIB-47
+function ToRevisit(props: { entries: readonly RevisitEntry[] | null; passages: readonly ListedPassageMark[] | null }) {
   const index = usePageIndex();
-  const entries = props.entries;
-  if (!entries || entries.length === 0) return null;
+  const entries = props.entries ?? [];
+  const passages = props.passages ?? [];
+  if (entries.length === 0 && passages.length === 0) return null;
   return (
     <section className="home-section">
       <h2 className="home-h2-with-info">
         To revisit
-        <span className="home-revisit-count">{entries.length}</span>
+        <span className="home-revisit-count">{entries.length + passages.length}</span>
         <InfoButton title="Marked to revisit">
           <p>
             Wrap a word or phrase in <code>??…??</code> while writing — or press{" "}
@@ -231,15 +266,17 @@ function ToRevisit(props: { entries: readonly RevisitEntry[] | null }) {
             Click an item here to jump straight to that block, then click the marked phrase to turn
             it into a page, ask the assistant, or clear the mark.
           </p>
+          <p>
+            In a library item read as text, select a passage and choose Mark to revisit (or press{" "}
+            <code>{REVISIT_KEYS}</code>) to keep it here, with a note if you like. Click the marked
+            passage in the text to change its note or clear it.
+          </p>
         </InfoButton>
       </h2>
       <div className="home-revisit-list">
         {entries.map((entry, i) => {
           const crumbs = breadcrumbs(index, entry.pageId).map((c) => c.title);
           const pageLabel = crumbs.length > 0 ? crumbs.join(" / ") : UNTITLED;
-          const spaceBefore = entry.before !== "" && !/[(\[{“‘'"-]$/.test(entry.before);
-          const spaceAfter = entry.after !== "" && !/^[,.;:!?)\]}]/.test(entry.after);
-          const hasContext = entry.before !== "" || entry.after !== "";
           return (
             <Link
               key={`${entry.blockId}:${i}:${entry.phrase}`}
@@ -250,16 +287,13 @@ function ToRevisit(props: { entries: readonly RevisitEntry[] | null }) {
                 <span className="home-revisit-phrase">{entry.phrase}</span>
                 <span className="home-revisit-page">{pageLabel}</span>
               </span>
-              {hasContext ? (
-                <span className="home-revisit-context">
-                  {entry.before ? `${entry.before}${spaceBefore ? " " : ""}` : null}
-                  <mark className="revisit-mark">{entry.phrase}</mark>
-                  {entry.after ? `${spaceAfter ? " " : ""}${entry.after}` : null}
-                </span>
-              ) : null}
+              <InContext before={entry.before} phrase={entry.phrase} after={entry.after} />
             </Link>
           );
         })}
+        {passages.map((mark) => (
+          <PassageCard key={mark.id} mark={mark} />
+        ))}
       </div>
     </section>
   );

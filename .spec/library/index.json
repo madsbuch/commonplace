@@ -498,6 +498,23 @@
         "#LNK-6",
         "#APP-20"
       ]
+    },
+    {
+      "id": "LIB-46",
+      "text": "Following a link within an item's text keeps the place it was followed from: a Back button over the text returns there, to the same spot on the screen, and after several links goes back through them in turn. On a phone the system's Back does the same before it leaves the item.",
+      "related": [
+        "#LIB-25",
+        "#APP-11"
+      ]
+    },
+    {
+      "id": "LIB-47",
+      "text": "The author can mark a passage of an item's text to revisit, with a note if they like, by selecting it and choosing Mark to revisit, or with `Ctrl+Shift+M` (`⌘⇧M` on macOS). The passage shows marked in the text; opening the mark shows its note, to read or change, and clears it. A mark stays on its passage when the text is fetched again, as long as the passage is still there.",
+      "related": [
+        "#LIB-25",
+        "#BLK-11",
+        "#HOME-9"
+      ]
     }
   ],
   "values": [

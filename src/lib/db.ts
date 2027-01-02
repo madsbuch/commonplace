@@ -200,6 +200,15 @@ export type StoreRequest =
   | { op: "add_stroke"; stroke: { id: string; blockId: string; points: string; width: number; createdAt: string } }
   | { op: "erase_strokes"; ids: string[]; at: string }
   | { op: "unerase_strokes"; ids: string[] }
+  // Passages of the library's texts marked to revisit
+  | { op: "library_marks"; itemId: string }
+  | { op: "marks_to_revisit" }
+  | {
+      op: "mark_passage";
+      mark: { id: string; itemId: string; exact: string; prefix: string; suffix: string; note: string | null; createdAt: string; updatedAt: string };
+    }
+  | { op: "note_mark"; id: string; note: string | null; at: string }
+  | { op: "clear_mark"; id: string }
   // Library search and indexing
   | { op: "save_library_text"; itemId: string; pages: string; at: string }
   | { op: "library_text"; itemId: string }

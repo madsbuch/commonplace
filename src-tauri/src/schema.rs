@@ -210,6 +210,19 @@ diesel::table! {
 }
 
 diesel::table! {
+    library_marks (id) {
+        id -> Text,
+        item_id -> Text,
+        exact -> Text,
+        prefix -> Text,
+        suffix -> Text,
+        note -> Nullable<Text>,
+        created_at -> Text,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
     library_text (item_id) {
         item_id -> Text,
         pages -> Text,
@@ -448,6 +461,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     library_html,
     library_index_state,
     library_items,
+    library_marks,
     library_text,
     listening,
     people,

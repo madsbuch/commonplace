@@ -13,6 +13,7 @@ mod book;
 pub(crate) mod drawing;
 pub(crate) mod home;
 pub(crate) mod library;
+pub(crate) mod marks;
 pub(crate) mod misc;
 pub mod models;
 pub(crate) mod search;
@@ -163,6 +164,12 @@ pub enum Request {
     AddStroke { stroke: models::NewStroke },
     EraseStrokes { ids: Vec<String>, at: String },
     UneraseStrokes { ids: Vec<String> },
+    // Passages marked to revisit
+    LibraryMarks { item_id: String },
+    MarksToRevisit,
+    MarkPassage { mark: models::LibraryMark },
+    NoteMark { id: String, note: Option<String>, at: String },
+    ClearMark { id: String },
 }
 
 fn json<T: Serialize>(v: T) -> QueryResult<Value> {
@@ -184,6 +191,11 @@ pub fn handle(c: &mut Conn, r: Request) -> QueryResult<Value> {
         R::AddStroke { stroke } => json(drawing::add_stroke(c, &stroke)?),
         R::EraseStrokes { ids, at } => json(drawing::erase_strokes(c, &ids, &at)?),
         R::UneraseStrokes { ids } => json(drawing::unerase_strokes(c, &ids)?),
+        R::LibraryMarks { item_id } => json(marks::marks(c, &item_id)?),
+        R::MarksToRevisit => json(marks::marks_to_revisit(c)?),
+        R::MarkPassage { mark } => json(marks::mark_passage(c, &mark)?),
+        R::NoteMark { id, note, at } => json(marks::note_mark(c, &id, note.as_deref(), &at)?),
+        R::ClearMark { id } => json(marks::clear_mark(c, &id)?),
         R::SetSetting { key, value, device } => json(misc::set_setting(c, &key, &value, device)?),
         R::DeleteSetting { key, device } => json(misc::delete_setting(c, &key, device)?),
         R::AddUsage { usage } => json(misc::add_usage(c, &usage)?),
@@ -368,6 +380,8 @@ impl Request {
             | R::FindThread { .. }
             | R::Pins
             | R::Strokes { .. }
+            | R::LibraryMarks { .. }
+            | R::MarksToRevisit
             | R::PagesChanged { .. }
             | R::Contributions => false,
 
@@ -428,7 +442,10 @@ impl Request {
             | R::MovePin { .. }
             | R::AddStroke { .. }
             | R::EraseStrokes { .. }
-            | R::UneraseStrokes { .. } => true,
+            | R::UneraseStrokes { .. }
+            | R::MarkPassage { .. }
+            | R::NoteMark { .. }
+            | R::ClearMark { .. } => true,
         }
     }
 }

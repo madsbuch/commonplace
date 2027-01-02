@@ -455,3 +455,42 @@ async fn a_drawing_keeps_its_strokes_and_erasing_marks_them() {
     ask(c, json!({ "op": "unerase_strokes", "ids": ["stroke_a"] }));
     assert_eq!(ids(c), ["stroke_a", "stroke_b"], "undoing the erase brings it back");
 }
+
+// Spec: LIB-47, HOME-9
+#[tokio::test]
+async fn passages_are_marked_noted_listed_and_cleared_as_the_frontend_asks() {
+    let scratch = Scratch::new();
+    let db = migrated_db(&scratch).await;
+    let c = &mut *db.get().unwrap();
+    let at = "2027-01-02T10:00:00.000Z";
+    let later = "2027-01-02T11:00:00.000Z";
+    ask(c, json!({ "op": "add_item", "item": { "id": "lib_m", "kind": "paper", "title": "SmolLM2", "authors": "", "year": 2025, "filename": "x.pdf",
+        "fileSize": 10, "pages": 3, "toc": "[]", "arxivId": null, "addedAt": at, "updatedAt": at } }));
+    let mark = |id: &str, exact: &str| {
+        json!({ "op": "mark_passage", "mark": { "id": id, "itemId": "lib_m", "exact": exact, "prefix": "before ", "suffix": " after",
+            "note": null, "createdAt": at, "updatedAt": at } })
+    };
+
+    let (_, changed) = ask(c, mark("mark_a", "overtraining"));
+    assert_eq!(changed, ["library_marks"], "marks sync");
+    ask(c, mark("mark_b", "data mixtures"));
+    ask(c, mark("mark_a", "something else"));
+    let (marks, _) = ask(c, json!({ "op": "library_marks", "itemId": "lib_m" }));
+    assert_eq!(marks.as_array().unwrap().len(), 2);
+    assert_eq!(marks[0]["exact"], "overtraining", "marking again keeps the mark as it was");
+    assert_eq!(marks[0]["item_id"], "lib_m", "rows come keyed by column");
+
+    let (_, changed) = ask(c, json!({ "op": "note_mark", "id": "mark_b", "note": "Compare with Phi", "at": later }));
+    assert_eq!(changed, ["library_marks"]);
+    let (_, changed) = ask(c, json!({ "op": "note_mark", "id": "mark_b", "note": "Compare with Phi", "at": later }));
+    assert!(changed.is_empty(), "the same note again changes nothing");
+    let (listed, _) = ask(c, json!({ "op": "marks_to_revisit" }));
+    assert_eq!(listed[0]["id"], "mark_b", "the latest changed first");
+    assert_eq!(listed[0]["note"], "Compare with Phi");
+    assert_eq!(listed[0]["item_title"], "SmolLM2");
+
+    ask(c, json!({ "op": "clear_mark", "id": "mark_a" }));
+    assert_eq!(ask(c, json!({ "op": "library_marks", "itemId": "lib_m" })).0.as_array().unwrap().len(), 1);
+    ask(c, json!({ "op": "remove_item", "id": "lib_m" }));
+    assert_eq!(ask(c, json!({ "op": "marks_to_revisit" })).0.as_array().unwrap().len(), 0, "removing the item removes its marks");
+}

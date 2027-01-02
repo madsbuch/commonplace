@@ -670,6 +670,27 @@ so strokes drawn on two devices at once are all kept.
   title; on a phone, reading down as text steps everything around it aside,
   as the PDF viewer does (`pdf-reading`). The assistant reads it a section at
   a time (`read_section`, maths as `$LaTeX$`) and gets the section in view.
+- Links within an item's text (references, figures, sections) keep where
+  they were followed from (LIB-46): `HtmlReader` keeps a stack of scroll
+  positions and shows a Back button over the text (`.reader-back`) while it
+  has one. On Android the system's Back does the same: `src/lib/backSteps.ts`
+  takes it over with Tauri's `onBackButtonPress` only while a reader holds a
+  place (`holdBack`), and lets go after, so Back otherwise leaves the screen
+  (APP-11). Not pushed to history: tabs and split panes keep their own.
+- Passages of an item's text can be marked to revisit, with a note (LIB-47,
+  HOME-9): rows of `library_marks` (synced, migration 0021, prefix `mark`),
+  each the passage's words (`exact`) and 32 characters on either side
+  (`prefix`, `suffix`), found again by them in the text with its whitespace
+  collapsed (`passageMarkModel.ts`, pure), so a mark survives the text being
+  fetched again. `passageMarks.ts` reads and writes through the store
+  (`library_marks`, `marks_to_revisit`, `mark_passage`, `note_mark`,
+  `clear_mark`) and draws them as `<mark class="passage-mark">` over the
+  reader's text (not in maths or SVG), the first carrying the mark's id, so
+  `#mark_…` opens the text there. Selecting text offers Mark to revisit
+  (`.passage-pick`, or `Ctrl/⌘+Shift+M`); a mark opens
+  `PassageMarkPopover` (its note, written as the author pauses; Clear mark).
+  The start page lists them under To revisit after the book's `??marks??`.
+  Only the text reader has them so far, not the PDF viewer.
 - EPUBs (LIB-37 to LIB-40; `src/lib/epub.ts`, pure parts in
   `epubModel.ts`): added like a PDF (picked, dropped or shared), as a
   `book` until the model says otherwise (it may say `post`). Rust unzips
