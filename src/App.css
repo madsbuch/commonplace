@@ -2829,6 +2829,23 @@ a.settings-row:hover {
   max-width: 100%;
   overflow-x: auto;
 }
+/* LaTeXML's \resizebox: a box of fixed size in points, its table scaled into
+   it with a transform. At the reader's sizes the table spills out of that box
+   over the text below, and the box is wider than a phone, so the whole page
+   scrolls sideways. The box takes its content's size instead, and the table
+   in it scrolls on its own, as any other. */
+.html-reader .ltx_transformed_outer {
+  display: block;
+  width: auto !important;
+  height: auto !important;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: baseline !important;
+}
+.html-reader .ltx_transformed_inner {
+  display: block;
+  transform: none !important;
+}
 .html-reader table {
   border-collapse: collapse;
   font-size: 15px;
